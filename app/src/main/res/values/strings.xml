@@ -1,5 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Aura Vid Downloader</string>
-    <string name="download_channel_name">Active Downloads</string>
-    <string name="download_channel_desc">Shows progress and controls for authorized downloads</string>
+    <string name="app_name">Offline PDF Studio</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_files">Files</string>
+    <string name="nav_scan">Scan</string>
+    <string name="nav_tools">Tools</string>
+    <string name="nav_settings">Settings</string>
 </resources>

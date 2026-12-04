@@ -1,31 +1,55 @@
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
-    id("com.google.devtools.ksp")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.hilt.android)
 }
 
 android {
-    namespace = "com.auravid.downloader"
+    namespace = "com.offlinepdf.studio"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.auravid.downloader"
+        applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 19
+        versionName = "6.0.0-pdf-toolkit"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        resourceConfigurations += listOf("en", "hi")
+
+        // Prioritize ARM64 for modern Android phones (e.g., OnePlus 8 / Snapdragon 865).
+        // Add "armeabi-v7a" or "x86_64" only if building for 32-bit devices or emulators.
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
-        vectorDrawables {
-            useSupportLibrary = true
+    }
+
+    signingConfigs {
+        create("personal") {
+            val envPath = System.getenv("RELEASE_KEYSTORE_PATH")
+            if (!envPath.isNullOrBlank()) {
+                storeFile = file(envPath)
+                storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS")
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+            } else {
+                storeFile = file("personal-signing.keystore")
+                storePassword = "offlinepdf2026"
+                keyAlias = "offlinepdf"
+                keyPassword = "offlinepdf2026"
+            }
         }
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("personal")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -33,9 +57,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-        }
-        debug {
-            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("personal")
         }
     }
 
@@ -43,20 +65,14 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-
     kotlinOptions {
         jvmTarget = "17"
     }
-
     buildFeatures {
         compose = true
         buildConfig = true
     }
-
     packaging {
-        jniLibs {
-            useLegacyPackaging = true
-        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -64,58 +80,39 @@ android {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
-    implementation(composeBom)
-    androidTestImplementation(composeBom)
+    implementation(project(":core:common"))
+    implementation(project(":core:design-system"))
+    implementation(project(":core:database"))
+    implementation(project(":core:storage"))
+    implementation(project(":core:pdf"))
+    implementation(project(":core:image-processing"))
+    implementation(project(":core:ocr"))
 
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
-    implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.navigation:navigation-compose:2.8.3")
+    implementation(project(":feature:home"))
+    implementation(project(":feature:files"))
+    implementation(project(":feature:reader"))
+    implementation(project(":feature:scanner"))
+    implementation(project(":feature:tools"))
+    implementation(project(":feature:settings"))
 
-    // Browser / WebKit
-    implementation("androidx.webkit:webkit:1.12.1")
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.appcompat)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.activity.compose)
 
-    // Networking
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
+    implementation(libs.androidx.compose.animation)
+    implementation(libs.androidx.navigation.compose)
+    implementation(libs.androidx.hilt.navigation.compose)
 
-    // Media3 (ExoPlayer, HLS, DASH, Offline Downloads, Transformer)
-    val media3Version = "1.4.1"
-    implementation("androidx.media3:media3-exoplayer:$media3Version")
-    implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
-    implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
-    implementation("androidx.media3:media3-ui:$media3Version")
-    implementation("androidx.media3:media3-transformer:$media3Version")
-    implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
-    implementation("androidx.media3:media3-common:$media3Version")
+    implementation(libs.hilt.android)
+    ksp(libs.hilt.compiler)
 
-    // Room Persistence
-    val roomVersion = "2.6.1"
-    implementation("androidx.room:room-runtime:$roomVersion")
-    implementation("androidx.room:room-ktx:$roomVersion")
-    ksp("androidx.room:room-compiler:$roomVersion")
-
-    // DataStore & SAF DocumentFile
-    implementation("androidx.datastore:datastore-preferences:1.1.1")
-    implementation("androidx.documentfile:documentfile:1.0.1")
-
-    // Images
-    implementation("io.coil-kt:coil-compose:2.7.0")
-
-    // Slim yt-dlp + FFmpeg (no aria2c, arm64-v8a only)
-    val ytdlVersion = "0.18.1"
-    implementation("io.github.junkfood02.youtubedl-android:library:$ytdlVersion")
-    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$ytdlVersion")
-
-    // Testing
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
-    debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.espresso.core)
 }

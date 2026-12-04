@@ -1,14 +1,12 @@
-# Aura Vid Downloader
+# Offline PDF Studio (Phase 3.5 — Hardened Reader & Offline Scanner)
 
-A lightweight, local-first, privacy-focused Android browser and media manager for personally authorized downloads, built with Kotlin, Jetpack Compose, Material 3, OkHttp, Room, DataStore, and AndroidX Media3.
+A private, 100% offline, modular Android PDF Editor & Document Scanner built with **Kotlin**, **Jetpack Compose (Material 3)**, **Clean Architecture + MVVM**, **Hilt**, **Room**, **DataStore**, **CameraX 1.4.2**, **OpenCV 4.12.0**, and **MuPDF 1.28.5**.
 
-## Key Capabilities
-- **Home**: URL paste & media detection, active download summary, customizable Quick-Access website grid, recent downloads, and Status Saver / Playlist shortcuts.
-- **In-App Browser**: Multi-feature WebView with Safe Browsing, HTTPS enforcement/HTTP warning, desktop mode, private tab toggle, bookmarks, history, Android file chooser, and an in-browser floating download button for directly exposed non-DRM media.
-- **Download Engine**: OkHttp streaming to `.part` temp files, byte-range resume with `ETag`/`If-Range`, HTTP 429 `Retry-After` backoff, foreground service notifications, process-death reconciliation, and MediaStore/SAF saving.
-- **Playlists & YouTube Metadata**: Generic multi-select direct media queueing plus official YouTube Data API v3 metadata/playlist inspection and official YouTube offline handoff (no unofficial stream extraction).
-- **WhatsApp Status Saver**: Privacy-first SAF folder selection (`ACTION_OPEN_DOCUMENT_TREE`) and manual file picker import fallback.
-- **Library & Player**: Local Videos/Audio/Favorites library with Media3 ExoPlayer playback and Media3 Transformer local audio extraction.
+## Completed Through Phase 3.5
+- **Phase 1 Foundation:** 13-module Gradle architecture, Light/Dark/System themes, English + Hindi UI, SAF File Manager, custom adaptive vector app icon, zero internet/tracking permissions.
+- **Phase 2 & 3.5 Smooth Tiled PDF Viewer:** Google Drive–style minimalist full-screen reader, floating frosted header with inline search & match navigation, slim right-edge vertical scrubber, coordinated single-state-machine page renderer, directional predictive pre-rendering (next 2 + prev 1), and high-zoom MuPDF tile rendering (`renderRegion`) for crisp 7× Hindi & diagram zoom.
+- **Phase 3 & 3.5 Hardened Document Scanner:** CameraX `640×480` low-CPU analysis + OpenCV Laplacian blur & exposure checks, smooth Adobe Scan–style Auto-Capture, direct 2-finger pinch-to-zoom, Fast/HD quality toggle, EXIF upright normalization, interactive 4-corner crop with live magnifier loupe, custom **Curved Protractor Rotation Dial**, all 10 OpenCV enhancement modes, persistent Room + `filesDir` crash-safe session recovery, abort-on-corrupt-page PDF export, and multi-page JPEG/PNG ZIP export.
 
-## Building with GitHub Actions
-Push all files directly to your GitHub repository root (with `.github/workflows/android-ci.yml` intact). GitHub Actions will automatically test, lint, and build `app-debug.apk` under the **Actions** tab.
+## Upcoming Phases
+- **Phase 4:** Tesseract4Android Offline English & Hindi (Devanagari) OCR + Searchable PDF + TXT export.
+- **Phases 5–9:** Annotations, Content Editor, Page Organizer (Merge/Split), Forms & Signatures, Compression, Watermark, Passwords & True Redaction.

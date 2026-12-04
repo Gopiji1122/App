@@ -1,8 +1,0 @@
-Aura Vid Downloader — Third-Party Open Source Notices
-=====================================================
-- Kotlin & Kotlinx Coroutines: Apache License 2.0
-- AndroidX (Core, Compose, Navigation, Room, DataStore, WebKit, DocumentFile): Apache License 2.0
-- AndroidX Media3 (ExoPlayer, HLS, DASH, UI, Transformer): Apache License 2.0
-- OkHttp (Square): Apache License 2.0
-- Coil Compose: Apache License 2.0
-- JUnit 4: Eclipse Public License 1.0
