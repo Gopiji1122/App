@@ -40,7 +40,8 @@ class MainActivity : AppCompatActivity() {
             val themeMode = when (prefs.themeMode) {
                 "LIGHT" -> ThemeMode.LIGHT
                 "DARK" -> ThemeMode.DARK
-                else -> ThemeMode.SYSTEM
+                "SYSTEM" -> ThemeMode.SYSTEM
+                else -> ThemeMode.AMOLED
             }
             OfflinePdfStudioTheme(themeMode = themeMode) {
                 key(externalPdfUri) {

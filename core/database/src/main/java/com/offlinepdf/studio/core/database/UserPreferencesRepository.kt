@@ -19,7 +19,7 @@ private val Context.userPreferencesDataStore: DataStore<Preferences> by preferen
 )
 
 data class UserPreferences(
-    val themeMode: String = "SYSTEM",
+    val themeMode: String = "AMOLED",
     val languageTag: String = "en",
     val defaultPageMode: String = "CONTINUOUS_VERTICAL",
     val nightReadingMode: Boolean = false,
@@ -62,7 +62,7 @@ class UserPreferencesRepository @Inject constructor(
 
     val preferences: Flow<UserPreferences> = context.userPreferencesDataStore.data.map { prefs ->
         UserPreferences(
-            themeMode = prefs[Keys.THEME_MODE] ?: "SYSTEM",
+            themeMode = prefs[Keys.THEME_MODE] ?: "AMOLED",
             languageTag = prefs[Keys.LANGUAGE_TAG] ?: "en",
             defaultPageMode = prefs[Keys.DEFAULT_PAGE_MODE] ?: "CONTINUOUS_VERTICAL",
             nightReadingMode = prefs[Keys.NIGHT_READING_MODE] ?: false,

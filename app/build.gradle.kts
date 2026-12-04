@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "6.0.0-pdf-toolkit"
+        versionCode = 21
+        versionName = "6.2.0-aura-floating-menu"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

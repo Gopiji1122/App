@@ -1,46 +1,77 @@
 package com.offlinepdf.studio.feature.home
 
+import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.offlinepdf.studio.core.database.DocumentEntity
+import com.offlinepdf.studio.core.database.UserPreferencesRepository
+import com.offlinepdf.studio.core.pdf.BlankPageStyle
+import com.offlinepdf.studio.core.pdf.MuPdfToolsEngine
 import com.offlinepdf.studio.core.storage.SafDocumentRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
 import javax.inject.Inject
 
 data class HomeUiState(
-    val continueReading: DocumentEntity? = null,
     val recentDocuments: List<DocumentEntity> = emptyList(),
     val favoriteDocuments: List<DocumentEntity> = emptyList(),
-    val scannedDocuments: List<DocumentEntity> = emptyList()
+    val thumbnails: Map<String, Bitmap> = emptyMap(),
+    val themeMode: String = "AMOLED"
 )
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
-    private val repository: SafDocumentRepository
+    @ApplicationContext private val context: Context,
+    private val repository: SafDocumentRepository,
+    private val prefsRepo: UserPreferencesRepository,
+    private val toolsEngine: MuPdfToolsEngine
 ) : ViewModel() {
 
+    private val thumbMap = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
+    private val requestedThumbs = mutableSetOf<String>()
+
     val uiState: StateFlow<HomeUiState> = combine(
-        repository.observeRecentDocuments(10),
+        repository.observeRecentDocuments(50),
         repository.observeFavorites(),
-        repository.observeScannedDocuments()
-    ) { recent, favorites, scanned ->
+        thumbMap,
+        prefsRepo.preferences
+    ) { recent, favorites, thumbs, prefs ->
         HomeUiState(
-            continueReading = recent.firstOrNull(),
             recentDocuments = recent,
             favoriteDocuments = favorites,
-            scannedDocuments = scanned
+            thumbnails = thumbs,
+            themeMode = prefs.themeMode
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = HomeUiState()
     )
+
+    fun ensureThumbnail(doc: DocumentEntity) {
+        if (doc.uriString in requestedThumbs) return
+        requestedThumbs.add(doc.uriString)
+        viewModelScope.launch {
+            val file = runCatching { repository.materializeReadOnlyCopy(Uri.parse(doc.uriString)) }.getOrNull()
+                ?: return@launch
+            val bmp = toolsEngine.renderFirstPageThumbnail(file.absolutePath, maxWidthPx = 150)
+                ?: return@launch
+            thumbMap.update { it + (doc.uriString to bmp) }
+        }
+    }
 
     fun onDocumentPicked(uri: Uri, onImported: (String) -> Unit) {
         viewModelScope.launch {
@@ -49,9 +80,60 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    fun createBlankPdfToUri(
+        destinationUri: Uri,
+        pageCount: Int,
+        style: BlankPageStyle,
+        onCreated: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val tmp = File(context.cacheDir, "blank_${System.currentTimeMillis()}.pdf")
+            try {
+                val res = toolsEngine.createBlankPdf(tmp.absolutePath, pageCount, style)
+                val summary = res.getOrNull() ?: return@launch
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(destinationUri)?.use { out ->
+                            FileInputStream(tmp).use { input -> input.copyTo(out, 64 * 1024) }
+                        } ?: return@runCatching false
+                        true
+                    }.getOrDefault(false)
+                }
+                if (ok) {
+                    val entity = repository.importPickedDocument(destinationUri, pageCount = summary.pageCount)
+                    onCreated(entity.uriString)
+                }
+            } finally {
+                runCatching { tmp.delete() }
+            }
+        }
+    }
+
     fun toggleFavorite(doc: DocumentEntity) {
         viewModelScope.launch {
             repository.toggleFavorite(doc.uriString, !doc.isFavorite)
         }
+    }
+
+    fun removeFromLibrary(doc: DocumentEntity) {
+        viewModelScope.launch {
+            repository.removeFromLibrary(doc.uriString)
+        }
+    }
+
+    fun cycleThemeMode() {
+        val next = when (uiState.value.themeMode) {
+            "AMOLED" -> "DARK"
+            "DARK" -> "LIGHT"
+            else -> "AMOLED"
+        }
+        viewModelScope.launch {
+            prefsRepo.setThemeMode(next)
+        }
+    }
+
+    override fun onCleared() {
+        thumbMap.value.values.forEach { runCatching { if (!it.isRecycled) it.recycle() } }
+        super.onCleared()
     }
 }

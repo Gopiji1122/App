@@ -71,6 +71,13 @@ data class OrganizerPageSpec(
     val extraRotationDeg: Int = 0
 )
 
+
+enum class BlankPageStyle(val label: String) {
+    BLANK("Blank White"),
+    RULED("Ruled Lines"),
+    GRID("Square Grid")
+}
+
 enum class PdfCompressPreset(val label: String, val description: String, val dpi: Int, val jpegQuality: Int) {
     LOSSLESS("Lossless Optimize", "Keeps vector text sharp; deduplicates & compresses streams.", 0, 100),
     BALANCED("Balanced (150 DPI)", "Great balance of clarity and smaller size for scans.", 150, 75),
@@ -107,6 +114,29 @@ class MuPdfToolsEngine @Inject constructor(
             }
         }
         return pdf
+    }
+
+    suspend fun renderFirstPageThumbnail(
+        pdfPath: String,
+        maxWidthPx: Int = 160
+    ): Bitmap? = withContext(ioDispatcher) {
+        runCatching {
+            val pdf = openWritablePdf(pdfPath)
+            try {
+                if (pdf.countPages() <= 0) return@runCatching null
+                val page = pdf.loadPage(0)
+                try {
+                    val b = page.bounds
+                    val wPt = max(1f, b.x1 - b.x0)
+                    val scale = maxWidthPx / wPt
+                    renderPageToBitmap(page, scale)
+                } finally {
+                    page.destroy()
+                }
+            } finally {
+                pdf.destroy()
+            }
+        }.getOrNull()
     }
 
     suspend fun getPageCount(pdfPath: String, password: String? = null): Result<Int> = withContext(ioDispatcher) {
@@ -622,6 +652,72 @@ class MuPdfToolsEngine @Inject constructor(
                 files
             } finally {
                 src.destroy()
+            }
+        }
+    }
+
+    /**
+     * Creates a real multi-page A4 Blank, Ruled, or Grid PDF offline.
+     */
+    suspend fun createBlankPdf(
+        outputPath: String,
+        pageCount: Int = 1,
+        style: BlankPageStyle = BlankPageStyle.BLANK
+    ): Result<PdfToolExecutionSummary> = withContext(ioDispatcher) {
+        runCatching {
+            val pages = pageCount.coerceIn(1, 50)
+            val outFile = File(outputPath).apply { parentFile?.mkdirs() }
+            val wPt = 595
+            val hPt = 842
+            val pdfDoc = PdfDocument()
+            val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(70, 120, 144, 180)
+                strokeWidth = 0.8f
+            }
+            val marginPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(95, 220, 80, 80)
+                strokeWidth = 1.0f
+            }
+            try {
+                for (i in 1..pages) {
+                    val info = PdfDocument.PageInfo.Builder(wPt, hPt, i).create()
+                    val page = pdfDoc.startPage(info)
+                    val c = page.canvas
+                    c.drawColor(Color.WHITE)
+                    when (style) {
+                        BlankPageStyle.BLANK -> Unit
+                        BlankPageStyle.RULED -> {
+                            c.drawLine(64f, 0f, 64f, hPt.toFloat(), marginPaint)
+                            var y = 72f
+                            while (y < hPt - 48f) {
+                                c.drawLine(0f, y, wPt.toFloat(), y, linePaint)
+                                y += 26f
+                            }
+                        }
+                        BlankPageStyle.GRID -> {
+                            var x = 24f
+                            while (x < wPt) {
+                                c.drawLine(x, 0f, x, hPt.toFloat(), linePaint)
+                                x += 24f
+                            }
+                            var y = 24f
+                            while (y < hPt) {
+                                c.drawLine(0f, y, wPt.toFloat(), y, linePaint)
+                                y += 24f
+                            }
+                        }
+                    }
+                    pdfDoc.finishPage(page)
+                }
+                FileOutputStream(outFile).use { pdfDoc.writeTo(it) }
+                PdfToolExecutionSummary(
+                    outputPath = outFile.absolutePath,
+                    pageCount = pages,
+                    outputSizeBytes = outFile.length(),
+                    inputSizeBytes = 0L
+                )
+            } finally {
+                pdfDoc.close()
             }
         }
     }

@@ -104,8 +104,14 @@ private val ToolAccentBlue = Color(0xFF1A73E8)
 @Composable
 fun ToolsScreen(
     onOpenDocument: (String) -> Unit = {},
+    initialToolName: String? = null,
+    onBack: (() -> Unit)? = null,
     viewModel: ToolsViewModel = hiltViewModel()
 ) {
+    LaunchedEffect(initialToolName) {
+        val parsed = initialToolName?.let { name -> PdfToolType.entries.firstOrNull { it.name == name } }
+        if (parsed != null) viewModel.openTool(parsed)
+    }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
@@ -171,7 +177,7 @@ fun ToolsScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (state.activeTool == null) {
-            ToolsHubGrid(onSelectTool = viewModel::openTool)
+            ToolsHubGrid(onSelectTool = viewModel::openTool, onBack = onBack)
         } else {
             ActiveToolWorkspace(
                 state = state,
@@ -247,15 +253,25 @@ fun ToolsScreen(
 }
 
 @Composable
-private fun ToolsHubGrid(onSelectTool: (PdfToolType) -> Unit) {
+private fun ToolsHubGrid(onSelectTool: (PdfToolType) -> Unit, onBack: (() -> Unit)? = null) {
     Column(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-            Text("PDF Toolkit", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (onBack != null) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                }
+            }
+            Column(modifier = Modifier.padding(horizontal = 8.dp)) {
+                Text("PDF Toolkit", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(
                 "100% offline tools powered by MuPDF & Tesseract. Originals are never overwritten.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            }
         }
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
