@@ -203,7 +203,7 @@ class PdfSignatureVerifier @Inject constructor(
                             SignatureTrustStatus.VERIFIED_TRUSTED ->
                                 "Document is intact (unmodified after signing) and the signer's certificate chains to a trusted CA."
                             SignatureTrustStatus.INTACT_UNTRUSTED_CA ->
-                                "Real cryptographic signature is intact, but its Root CA (${extractCn(leaf.issuerX500Principal.name)}) is not in Android's default trust store (common for e-PAN / Indian CCA). Import the official Root CA .cer file below to trust it offline."
+                                "Real cryptographic signature is intact, but its Root CA (${extractCn(leaf.issuerX500Principal.name)}) is not in Android's default trust store (common for regional/government/organization CAs like CCA India, e-PAN, banks, or internal CAs). Import the issuer Root CA .cer/.crt file below to trust it offline."
                             SignatureTrustStatus.MODIFIED_OR_EXPIRED ->
                                 if (!coversWhole) "Document bytes were modified or appended after signing."
                                 else "The signer's certificate has expired (${dateFmt.format(leaf.notAfter)})."

@@ -761,11 +761,8 @@ class MuPdfToolsEngine @Inject constructor(
                     try {
                         val st = page.toStructuredText()
                         val txt = st.asText().orEmpty().trim()
-                        if (sb.isNotEmpty()) sb.append("
-
-")
-                        sb.append("--- Page ${i + 1} ---
-").append(txt)
+                        if (sb.isNotEmpty()) sb.append("\n\n")
+                        sb.append("--- Page ${i + 1} ---\n").append(txt)
                     } finally {
                         page.destroy()
                     }

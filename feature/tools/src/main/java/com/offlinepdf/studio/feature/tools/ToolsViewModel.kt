@@ -42,7 +42,7 @@ enum class PdfToolType(
     val subtitle: String,
     val badge: String
 ) {
-    VERIFY_SIGNATURE("Verify Signature", "Inspect e-PAN / DSC digital signatures offline", "Security"),
+    VERIFY_SIGNATURE("Verify Signature", "Verify any signed PDF (Gov, Bank, Contract, DSC)", "Security"),
     MERGE("Merge PDFs", "Combine multiple PDFs in any order", "Organizer"),
     SPLIT("Split & Extract", "Extract page ranges like 1-3, 5, 8", "Organizer"),
     ORGANIZE("Page Organizer", "Reorder, rotate, duplicate & delete pages", "Organizer"),

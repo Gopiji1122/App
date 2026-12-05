@@ -1057,7 +1057,7 @@ private fun VerifySignatureWorkspace(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Offline Trusted Root CA Store", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Text(
-                    "For Indian e-PAN / e-Aadhaar PDFs, import the official CCA India / NSDL / UIDAI Root CA (.cer / .crt) file once so signatures show Verified & Trusted completely offline. Never edit a signed PDF directly or its cryptographic hash will break.",
+                    "Works for ALL digitally signed PDFs (contracts, bank statements, certificates, tax/government PDFs, e-PAN, e-Aadhaar, and DSC). Globally trusted CAs verify automatically; for regional or private Root CAs, import the issuer .cer / .crt / .pem file once to trust offline. Never edit a signed PDF directly or its cryptographic hash will break.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
