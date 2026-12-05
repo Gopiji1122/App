@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="shared_scans" path="shared_scans/" />
-    <files-path name="scan_sessions" path="scan_sessions/" />
+    <files-path name="studio_documents" path="documents/" />
+    <files-path name="studio_exports" path="exports/" />
+    <files-path name="studio_scans" path="scans/" />
+    <files-path name="studio_signatures" path="signatures/" />
+    <cache-path name="studio_cache" path="." />
 </paths>

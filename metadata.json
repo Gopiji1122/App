@@ -1,0 +1,6 @@
+{
+  "name": "PDF Studio",
+  "description": "Professional minimal PDF editor, reader, document scanner, OCR, digital signature inspector, and optional AI document workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

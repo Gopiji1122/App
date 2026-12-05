@@ -1,0 +1,967 @@
+import pypandoc
+
+content = r"""
+PDF STUDIO
+COMPLETE PRODUCT FEATURE & QUALITY SPECIFICATION
+Professional Minimal Premium PDF Editor, Reader, Scanner and Document Workspace
+
+DOCUMENT PURPOSE
+This document defines what the application must do, how every major feature should behave, and the quality standard expected from it. It is a product and user-experience specification, not a technical implementation plan.
+
+PRODUCT VISION
+Create one professional document application that brings together the practical capabilities users expect from leading desktop and mobile PDF products, plus a high-quality document scanner.
+
+The application must feel:
+- Professional, minimal, premium and calm.
+- Fast and responsive, including with large documents.
+- Consistent, predictable and easy to learn.
+- Powerful without displaying every tool at once.
+- Reliable with original documents and user data.
+- Equally serious as a mobile product and a desktop product.
+
+The application must not be a collection of decorative buttons. Every visible action must work, produce a clear result, handle errors properly and be tested with real documents.
+
+CORE PRODUCT PRINCIPLES
+
+1. REAL FUNCTIONALITY
+Every advertised feature must be implemented end to end. No fake buttons, placeholder screens, simulated success messages or unfinished tools presented as complete.
+
+2. NON-DESTRUCTIVE BY DEFAULT
+Preserve the original file when editing. Use clear Save, Save As, Export and Replace Original choices. Warn before irreversible operations.
+
+3. DOCUMENT INTEGRITY
+Never silently corrupt, flatten, remove, reorder or alter document content. Preserve supported fonts, images, links, annotations, form fields, metadata, bookmarks and signatures whenever an operation is expected to preserve them.
+
+4. TRANSPARENT RESULTS
+Explain what succeeded, what failed and what could not be preserved. Never label a signature, certificate, OCR result or conversion as verified when it has not been verified.
+
+5. RESPONSIVE PERFORMANCE
+Keep navigation and common actions responsive. Show progress for long operations, allow cancellation where safe, and avoid freezing the entire application.
+
+6. ACCESSIBLE DESIGN
+Support readable text, scalable interface elements, keyboard navigation on desktop, clear focus states, screen-reader labels and sufficient contrast.
+
+7. PRIVACY
+Keep local documents local unless the user deliberately chooses a connected service. Clearly identify any action that sends a document outside the device.
+
+8. PLATFORM-APPROPRIATE EXPERIENCE
+The mobile application must be touch-first. The desktop application must support precise pointer use, keyboard shortcuts, resizable panels, multiple documents and efficient workflows. Both should share familiar terminology and behavior.
+
+============================================================
+1. HOME, FILE MANAGEMENT AND DOCUMENT WORKSPACE
+============================================================
+
+PURPOSE
+Give users a clear starting point for opening, finding, organizing and continuing document work.
+
+FEATURES AND EXPECTED BEHAVIOR
+
+1.1 Recent Documents
+- Show recently opened and edited documents.
+- Display filename, file type, last opened or modified information and a useful preview where available.
+- Reopen a document at the last reading position when possible.
+- Clearly distinguish missing, moved, inaccessible and deleted files.
+- Allow users to remove an item from the recent list without deleting the actual file.
+
+1.2 File Browser
+- Browse device storage and supported document locations.
+- Navigate folders, search filenames and sort by name, date, size and type.
+- Select one or multiple files for batch actions.
+- Show file size and relevant document details.
+- Handle permission and access errors with useful instructions.
+
+1.3 Favorites and Collections
+- Let users mark important documents as favorites.
+- Allow custom collections or folders within the application's own organization system.
+- Do not move or duplicate source files without the user's knowledge.
+- Make it clear whether an item is a shortcut, copy or original file.
+
+1.4 Search
+- Search filenames and, where text is available, document contents.
+- Show matching text with page references.
+- Allow users to open the exact matching page.
+- Support case-insensitive search and practical search navigation.
+- Explain when a scanned document has no searchable text and offer OCR.
+
+1.5 Document Information
+- Show filename, file size, page count, page dimensions, creation and modification information when available, author, title, subject, keywords and security status.
+- Allow supported metadata to be edited.
+- Clearly distinguish missing metadata from unavailable metadata.
+
+1.6 Recovery and Autosave
+- Protect work from accidental app closure or crashes.
+- Recover unsaved edits when recovery data is available.
+- Tell the user when recovery is incomplete.
+- Never silently overwrite a newer version of a file.
+
+============================================================
+2. PROFESSIONAL PDF READER
+============================================================
+
+PURPOSE
+Provide a smooth, dependable reading experience for short files, books, scanned records and very large PDFs.
+
+FEATURES AND EXPECTED BEHAVIOR
+
+2.1 Rendering and Navigation
+- Render pages sharply at normal and high zoom.
+- Support continuous scrolling, single-page view and two-page view.
+- Support fit-page, fit-width and actual-size viewing.
+- Provide page number entry, next/previous page and a page slider.
+- Maintain reading position when changing view modes.
+- Load visible pages promptly and avoid unnecessary work on distant pages.
+- Handle mixed page sizes and page orientations correctly.
+
+2.2 Zoom and Movement
+- Support pinch-to-zoom on touch devices and familiar zoom controls on desktop.
+- Allow smooth panning without accidental page selection.
+- Keep text and line edges clear at high zoom.
+- Avoid sudden jumps, flicker, blank pages and delayed touch response.
+- Provide a reliable way to return to fit-page or fit-width.
+
+2.3 Reading Modes
+- Light, dark and user-selectable reading appearance.
+- Optional page background adjustment where it improves comfort.
+- Do not alter the original PDF when applying viewing themes.
+- Support right-to-left text display where the document itself requires it.
+- Do not claim to change a document's actual colours when only changing its viewing appearance.
+
+2.4 Search and Text Selection
+- Find words and phrases in searchable PDFs.
+- Highlight each match and move between matches.
+- Select and copy text while preserving sensible reading order.
+- Handle multi-column text as accurately as possible.
+- Clearly indicate when text selection is unavailable because a page is only an image.
+- Offer OCR for scanned pages.
+
+2.5 Navigation Aids
+- Display bookmarks and document table of contents.
+- Show page thumbnails.
+- Support internal links and external links with clear user control.
+- Provide a history of recently visited pages within a document.
+- Allow users to add, rename, reorder and delete bookmarks where supported.
+
+2.6 Reading Tools
+- Read-aloud support where available.
+- Adjustable reading speed and voice options where supported.
+- Text reflow for suitable text-based documents, without pretending that complex layouts will remain identical.
+- Page rotation for viewing without changing the source file unless the user chooses to save it.
+
+2.7 Large and Complex Documents
+- Handle long documents without excessive memory use or application instability.
+- Support scanned, image-heavy, mixed-size and mixed-orientation PDFs.
+- Recover gracefully from damaged or unsupported pages.
+- Show a clear error for content that cannot be rendered rather than silently omitting it.
+
+QUALITY TARGET
+Scrolling should feel continuous. Zoom should track the user's gesture. Page changes should not flash unnecessarily. The reader must remain usable while thumbnails or background tasks are loading.
+
+============================================================
+3. FULL PDF CONTENT EDITING
+============================================================
+
+PURPOSE
+Allow users to make genuine changes to existing PDF content, not merely place new text on top of the page.
+
+FEATURES AND EXPECTED BEHAVIOR
+
+3.1 Edit Existing Text
+- Select existing text blocks where editing is supported.
+- Change text content, font size, font style, colour and alignment.
+- Move and resize text blocks.
+- Add new text and delete selected text.
+- Preserve line spacing, paragraph spacing and alignment as closely as possible.
+- Detect when the original font is unavailable or embedded in a way that prevents faithful editing.
+- Explain when a replacement font or layout adjustment is necessary.
+- Avoid overlapping nearby content or changing unrelated page elements.
+
+3.2 Edit Images and Objects
+- Select, move, resize, rotate, replace and delete images.
+- Preserve image proportions unless the user deliberately changes them.
+- Support cropping where possible.
+- Allow text boxes and supported vector objects to be selected and adjusted.
+- Keep object layering predictable.
+- Avoid reducing image quality unnecessarily during editing.
+
+3.3 Add Content
+- Insert text boxes, images, shapes, links, stamps and supported attachments.
+- Control colour, opacity, line thickness, alignment and position.
+- Support alignment guides and snapping where useful.
+- Provide accurate positioning and size controls on desktop.
+
+3.4 Page-Level Design Elements
+- Add headers and footers.
+- Add page numbers with configurable position and format.
+- Add watermarks, backgrounds and overlays.
+- Configure margins and placement.
+- Preview changes before applying them to selected pages or the whole document.
+
+3.5 Editing Safety
+- Undo and redo individual actions.
+- Show selection boundaries and handles clearly.
+- Prevent accidental movement while selecting text.
+- Warn when an operation may alter signatures, forms, links or document structure.
+- Preserve the original until the user saves or replaces it.
+
+QUALITY TARGET
+Editing must be accurate and controlled. The application must not claim that arbitrary PDF text can always be edited like a word processor. Complex layouts, outlined text, scanned pages, embedded fonts and unusual encodings may impose limits. Explain these limits and offer OCR or an appropriate alternative.
+
+============================================================
+4. COMMENTING, ANNOTATION AND MARKUP
+============================================================
+
+PURPOSE
+Support study, review, approval, collaboration and document feedback.
+
+FEATURES AND EXPECTED BEHAVIOR
+
+4.1 Text Markup
+- Highlight text.
+- Underline text.
+- Strikethrough text.
+- Add squiggly underline where supported.
+- Choose colours and opacity.
+- Select and edit existing markup.
+- Delete annotations without changing the underlying text.
+
+4.2 Notes and Comments
+- Add sticky notes to a page or text selection.
+- Add replies where supported.
+- Edit, resolve, reopen and delete comments.
+- Show author and date information where available.
+- Provide a comments panel with navigation to each annotation.
+
+4.3 Drawing and Shapes
+- Freehand pen and pencil.
+- Eraser.
+- Lines, arrows, rectangles, circles and other useful shapes.
+- Text boxes and callouts.
+- Adjustable stroke width, colour and opacity.
+- Smooth drawing with touch, stylus and mouse.
+- Undo and redo drawing actions.
+
+4.4 Stamps
+- Standard review stamps such as Approved, Rejected, Draft and Reviewed.
+- Custom text and image stamps.
+- Adjustable size, position and rotation.
+- Clearly distinguish a visual stamp from a legally meaningful digital signature.
+
+4.5 Measurement and Markup Tools
+- Distance, perimeter and area measurement where page scale is known.
+- Allow scale calibration.
+- Show measurement units.
+- Warn when measurements are only estimates because scale is unknown.
+
+4.6 Annotation Management
+- Filter by type, author, status and page.
+- Navigate between annotations.
+- Import and export supported comments.
+- Flatten selected or all annotations only after clear confirmation.
+- Explain that flattening can make annotations difficult or impossible to edit later.
+
+QUALITY TARGET
+Markup must stay attached to the intended text or page location. It must remain readable at different zoom levels and print correctly. Saving and reopening must preserve annotations.
+
+============================================================
+5. PAGE ORGANIZATION
+============================================================
+
+PURPOSE
+Make it easy to reorganize documents visually and accurately.
+
+FEATURES AND EXPECTED BEHAVIOR
+
+- Merge multiple PDFs into one document.
+- Split a document by page range, individual pages or defined sections.
+- Extract selected pages into a new PDF.
+- Insert pages from another PDF or supported image files.
+- Reorder pages using drag and drop.
+- Delete pages.
+- Duplicate pages.
+- Rotate pages permanently.
+- Replace a page with another page.
+- Insert blank pages with selected size and orientation.
+- Crop page boundaries.
+- Resize pages where supported.
+- Select page ranges using clear formats such as 1-5, 8, 10-12.
+- Preview the resulting page order before applying changes.
+- Support undo where safe.
+- Preserve bookmarks, links, annotations, forms and metadata where possible.
+- Explain when a structural change affects signatures or other document features.
+
+QUALITY TARGET
+Thumbnail movement must be precise. Page order must never change unexpectedly. The final page count and order must be verified after each operation.
+
+============================================================
+6. PROFESSIONAL DOCUMENT SCANNER
+============================================================
+
+PURPOSE
+Deliver a scanner experience comparable in quality and workflow to a leading dedicated document-scanning application.
+
+The scanner is a core product module, not a minor camera option.
+
+6.1 Capture Experience
+- Live camera preview with a clear document boundary.
+- Automatic document-edge detection.
+- Automatic capture when the page is stable and sufficiently visible.
+- Manual shutter capture.
+- Flash control and camera switching where available.
+- Focus and exposure assistance.
+- Retake, accept and delete controls.
+- Guidance for poor lighting, blur, glare, shadows and incomplete page visibility.
+- Avoid capturing a background object as a document.
+- Allow capture without automatic detection when necessary.
+
+6.2 Document Boundary Detection
+- Detect four page corners.
+- Track the page as the camera moves.
+- Display a stable boundary guide.
+- Avoid unstable, jumping or incorrectly placed corner markers.
+- Allow manual correction of all four corners.
+- Handle receipts, books, forms, white paper, coloured paper and documents on varied backgrounds.
+- Explain when the boundary is uncertain.
+
+6.3 Crop and Perspective Correction
+- Adjust each corner independently.
+- Correct perspective so the page looks rectangular.
+- Rotate and straighten the page.
+- Support manual crop adjustment.
+- Preview the corrected result before accepting.
+- Avoid cutting off text, stamps, signatures or page edges.
+
+6.4 Image Enhancement
+Provide distinct processing modes:
+- Original: preserve the captured image as faithfully as possible.
+- Auto: choose a suitable enhancement based on the page.
+- Colour: retain natural colours while improving readability.
+- Grayscale: produce balanced grayscale output.
+- Black and white: create a clean document-style result.
+- Photo: preserve photographic detail rather than forcing a document filter.
+
+Enhancement controls should address:
+- Uneven lighting.
+- Shadows near page edges and folds.
+- Background colour and paper tint.
+- Contrast and brightness.
+- Noise and grain.
+- Text sharpness.
+- Bleed-through where possible.
+- Glare and reflections where recoverable.
+- Low-light colour casts.
+
+Enhancement must not erase thin handwriting, faint stamps, pencil marks, coloured highlights or small printed characters. The user must be able to compare the original and enhanced result.
+
+6.5 Book and Curved-Page Scanning
+- Detect and correct page curvature where possible.
+- Support book gutter and inner-edge correction.
+- Keep text near the binding readable.
+- Provide a manual correction option.
+- Clearly identify pages that cannot be corrected reliably.
+
+6.6 Multi-Page Scanning
+- Scan unlimited pages subject to available storage and device limits.
+- Keep pages in one scanning session.
+- Show a page filmstrip or thumbnail list.
+- Reorder, rotate, crop, replace and delete pages.
+- Retake one page without losing the rest.
+- Add pages later to an existing scan.
+- Support front and back scanning workflows.
+- Warn about insufficient storage before a long session.
+
+6.7 Import Existing Images
+- Import one or multiple photographs.
+- Apply crop, perspective correction and enhancement.
+- Reorder imported images.
+- Preserve original images unless the user explicitly chooses otherwise.
+
+6.8 Scanner Output
+- Save as PDF.
+- Save individual pages as images.
+- Choose page size where appropriate.
+- Support A4, A5, Letter, Legal, original size and custom dimensions where suitable.
+- Control image quality and file size.
+- Create searchable PDFs using OCR.
+- Keep original scan images available for later reprocessing when the user chooses to retain them.
+
+6.9 Scanner Quality Checks
+- Detect likely blur, low resolution, clipped edges, severe shadows and unreadable pages.
+- Give a clear warning and suggest a retake where appropriate.
+- Do not automatically reject a page that may contain important evidence.
+- Let the user decide whether to keep a low-quality capture.
+
+QUALITY TARGET
+The scanner should produce clean, legible, correctly aligned pages with natural-looking colour. It must not over-process documents. Text, handwriting, stamps, seals, fine lines and signatures must remain visible. Processing should be consistent across pages in one document.
+
+============================================================
+7. OCR AND SEARCHABLE DOCUMENTS
+============================================================
+
+PURPOSE
+Convert image-only pages into searchable and selectable documents while preserving their appearance.
+
+FEATURES AND EXPECTED BEHAVIOR
+
+- Recognize printed text in scanned pages.
+- Support Hindi and English.
+- Support mixed Hindi-English pages.
+- Allow additional languages where available.
+- Create a searchable text layer over the original page image.
+- Preserve the original page appearance.
+- Allow text selection and copying.
+- Search recognized text.
+- Show page references for search results.
+- Export recognized text where supported.
+- Allow OCR language selection.
+- Allow OCR on a full document, selected pages or individual pages.
+- Show progress and allow cancellation.
+- Identify pages where recognition failed or confidence is low.
+- Allow correction of recognized text where an editable OCR transcript is provided.
+- Keep OCR text distinct from the original scanned image.
+
+QUALITY TARGET
+OCR must prioritize correct reading order and legibility. Hindi matras, conjunct characters, punctuation, numbers, tables and mixed-language content require dedicated testing. Never promise perfect recognition. Show uncertainty rather than silently presenting questionable text as exact.
+
+============================================================
+8. PDF CONVERSION AND EXPORT
+============================================================
+
+PURPOSE
+Convert documents between common formats with clear control over quality and layout.
+
+FEATURES
+
+8.1 Create PDF
+- Images to PDF.
+- Multiple images to one PDF.
+- Supported office documents to PDF.
+- Supported text and presentation documents to PDF.
+- Web content to PDF where available.
+- Blank PDF creation.
+- Create a PDF from scanner sessions.
+
+8.2 Export PDF
+- PDF to JPG.
+- PDF to PNG.
+- PDF to TIFF.
+- PDF to text.
+- PDF to supported editable document formats.
+- Export selected pages or all pages.
+- Choose image resolution and quality.
+- Choose page range.
+- Preview export settings.
+
+8.3 Conversion Quality
+- Preserve page dimensions and orientation.
+- Preserve text, images and tables as accurately as possible.
+- Retain hyperlinks where supported.
+- Preserve reading order where possible.
+- Warn about unsupported fonts, complex layouts, charts, forms and special elements.
+- Never silently replace missing content with blank areas.
+- Offer a preview before completing a conversion.
+
+8.4 Batch Conversion
+- Add multiple files.
+- Apply shared settings.
+- Show each file's progress and result.
+- Allow failed files to be retried.
+- Do not stop the entire batch because one file fails.
+- Provide a clear output location.
+
+QUALITY TARGET
+Conversion must be judged by visual and content fidelity, not merely by whether an output file was created. The application must report limitations honestly.
+
+============================================================
+9. FORMS AND FORM FILLING
+============================================================
+
+PURPOSE
+Allow users to complete existing PDF forms and create useful interactive forms.
+
+FEATURES
+
+- Detect and display existing form fields.
+- Fill text fields.
+- Select checkboxes and radio buttons.
+- Use dropdown and list fields.
+- Support date and numeric fields where appropriate.
+- Navigate between fields.
+- Validate required fields where form rules exist.
+- Reset fields.
+- Save completed forms.
+- Print completed forms.
+- Import and export supported form data.
+- Add new text fields, checkboxes, radio buttons, dropdowns, list boxes and buttons.
+- Set field names, labels, default values and required status.
+- Configure supported field formatting and validation.
+- Preview the form before saving.
+- Support calculations where practical and clearly indicate unsupported scripts.
+
+QUALITY TARGET
+Field values must remain in the correct fields after saving and reopening. Form appearance must be consistent on supported platforms. Existing form functionality must not be silently destroyed by editing or conversion.
+
+============================================================
+10. SIGNATURES AND DIGITAL SIGNATURE VERIFICATION
+============================================================
+
+PURPOSE
+Provide both ordinary visual signing and certificate-based cryptographic signing, with honest and detailed verification.
+
+10.1 Visual Signatures
+- Draw a signature using finger, stylus or mouse.
+- Type a name and choose a visual style.
+- Import a signature image.
+- Place, resize and reposition the signature.
+- Save reusable signature appearances with user control.
+- Add date and optional signing text.
+- Make clear that an image or drawn signature is not automatically a cryptographic digital signature.
+
+10.2 Certificate-Based Digital Signing
+- Sign PDFs using supported digital certificates.
+- Support common certificate container formats where available.
+- Allow certificate selection and identity details review.
+- Protect private-key use with appropriate authentication.
+- Allow signing reason and location fields where supported.
+- Allow visible or invisible signatures.
+- Support multiple signatures.
+- Preserve earlier signatures when the document's permitted changes allow it.
+- Explain when a change will invalidate or affect an existing signature.
+- Never expose or transmit a private key without explicit user authorization.
+
+10.3 Signature Verification
+Verify each signature independently and show:
+- Whether the signature's cryptographic value is valid.
+- Whether the signed document content has changed.
+- Whether changes are permitted under the signature's certification or modification rules.
+- Whether the certificate was valid at the relevant signing time.
+- Whether the certificate chain leads to a trusted root.
+- Whether the certificate is expired.
+- Whether revocation information is available.
+- Whether OCSP or CRL checks succeeded, failed or could not be completed.
+- Whether a trusted timestamp is present and valid.
+- Signer identity and certificate details.
+- Signing time and timestamp details.
+- Signature algorithm and certificate information where useful.
+
+10.4 Clear Verification Outcomes
+Use separate, understandable outcomes:
+- Valid and trusted: cryptographic verification succeeds and the certificate chain is trusted under the selected trust policy.
+- Valid but untrusted: cryptographic verification succeeds, but the certificate is not trusted.
+- Invalid: cryptographic verification fails or the signature is demonstrably invalid.
+- Document modified: changes occurred after signing; explain whether they are permitted or invalidate the signature.
+- Expired certificate: the certificate is expired; explain whether trusted signing-time evidence changes the assessment.
+- Revoked certificate: revocation is confirmed.
+- Unable to verify: required trust or revocation information is unavailable.
+- Timestamp verified: trusted timestamp verification succeeds.
+- Timestamp not verified: timestamp is absent or cannot be trusted.
+
+10.5 Long-Term Validation
+- Support appropriate advanced PDF signature profiles.
+- Preserve validation material where supported.
+- Support long-term validation workflows.
+- Explain when a document lacks the evidence required for future verification.
+- Do not claim long-term validity merely because a signature is currently valid.
+
+10.6 Trust and Security Rules
+- Separate mathematical signature validity from certificate trust.
+- Separate certificate trust from signer identity claims.
+- Separate document integrity from permission rules.
+- Never show a green verified status based only on successful signature mathematics.
+- Identify the trust policy and whether online revocation checks were performed.
+- Clearly label offline or incomplete verification.
+- Do not alter a signed document without warning.
+- Provide a detailed verification report that can be saved or printed.
+
+QUALITY TARGET
+Digital signing and verification must be accurate, explainable and conservative. A user must be able to understand who signed, what was signed, whether the content changed, and what trust checks were completed.
+
+============================================================
+11. SECURITY, PROTECTION AND REDACTION
+============================================================
+
+PURPOSE
+Protect confidential documents and prevent accidental disclosure.
+
+FEATURES
+
+- Open password-protected PDFs.
+- Set document passwords where supported.
+- Configure printing, copying and editing permissions where supported.
+- Show the difference between password protection and true access control.
+- Permanently redact selected text, images or page regions.
+- Search for sensitive terms before redaction.
+- Preview redactions.
+- Apply redactions only after confirmation.
+- Remove hidden content and metadata where supported.
+- Sanitize documents before sharing.
+- Inspect attachments, comments, layers and hidden objects where supported.
+- Warn when visual covering is not permanent redaction.
+- Provide a clear security summary.
+
+QUALITY TARGET
+Redacted information must not remain recoverable through ordinary text selection, search, copy, hidden layers or document metadata. The application must not call a black rectangle over text a permanent redaction.
+
+============================================================
+12. COMPRESSION AND OPTIMIZATION
+============================================================
+
+PURPOSE
+Reduce file size while allowing users to control quality.
+
+FEATURES
+
+- Preset compression levels.
+- Custom image quality and resolution.
+- Optimize scanned pages.
+- Compress images while preserving readability.
+- Remove unused objects where safe.
+- Optimize fonts and document structure where possible.
+- Show original and estimated output size.
+- Preview quality before saving.
+- Preserve searchable text, links, forms, annotations and signatures where possible.
+- Warn when optimization may invalidate signatures or remove unsupported content.
+
+QUALITY TARGET
+Compression must not make small text unreadable or destroy important evidence. Users should be able to compare quality and file size before committing.
+
+============================================================
+13. ADVANCED DOCUMENT TOOLS
+============================================================
+
+Include the following professional capabilities where supported:
+
+- Compare two PDF versions and highlight additions, removals and changed content.
+- Create and edit bookmarks.
+- Add internal and external hyperlinks.
+- Add file attachments.
+- Edit document metadata.
+- Add headers, footers and Bates numbering.
+- Create portfolios or combined document collections where supported.
+- Repair recoverable damaged PDFs.
+- Inspect document structure and properties.
+- Support PDF/A workflows and validation.
+- Support PDF/X workflows where appropriate.
+- Provide accessibility inspection and supported remediation.
+- Check page dimensions and print boundaries.
+- Print selected pages, page ranges, multiple pages per sheet and duplex where available.
+- Provide print preview.
+- Handle annotations, layers and embedded content.
+- Provide document sanitization and pre-sharing inspection.
+
+Each tool must state its limits. A repair operation must never imply that every damaged file can be recovered.
+
+============================================================
+14. DOCUMENT AI ASSISTANCE
+============================================================
+
+PURPOSE
+Offer optional assistance for understanding and working with documents without replacing the original document or inventing information.
+
+POSSIBLE FEATURES
+- Summarize a document.
+- Ask questions about the current document.
+- Find key dates, names, amounts and sections.
+- Explain difficult passages in simpler language.
+- Create a table of contents or study notes.
+- Extract structured information.
+- Summarize selected pages.
+- Compare key points across two documents.
+- Translate selected text where supported.
+- Generate a draft based on document content.
+
+QUALITY AND TRUST RULES
+- Clearly distinguish extracted facts from generated summaries.
+- Provide page references for answers when possible.
+- Never silently modify the source document.
+- Warn when the document is too large or partly unreadable.
+- Do not invent missing information.
+- Keep document content private unless the user explicitly chooses an external service.
+- Make AI assistance optional and easy to disable.
+
+============================================================
+15. DESIGN SYSTEM AND USER EXPERIENCE
+============================================================
+
+DESIGN DIRECTION
+Minimal, premium, professional and consistent. The interface should feel like a mature productivity product, not a crowded toolbox.
+
+15.1 Visual Design
+- Clear typography and hierarchy.
+- Restrained colour palette.
+- Consistent spacing and alignment.
+- Carefully designed icons.
+- Subtle borders and shadows.
+- High-quality light and dark themes.
+- Clear selected, disabled, hover, pressed, focus and error states.
+- Avoid unnecessary gradients, excessive glass effects and decorative animation.
+- Avoid overcrowded toolbars.
+- Use progressive disclosure: show common tools first and advanced tools when requested.
+
+15.2 Navigation
+- Clear home, files, scanner and tools entry points.
+- Keep the current document visible and easy to return to.
+- Use contextual toolbars that change according to the current task.
+- Group related actions logically.
+- Keep important actions in predictable locations.
+- Use breadcrumbs or clear back navigation where appropriate.
+- Avoid deeply nested menus for common tasks.
+
+15.3 Interaction
+- Every tap, click, drag and keyboard action must have immediate feedback.
+- Selection handles must be easy to control.
+- Menus must open in predictable positions.
+- Dialogs must explain the consequence of important actions.
+- Destructive actions require confirmation.
+- Support keyboard shortcuts on desktop and show them in relevant menus.
+- Support touch targets large enough for comfortable use.
+- Avoid accidental actions during scrolling, zooming or text selection.
+
+15.4 Motion and Animation
+- Use subtle, purposeful transitions.
+- Keep animations short and responsive.
+- Use motion to explain navigation, selection, panels and task progress.
+- Avoid animation that delays work.
+- Respect reduced-motion preferences.
+- Maintain stable frame behavior during scrolling, zooming and page transitions.
+- Do not animate every element merely for decoration.
+
+15.5 Feedback
+- Show progress for scanning, OCR, conversion, compression and batch processing.
+- Allow cancellation when safe.
+- Use clear success and failure messages.
+- Explain the next useful action after an error.
+- Do not use vague messages such as "Something went wrong" when the actual cause is known.
+- Never display success before the file has actually been saved or the operation completed.
+
+============================================================
+16. MOBILE EXPERIENCE REQUIREMENTS
+============================================================
+
+- Optimized for phones and tablets.
+- One-handed access to common actions where practical.
+- Touch-friendly document selection and editing.
+- Smooth pinch zoom and scrolling.
+- Camera scanner with clear capture controls.
+- Easy multi-page scan management.
+- Support system file picker and sharing.
+- Support opening PDFs from other applications.
+- Support sharing exported documents.
+- Handle incoming files safely.
+- Recover from interruptions such as calls, app switching and low memory.
+- Keep long operations understandable when the user changes screens.
+- Provide clear storage and permission handling.
+
+============================================================
+17. WINDOWS DESKTOP EXPERIENCE REQUIREMENTS
+============================================================
+
+- Professional document workspace.
+- Multiple documents open in tabs or windows.
+- Resizable navigation, thumbnail and properties panels.
+- Keyboard shortcuts for frequent actions.
+- Precise mouse selection and object placement.
+- Drag and drop files into the application.
+- Batch processing and multi-file workflows.
+- Page thumbnails with drag-and-drop organization.
+- Context menus for relevant objects.
+- Print preview and print controls.
+- High-resolution display support.
+- Clear save status and recovery.
+- Support common desktop file workflows.
+- Keep the interface efficient for long working sessions.
+
+============================================================
+18. FILE COMPATIBILITY AND DOCUMENT FIDELITY
+============================================================
+
+The application must be tested with:
+- Simple text PDFs.
+- Large books and manuals.
+- Scanned documents.
+- Image-heavy PDFs.
+- Mixed page sizes and orientations.
+- Multi-column documents.
+- Tables and forms.
+- Hindi and English documents.
+- Embedded and unusual fonts.
+- Password-protected documents.
+- Annotated documents.
+- Digitally signed documents.
+- Documents with attachments and links.
+- Layered documents.
+- Damaged or partially corrupted documents.
+- Documents created by different PDF applications.
+
+The application must preserve content and structure whenever the selected operation is expected to preserve them. If something cannot be preserved, explain it before or immediately after the operation.
+
+============================================================
+19. PERFORMANCE, STABILITY AND QUALITY EXPECTATIONS
+============================================================
+
+These are product acceptance requirements, not marketing claims.
+
+19.1 Responsiveness
+- Common navigation should feel immediate.
+- Scrolling and zooming should remain smooth on supported devices.
+- Do not block the entire interface during long operations.
+- Show progress for work that takes noticeable time.
+- Keep controls responsive during background processing.
+
+19.2 Stability
+- No routine crashes during reading, scanning, editing or saving.
+- No silent loss of edits.
+- No unexplained changes to page order.
+- No blank output after a reported successful save.
+- Recover safely from interruptions.
+- Handle low storage and low memory without damaging source files.
+
+19.3 Accuracy
+- Page count must be correct.
+- Page order must be correct.
+- Exported pages must match the preview.
+- Text and images must remain in their intended positions.
+- OCR output must be labelled according to its confidence and limitations.
+- Signature verification must distinguish validity, trust and integrity.
+- Redaction must remove the underlying sensitive content when described as permanent.
+
+19.4 Saving
+- Save progress must be clear.
+- Avoid duplicate or ambiguous output filenames.
+- Warn before overwriting.
+- Verify that the output file exists and can be reopened.
+- Preserve the original unless replacement is explicitly chosen.
+- Provide recovery for interrupted saves where possible.
+
+19.5 Resource Use
+- Handle large files without uncontrolled memory growth.
+- Avoid unnecessary duplicate copies of large documents.
+- Provide cancellation for long operations where safe.
+- Keep battery, storage and processing use reasonable on mobile devices.
+
+============================================================
+20. TESTING AND RELEASE ACCEPTANCE
+============================================================
+
+A feature is not complete just because its screen exists. It is complete only after the following checks pass.
+
+FUNCTIONAL TESTING
+- Test every button and menu action.
+- Test normal, empty, invalid and unusual inputs.
+- Test undo and redo.
+- Test saving, closing and reopening.
+- Test cancellation and error recovery.
+- Test single-file and batch workflows.
+
+DOCUMENT TESTING
+- Open and save documents from different sources.
+- Compare page count and page order before and after operations.
+- Check fonts, images, links, forms, bookmarks and annotations.
+- Test mixed page dimensions.
+- Test large and scanned PDFs.
+- Test password-protected and signed documents.
+
+SCANNER TESTING
+- Test bright, dim and uneven lighting.
+- Test shadows, glare and textured backgrounds.
+- Test white paper on a white surface.
+- Test receipts, books, forms and handwritten pages.
+- Test skewed and rotated documents.
+- Test multiple pages and retakes.
+- Compare original and enhanced images.
+- Check that small text and faint marks remain readable.
+
+OCR TESTING
+- Test Hindi, English and mixed-language documents.
+- Test small text, tables, numbers and handwriting separately.
+- Check reading order and page references.
+- Verify that OCR does not alter the original scan.
+
+SIGNATURE TESTING
+- Test valid signatures.
+- Test invalid or tampered signatures.
+- Test untrusted certificates.
+- Test expired and revoked certificates.
+- Test missing revocation information.
+- Test trusted and untrusted timestamps.
+- Test documents modified after signing.
+- Test multiple signatures and permitted changes.
+- Verify that the application never reports an uncertain result as trusted.
+
+SECURITY TESTING
+- Test password protection.
+- Test permissions.
+- Test permanent redaction.
+- Search for redacted text after saving.
+- Inspect metadata and hidden content after sanitization.
+- Confirm that private keys and sensitive documents are handled safely.
+
+RELEASE RULE
+Do not label a module production-ready until its essential workflows pass functional, compatibility, data-integrity and recovery tests. Known limitations must be documented.
+
+============================================================
+21. FEATURE COMPLETION LEVELS
+============================================================
+
+Use these labels internally and in product planning:
+
+LEVEL 1 - BASIC
+The feature works for common cases but has limited controls or compatibility.
+
+LEVEL 2 - PROFESSIONAL
+The feature supports normal professional workflows, good controls, reliable saving and error handling.
+
+LEVEL 3 - ADVANCED
+The feature supports complex documents, batch workflows, detailed settings, recovery and broad compatibility.
+
+LEVEL 4 - VERIFIED
+The feature has passed documented real-world tests, edge cases, security checks where relevant and cross-platform consistency checks.
+
+Do not describe a feature as advanced or verified until it has earned that status through testing.
+
+============================================================
+22. FINAL PRODUCT ACCEPTANCE CHECKLIST
+============================================================
+
+The application is ready for a professional release only when:
+
+[ ] Reading is smooth and stable.
+[ ] Large PDFs open and remain usable.
+[ ] Search and text selection work correctly.
+[ ] Existing text editing works within documented limits.
+[ ] Image and object editing works within documented limits.
+[ ] Annotations save and reopen correctly.
+[ ] Page organization preserves the intended order.
+[ ] Scanner capture and edge detection are reliable.
+[ ] Manual crop and perspective correction work accurately.
+[ ] Enhancement preserves important document details.
+[ ] Multi-page scanning is reliable.
+[ ] Hindi and English OCR are tested.
+[ ] Searchable PDF output works.
+[ ] Conversion reports limitations honestly.
+[ ] Forms can be filled and saved correctly.
+[ ] Certificate-based digital signing works.
+[ ] Digital signature verification reports trust and integrity separately.
+[ ] Timestamp and revocation checks are clearly reported.
+[ ] Redaction removes underlying content when marked permanent.
+[ ] Compression provides understandable quality controls.
+[ ] Save, recovery and overwrite handling are dependable.
+[ ] The mobile interface is touch-friendly and responsive.
+[ ] The desktop interface is efficient and keyboard-friendly.
+[ ] Light and dark themes are polished.
+[ ] Accessibility basics are covered.
+[ ] No visible feature is a non-working placeholder.
+[ ] Known limitations are documented.
+[ ] Real-world test documents pass the release test plan.
+
+FINAL PRODUCT STANDARD
+
+The goal is not to imitate the appearance of Adobe Acrobat or Foxit. The goal is to deliver the practical depth users expect from professional PDF software, with a cleaner interface, dependable performance, excellent scanning, accurate document handling and trustworthy digital signature verification.
+
+A premium application is not defined by the number of tools shown on screen. It is defined by how accurately, smoothly and safely those tools complete real work.
+
+END OF SPECIFICATION
+"""
+
+output_path = "/mnt/data/PDF_Studio_Complete_Features_and_Quality_Specification.txt"
+pypandoc.convert_text(content, "plain", format="md", outputfile=output_path, extra_args=["--standalone"])
+print(output_path)
