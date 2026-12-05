@@ -1,6 +1,10 @@
 {
-  "name": "PDF Studio",
-  "description": "Professional minimal PDF editor, reader, document scanner, OCR, digital signature inspector, and optional AI document workspace.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "name": "PDF Workspace",
+  "description": "100% on-device PDF viewer, editor, and document scanner. Works completely offline.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

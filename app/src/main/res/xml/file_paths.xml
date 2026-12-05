@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<paths>
-    <files-path name="studio_documents" path="documents/" />
-    <files-path name="studio_exports" path="exports/" />
-    <files-path name="studio_scans" path="scans/" />
-    <files-path name="studio_signatures" path="signatures/" />
-    <cache-path name="studio_cache" path="." />
-</paths>
