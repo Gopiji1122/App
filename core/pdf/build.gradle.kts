@@ -32,6 +32,8 @@ dependencies {
 
     // Official MuPDF JNI library (AGPL v3+ for private offline use)
     implementation(libs.mupdf.fitz)
+    implementation(libs.bouncycastle.bcpkix)
+    implementation(libs.bouncycastle.bcprov)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

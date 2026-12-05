@@ -10,7 +10,10 @@ import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import com.artifex.mupdf.fitz.Document
 import com.artifex.mupdf.fitz.Matrix
+import com.artifex.mupdf.fitz.PDFAnnotation
 import com.artifex.mupdf.fitz.PDFDocument
+import com.artifex.mupdf.fitz.PDFPage
+import com.artifex.mupdf.fitz.Rect as FitzRect
 import com.artifex.mupdf.fitz.android.AndroidDrawDevice
 import com.offlinepdf.studio.core.common.IoDispatcher
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -97,9 +100,9 @@ enum class BlankPageStyle(val label: String) {
 }
 
 enum class PdfCompressPreset(val label: String, val description: String, val dpi: Int, val jpegQuality: Int) {
-    LOSSLESS("Lossless Optimize", "Keeps vector text sharp; deduplicates & compresses streams.", 0, 100),
-    BALANCED("Balanced (150 DPI)", "Great balance of clarity and smaller size for scans.", 150, 75),
-    MAXIMUM("Maximum (110 DPI)", "Smallest file size for quick sharing.", 110, 58)
+    LOSSLESS("Lossless Vector Optimize", "Preserves 100% vector text, links & bookmarks; deduplicates streams.", 0, 100),
+    BALANCED("Flatten & Compress (150 DPI)", "Flattens pages to JPEG images — best for heavy scans.", 150, 75),
+    MAXIMUM("Max Flatten (110 DPI)", "Smallest flattened image PDF for quick sharing.", 110, 58)
 }
 
 data class PdfToolExecutionSummary(
@@ -475,7 +478,8 @@ class MuPdfToolsEngine @Inject constructor(
     }
 
     /**
-     * 7. Stamp a crisp diagonal semi-transparent text watermark across every page of a PDF.
+     * 7. Adds a 100% VECTOR (non-rasterizing) semi-transparent text watermark onto every page
+     * using MuPDF PDFAnnotation.TYPE_FREE_TEXT — preserves selectable text, links, bookmarks, and forms!
      */
     suspend fun addTextWatermark(
         sourcePath: String,
@@ -491,69 +495,42 @@ class MuPdfToolsEngine @Inject constructor(
             require(cleanText.isNotBlank()) { "Enter watermark text." }
             val src = openWritablePdf(sourcePath, password)
             val outFile = File(outputPath).apply { parentFile?.mkdirs() }
-            val outDoc = PdfDocument()
+            val rgb = PdfAnnotationCoordinateMath.argbToRgbFloats(colorArgb)
+            val opacity = (alphaPercent.coerceIn(10, 85) / 100f)
             try {
                 val count = src.countPages()
-                val renderScale = 165f / 72f
-                val alphaByte = ((alphaPercent.coerceIn(8, 85) / 100f) * 255f).roundToInt()
-                val wmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(
-                        alphaByte,
-                        Color.red(colorArgb),
-                        Color.green(colorArgb),
-                        Color.blue(colorArgb)
-                    )
-                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    textAlign = Paint.Align.CENTER
-                }
-
                 for (i in 0 until count) {
                     coroutineContext.ensureActive()
                     onProgress(i + 1, count)
                     val page = src.loadPage(i)
+                    val pdfPage = page as? PDFPage
                     try {
-                        val b = page.bounds
-                        val wPt = max(1, (b.x1 - b.x0).roundToInt())
-                        val hPt = max(1, (b.y1 - b.y0).roundToInt())
-                        val wPx = max(1, ((b.x1 - b.x0) * renderScale).roundToInt()).coerceAtMost(2200)
-                        val hPx = max(1, ((b.y1 - b.y0) * renderScale).roundToInt()).coerceAtMost(3000)
-                        val effScale = min(wPx / max(1f, b.x1 - b.x0), hPx / max(1f, b.y1 - b.y0))
-
-                        val bmp = Bitmap.createBitmap(wPx, hPx, Bitmap.Config.ARGB_8888)
-                        bmp.eraseColor(Color.WHITE)
-                        val dev = AndroidDrawDevice(bmp, 0, 0, 0, 0, wPx, hPx)
-                        try {
-                            page.run(dev, Matrix(effScale, effScale), null)
-                        } finally {
-                            dev.close()
-                            dev.destroy()
+                        if (pdfPage != null) {
+                            val b = pdfPage.bounds
+                            val w = max(1f, b.x1 - b.x0)
+                            val h = max(1f, b.y1 - b.y0)
+                            val fontSize = (min(w, h) * 0.085f).coerceIn(22f, 54f)
+                            val boxW = (w * 0.76f).coerceAtLeast(120f)
+                            val boxH = (fontSize * 1.6f).coerceAtLeast(36f)
+                            val l = b.x0 + (w - boxW) / 2f
+                            val t = b.y0 + (h - boxH) / 2f
+                            val annot = pdfPage.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
+                            try {
+                                annot.setRect(FitzRect(l, t, l + boxW, t + boxH))
+                                annot.setDefaultAppearance("Helv", fontSize, rgb)
+                                annot.setOpacity(opacity)
+                                annot.setContents(cleanText)
+                                annot.setAuthor("Aura PDF Editz Watermark")
+                                annot.update()
+                            } finally {
+                                annot.destroy()
+                            }
                         }
-
-                        val pageInfo = PdfDocument.PageInfo.Builder(wPt, hPt, i + 1).create()
-                        val pdfPage = outDoc.startPage(pageInfo)
-                        val canvas = pdfPage.canvas
-                        canvas.drawBitmap(
-                            bmp,
-                            null,
-                            RectF(0f, 0f, wPt.toFloat(), hPt.toFloat()),
-                            Paint(Paint.FILTER_BITMAP_FLAG)
-                        )
-                        bmp.recycle()
-
-                        // Draw crisp vector diagonal watermark directly on top
-                        wmPaint.textSize = (min(wPt, hPt) * 0.11f).coerceIn(24f, 96f)
-                        canvas.save()
-                        canvas.translate(wPt / 2f, hPt / 2f)
-                        canvas.rotate(-38f)
-                        canvas.drawText(cleanText, 0f, wmPaint.textSize * 0.35f, wmPaint)
-                        canvas.restore()
-
-                        outDoc.finishPage(pdfPage)
                     } finally {
                         page.destroy()
                     }
                 }
-                FileOutputStream(outFile).use { outDoc.writeTo(it) }
+                src.save(outFile.absolutePath, "garbage=deduplicate,compress")
                 PdfToolExecutionSummary(
                     outputPath = outFile.absolutePath,
                     pageCount = count,
@@ -561,7 +538,6 @@ class MuPdfToolsEngine @Inject constructor(
                     inputSizeBytes = File(sourcePath).length()
                 )
             } finally {
-                outDoc.close()
                 src.destroy()
             }
         }
@@ -775,7 +751,8 @@ class MuPdfToolsEngine @Inject constructor(
     }
 
     /**
-     * Stamps crisp page numbers and/or header & footer text across every page of a PDF copy.
+     * Adds 100% VECTOR (non-rasterizing) page numbers, header, and footer annotations via MuPDF —
+     * preserves original selectable text, links, forms, and bookmarks completely!
      */
     suspend fun addPageNumbersAndHeaderFooter(
         sourcePath: String,
@@ -789,49 +766,56 @@ class MuPdfToolsEngine @Inject constructor(
         runCatching {
             val src = openWritablePdf(sourcePath, password)
             val outFile = File(outputPath).apply { parentFile?.mkdirs() }
-            val outDoc = PdfDocument()
+            val rgb = floatArrayOf(0.22f, 0.25f, 0.32f)
             try {
                 val count = src.countPages()
-                val renderScale = 165f / 72f
-                val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.rgb(55, 65, 81)
-                    textSize = 10.5f
-                    textAlign = Paint.Align.CENTER
-                }
                 for (i in 0 until count) {
                     coroutineContext.ensureActive()
                     onProgress(i + 1, count)
                     val page = src.loadPage(i)
+                    val pdfPage = page as? PDFPage
                     try {
-                        val b = page.bounds
-                        val wPt = max(1, (b.x1 - b.x0).roundToInt())
-                        val hPt = max(1, (b.y1 - b.y0).roundToInt())
-                        val bmp = renderPageToBitmap(page, renderScale)
-                        val info = PdfDocument.PageInfo.Builder(wPt, hPt, i + 1).create()
-                        val pdfPage = outDoc.startPage(info)
-                        val canvas = pdfPage.canvas
-                        canvas.drawBitmap(bmp, null, RectF(0f, 0f, wPt.toFloat(), hPt.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
-                        bmp.recycle()
-
-                        if (headerText.isNotBlank()) {
-                            canvas.drawText(headerText.trim(), wPt / 2f, 22f, textPaint)
-                        }
-                        val bottomLine = buildString {
-                            if (footerText.isNotBlank()) append(footerText.trim())
-                            if (includePageNumbers) {
-                                if (isNotEmpty()) append("   •   ")
-                                append("Page ${i + 1} of $count")
+                        if (pdfPage != null) {
+                            val b = pdfPage.bounds
+                            val w = max(1f, b.x1 - b.x0)
+                            val h = max(1f, b.y1 - b.y0)
+                            if (headerText.isNotBlank()) {
+                                val ha = pdfPage.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
+                                try {
+                                    ha.setRect(FitzRect(b.x0 + 32f, b.y0 + 10f, b.x1 - 32f, b.y0 + 30f))
+                                    ha.setDefaultAppearance("Helv", 10f, rgb)
+                                    ha.setContents(headerText.trim())
+                                    ha.setAuthor("Aura PDF Editz Header")
+                                    ha.update()
+                                } finally {
+                                    ha.destroy()
+                                }
+                            }
+                            val bottomLine = buildString {
+                                if (footerText.isNotBlank()) append(footerText.trim())
+                                if (includePageNumbers) {
+                                    if (isNotEmpty()) append("   •   ")
+                                    append("Page ${i + 1} of $count")
+                                }
+                            }
+                            if (bottomLine.isNotBlank()) {
+                                val fa = pdfPage.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
+                                try {
+                                    fa.setRect(FitzRect(b.x0 + 32f, b.y1 - 28f, b.x1 - 32f, b.y1 - 8f))
+                                    fa.setDefaultAppearance("Helv", 10f, rgb)
+                                    fa.setContents(bottomLine)
+                                    fa.setAuthor("Aura PDF Editz Footer")
+                                    fa.update()
+                                } finally {
+                                    fa.destroy()
+                                }
                             }
                         }
-                        if (bottomLine.isNotBlank()) {
-                            canvas.drawText(bottomLine, wPt / 2f, hPt - 14f, textPaint)
-                        }
-                        outDoc.finishPage(pdfPage)
                     } finally {
                         page.destroy()
                     }
                 }
-                FileOutputStream(outFile).use { outDoc.writeTo(it) }
+                src.save(outFile.absolutePath, "garbage=deduplicate,compress")
                 PdfToolExecutionSummary(
                     outputPath = outFile.absolutePath,
                     pageCount = count,
@@ -839,7 +823,6 @@ class MuPdfToolsEngine @Inject constructor(
                     inputSizeBytes = File(sourcePath).length()
                 )
             } finally {
-                outDoc.close()
                 src.destroy()
             }
         }
@@ -902,73 +885,6 @@ class MuPdfToolsEngine @Inject constructor(
                     inputSizeBytes = File(sourcePath).length()
                 )
             } finally {
-                src.destroy()
-            }
-        }
-    }
-
-    /**
-     * Stamps a user-selected image onto a specific page of a PDF copy (for Editor > Image category).
-     */
-    suspend fun stampImageOnPage(
-        sourcePath: String,
-        targetPageIndex: Int,
-        imagePath: String,
-        outputPath: String,
-        password: String? = null
-    ): Result<PdfToolExecutionSummary> = withContext(ioDispatcher) {
-        runCatching {
-            val overlayBmp = android.graphics.BitmapFactory.decodeFile(imagePath)
-                ?: error("Could not decode selected image.")
-            val src = openWritablePdf(sourcePath, password)
-            val outFile = File(outputPath).apply { parentFile?.mkdirs() }
-            val outDoc = PdfDocument()
-            try {
-                val count = src.countPages()
-                val renderScale = 165f / 72f
-                for (i in 0 until count) {
-                    coroutineContext.ensureActive()
-                    val page = src.loadPage(i)
-                    try {
-                        val b = page.bounds
-                        val wPt = max(1, (b.x1 - b.x0).roundToInt())
-                        val hPt = max(1, (b.y1 - b.y0).roundToInt())
-                        val bmp = renderPageToBitmap(page, renderScale)
-                        val info = PdfDocument.PageInfo.Builder(wPt, hPt, i + 1).create()
-                        val pdfPage = outDoc.startPage(info)
-                        val canvas = pdfPage.canvas
-                        canvas.drawBitmap(bmp, null, RectF(0f, 0f, wPt.toFloat(), hPt.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
-                        bmp.recycle()
-
-                        if (i == targetPageIndex) {
-                            val maxImgW = wPt * 0.55f
-                            val maxImgH = hPt * 0.45f
-                            val aspect = overlayBmp.width.toFloat() / max(1, overlayBmp.height).toFloat()
-                            var drawW = maxImgW
-                            var drawH = drawW / aspect
-                            if (drawH > maxImgH) {
-                                drawH = maxImgH
-                                drawW = drawH * aspect
-                            }
-                            val left = (wPt - drawW) / 2f
-                            val top = (hPt - drawH) / 2f
-                            canvas.drawBitmap(overlayBmp, null, RectF(left, top, left + drawW, top + drawH), Paint(Paint.FILTER_BITMAP_FLAG))
-                        }
-                        outDoc.finishPage(pdfPage)
-                    } finally {
-                        page.destroy()
-                    }
-                }
-                FileOutputStream(outFile).use { outDoc.writeTo(it) }
-                PdfToolExecutionSummary(
-                    outputPath = outFile.absolutePath,
-                    pageCount = count,
-                    outputSizeBytes = outFile.length(),
-                    inputSizeBytes = File(sourcePath).length()
-                )
-            } finally {
-                overlayBmp.recycle()
-                outDoc.close()
                 src.destroy()
             }
         }

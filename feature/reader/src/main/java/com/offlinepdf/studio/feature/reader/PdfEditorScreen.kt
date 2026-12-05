@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.offlinepdf.studio.core.pdf.AcroFieldKind
 import com.offlinepdf.studio.core.pdf.SignatureTrustStatus
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -196,6 +197,11 @@ fun PdfEditorScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) viewModel.importTrustedCaCert(uri) }
 
+    var pendingTessLang by remember { mutableStateOf("eng") }
+    val pickTessDataLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) viewModel.importOcrTrainedData(uri, pendingTessLang) }
+
     val saveExtractedTxtLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
     ) { uri -> if (uri != null) viewModel.exportExtractedTextToUri(uri) }
@@ -355,6 +361,16 @@ fun PdfEditorScreen(
                                 text = { Text("Comments & Objects (${state.annotations.size})") },
                                 leadingIcon = { Icon(Icons.Outlined.ChatBubbleOutline, null) },
                                 onClick = { editorToolsMenuExpanded = false; viewModel.openCommentsSheet(true) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Fill Interactive Forms (AcroForm)") },
+                                leadingIcon = { Icon(Icons.Outlined.Description, null) },
+                                onClick = { editorToolsMenuExpanded = false; viewModel.openAcroFormSheet() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Permanent Redaction (Remove Content)") },
+                                leadingIcon = { Icon(Icons.Outlined.AutoFixOff, null) },
+                                onClick = { editorToolsMenuExpanded = false; viewModel.showPermanentRedactDialog(true) }
                             )
                             DropdownMenuItem(
                                 text = { Text("Verify Digital Signature") },
@@ -667,7 +683,8 @@ fun PdfEditorScreen(
                         EditorToolChip(Icons.Outlined.Close, "Cross ✕", state.activeTool == PdfAnnotationTool.CROSS) { viewModel.selectTool(PdfAnnotationTool.CROSS) }
                     }
                     EditorCategory.FORMS -> {
-                        EditorToolChip(Icons.Outlined.Title, "Fill Text", state.activeTool == PdfAnnotationTool.FILL_TEXT) { viewModel.selectTool(PdfAnnotationTool.FILL_TEXT) }
+                        EditorToolChip(Icons.Outlined.Description, "AcroForms", false) { viewModel.openAcroFormSheet() }
+                        EditorToolChip(Icons.Outlined.Title, "Overlay Text", state.activeTool == PdfAnnotationTool.FILL_TEXT) { viewModel.selectTool(PdfAnnotationTool.FILL_TEXT) }
                         EditorToolChip(Icons.Outlined.Check, "Checkbox ✓", state.activeTool == PdfAnnotationTool.CHECKMARK) { viewModel.selectTool(PdfAnnotationTool.CHECKMARK) }
                         EditorToolChip(Icons.Outlined.Close, "Cross ✕", state.activeTool == PdfAnnotationTool.CROSS) { viewModel.selectTool(PdfAnnotationTool.CROSS) }
                         EditorToolChip(Icons.Outlined.AutoFixOff, "Erase", state.activeTool == PdfAnnotationTool.ERASER) { viewModel.selectTool(PdfAnnotationTool.ERASER) }
@@ -866,6 +883,7 @@ fun PdfEditorScreen(
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
+                        viewModel.clearActiveCheckpoint()
                         viewModel.dismissDiscardDialog()
                         onBackToViewer()
                     }) { Text("Discard", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false) }
@@ -1165,7 +1183,14 @@ fun PdfEditorScreen(
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("Signer: ${sig.signerName}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 Text("Issuer CA: ${sig.issuerName}", color = Color.LightGray, fontSize = 12.sp)
-                                Text("Validity: ${sig.validFrom} → ${sig.validUntil}", color = Color.LightGray, fontSize = 12.sp)
+                                Text("Signed On: ${sig.signingTime} • Valid: ${sig.validFrom} → ${sig.validUntil}", color = Color.LightGray, fontSize = 11.5.sp)
+                                Text(
+                                    "Crypto Hash & Signature: ${if (sig.cryptographicHashValid) "VALID (Unmodified)" else "FAILED (Tampered)"}",
+                                    color = if (sig.cryptographicHashValid) Color(0xFF4ADE80) else Color(0xFFFF5252),
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp
+                                )
+                                Text("Revocation (CRL/OCSP): ${sig.revocationStatus}", color = Color(0xFF94A3B8), fontSize = 11.sp)
                                 Text(sig.explanation, color = Color(0xFFB8BCC6), fontSize = 11.5.sp)
                             }
                         }
@@ -1191,6 +1216,19 @@ fun PdfEditorScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Extract Text & Offline OCR", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text(
+                    "Installed: EN=${if (state.ocrLangStatus.engAvailable) "Ready" else "Missing"} • HI=${if (state.ocrLangStatus.hinAvailable) "Ready" else "Missing"}",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 11.5.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { pendingTessLang = "eng"; pickTessDataLauncher.launch(arrayOf("*/*")) }) {
+                        Text("Import eng.traineddata", fontSize = 11.sp)
+                    }
+                    TextButton(onClick = { pendingTessLang = "hin"; pickTessDataLauncher.launch(arrayOf("*/*")) }) {
+                        Text("Import hin.traineddata", fontSize = 11.sp)
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("eng" to "English", "hin" to "Hindi", "eng+hin" to "EN + HI").forEach { (code, lbl) ->
                         FilterChip(
@@ -1246,6 +1284,133 @@ fun PdfEditorScreen(
                 }
             },
             dismissButton = { TextButton(onClick = { viewModel.showExportImagesDialog(false) }) { Text("Cancel") } }
+        )
+    }
+
+    // Stage 4: Crash Recovery Prompt
+    if (state.showRecoveryDialog) {
+        AlertDialog(
+            onDismissRequest = { viewModel.discardRecoveredSession() },
+            title = { Text("Recover Unsaved Session?") },
+            text = { Text("Found ${state.recoveredAnnotations.size} auto-saved edit(s) from an earlier session on this PDF. Resume where you left off?") },
+            confirmButton = {
+                Button(onClick = { viewModel.resumeRecoveredSession() }, colors = ButtonDefaults.buttonColors(containerColor = EditorAccent)) {
+                    Text("Resume Edits")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.discardRecoveredSession() }) { Text("Discard", color = Color(0xFFFF5252)) }
+            }
+        )
+    }
+
+    // Stage 5A: Real Interactive AcroForm Editor Sheet (MuPDF PDFWidget)
+    if (state.showAcroFormSheet) {
+        var flattenForms by remember { mutableStateOf(false) }
+        ModalBottomSheet(
+            onDismissRequest = { viewModel.closeAcroFormSheet() },
+            containerColor = EditorBarBg
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Interactive PDF Form Fields (AcroForm)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                if (state.acroFormFields.isEmpty()) {
+                    Text(
+                        "This PDF has no native AcroForm widgets. Use the Forms visual overlay tools (Overlay Text, Checkbox ✓, Cross ✕) to fill static/scanned forms.",
+                        color = Color.LightGray, fontSize = 13.sp
+                    )
+                } else {
+                    state.acroFormFields.forEach { f ->
+                        Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFF1F212A), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("${f.label} (${f.kind.label} • p.${f.pageIndex + 1})", color = Color(0xFF94A3B8), fontSize = 11.5.sp)
+                                when (f.kind) {
+                                    AcroFieldKind.CHECKBOX, AcroFieldKind.RADIO -> {
+                                        val checked = f.value.isNotBlank() && !f.value.equals("Off", ignoreCase = true)
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Checkbox(
+                                                checked = checked,
+                                                enabled = !f.isReadOnly,
+                                                onCheckedChange = { isOn ->
+                                                    viewModel.updateAcroFormFieldValue(f.pageIndex, f.widgetIndex, if (isOn) "Yes" else "Off")
+                                                }
+                                            )
+                                            Text(if (checked) "Checked" else "Unchecked", color = Color.White, fontSize = 13.sp)
+                                        }
+                                    }
+                                    AcroFieldKind.COMBOBOX, AcroFieldKind.LISTBOX -> {
+                                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            f.options.forEach { opt ->
+                                                FilterChip(
+                                                    selected = f.value == opt,
+                                                    onClick = { if (!f.isReadOnly) viewModel.updateAcroFormFieldValue(f.pageIndex, f.widgetIndex, opt) },
+                                                    label = { Text(opt, maxLines = 1, softWrap = false) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        OutlinedTextField(
+                                            value = f.value,
+                                            enabled = !f.isReadOnly,
+                                            onValueChange = { v -> viewModel.updateAcroFormFieldValue(f.pageIndex, f.widgetIndex, v) },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = flattenForms, onCheckedChange = { flattenForms = it })
+                        Text("Flatten form fields (makes fields permanently non-editable)", color = Color.LightGray, fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = { viewModel.applyAcroFormUpdatesToDraft(flattenForms) },
+                        colors = ButtonDefaults.buttonColors(containerColor = EditorAccent),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (flattenForms) "Flatten & Apply to Draft" else "Save Form Values to Draft") }
+                }
+            }
+        }
+    }
+
+    // Stage 5B: True Permanent Redaction Dialog (MuPDF TYPE_REDACT + applyRedactions)
+    if (state.showPermanentRedactDialog) {
+        var leftPct by remember { mutableStateOf(15f) }
+        var topPct by remember { mutableStateOf(30f) }
+        var widthPct by remember { mutableStateOf(50f) }
+        var heightPct by remember { mutableStateOf(10f) }
+        AlertDialog(
+            onDismissRequest = { viewModel.showPermanentRedactDialog(false) },
+            title = { Text("Permanent Redaction (Page ${state.currentPage + 1})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "WARNING: Uses MuPDF content-stream redaction to permanently remove underlying text & pixels in this region. Cannot be undone once saved.",
+                        color = Color(0xFFFF6B6B),
+                        fontSize = 12.sp
+                    )
+                    Text("Left: ${leftPct.toInt()}%", fontSize = 11.sp)
+                    Slider(value = leftPct, onValueChange = { leftPct = it }, valueRange = 0f..85f)
+                    Text("Top: ${topPct.toInt()}%", fontSize = 11.sp)
+                    Slider(value = topPct, onValueChange = { topPct = it }, valueRange = 0f..90f)
+                    Text("Width: ${widthPct.toInt()}%", fontSize = 11.sp)
+                    Slider(value = widthPct, onValueChange = { widthPct = it }, valueRange = 8f..95f)
+                    Text("Height: ${heightPct.toInt()}%", fontSize = 11.sp)
+                    Slider(value = heightPct, onValueChange = { heightPct = it }, valueRange = 4f..60f)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.applyPermanentRedactionToDraft(leftPct, topPct, widthPct, heightPct) },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
+                ) { Text("Redact Permanently") }
+            },
+            dismissButton = { TextButton(onClick = { viewModel.showPermanentRedactDialog(false) }) { Text("Cancel") } }
         )
     }
 }

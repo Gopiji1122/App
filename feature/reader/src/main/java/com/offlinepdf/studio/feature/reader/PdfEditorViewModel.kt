@@ -17,6 +17,10 @@ import com.offlinepdf.studio.core.ocr.TesseractOcrEngine
 import com.offlinepdf.studio.core.pdf.PdfMetadataInfo
 import com.offlinepdf.studio.core.pdf.PdfSignatureVerificationReport
 import com.offlinepdf.studio.core.pdf.PdfSignatureVerifier
+import com.offlinepdf.studio.core.ocr.OcrLanguageStatus
+import com.offlinepdf.studio.core.pdf.AcroFormFieldItem
+import com.offlinepdf.studio.core.pdf.EditSessionCheckpointStore
+import com.offlinepdf.studio.core.pdf.MuPdfAcroFormAndRedactionEngine
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -109,6 +113,12 @@ data class PdfEditorUiState(
     val extractedTextOutput: String = "",
     val ocrLangCode: String = "eng",
     val showExportImagesDialog: Boolean = false,
+    val recoveredAnnotations: List<PdfEditAnnotation> = emptyList(),
+    val showRecoveryDialog: Boolean = false,
+    val showAcroFormSheet: Boolean = false,
+    val acroFormFields: List<AcroFormFieldItem> = emptyList(),
+    val showPermanentRedactDialog: Boolean = false,
+    val ocrLangStatus: OcrLanguageStatus = OcrLanguageStatus(engAvailable = false, hinAvailable = false),
     val selectedAnnotationId: String? = null,
     val editingTextId: String? = null,
     val editingInitialText: String = "",
@@ -131,6 +141,8 @@ class PdfEditorViewModel @Inject constructor(
     private val toolsEngine: MuPdfToolsEngine,
     private val signatureVerifier: PdfSignatureVerifier,
     private val ocrEngine: TesseractOcrEngine,
+    private val acroFormEngine: MuPdfAcroFormAndRedactionEngine,
+    private val checkpointStore: EditSessionCheckpointStore,
     private val storageRepository: SafDocumentRepository,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher
 ) : ViewModel() {
@@ -236,6 +248,10 @@ class PdfEditorViewModel @Inject constructor(
                             )
                         }
                         renderPage(0)
+                        val recovered = checkpointStore.loadCheckpoint(uriString)
+                        if (recovered.isNotEmpty()) {
+                            _uiState.update { it.copy(recoveredAnnotations = recovered, showRecoveryDialog = true) }
+                        }
                     }
                     is PdfOpenResult.PasswordRequired -> {
                         res.handle.close()
@@ -357,6 +373,10 @@ class PdfEditorViewModel @Inject constructor(
                 canRedo = false,
                 hasUnsavedChanges = true
             )
+        }
+        val key = loadedUri
+        if (key != null) {
+            viewModelScope.launch { checkpointStore.saveCheckpoint(key, nextList) }
         }
     }
 
@@ -1236,7 +1256,8 @@ class PdfEditorViewModel @Inject constructor(
     fun openTextAndOcrSheet(autoRunOcr: Boolean = false) {
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(showTextOcrSheet = true) }
+            val langStatus = ocrEngine.checkLanguageAvailability()
+            _uiState.update { it.copy(showTextOcrSheet = true, ocrLangStatus = langStatus) }
             if (autoRunOcr) {
                 runOfflineOcrInPlace(_uiState.value.ocrLangCode)
             } else {
@@ -1419,6 +1440,136 @@ class PdfEditorViewModel @Inject constructor(
 
     fun dismissDiscardDialog() = _uiState.update { it.copy(showDiscardDialog = false) }
     fun clearMessages() = _uiState.update { it.copy(statusMessage = null, errorMessage = null) }
+
+    // ---- Stage 4: Crash Recovery Actions ----
+    fun resumeRecoveredSession() {
+        val rec = _uiState.value.recoveredAnnotations
+        // Reload preview bitmaps for any recovered ImageStamps
+        viewModelScope.launch {
+            val loadedBmps = withContext(ioDispatcher) {
+                rec.filterIsInstance<PdfEditAnnotation.ImageStamp>().mapNotNull { st ->
+                    val f = File(st.imagePath)
+                    if (!f.exists()) return@mapNotNull null
+                    val bmp = android.graphics.BitmapFactory.decodeFile(f.absolutePath) ?: return@mapNotNull null
+                    st.imagePath to bmp
+                }.toMap()
+            }
+            _uiState.update {
+                it.copy(
+                    annotations = rec,
+                    imageBitmaps = it.imageBitmaps + loadedBmps,
+                    recoveredAnnotations = emptyList(),
+                    showRecoveryDialog = false,
+                    hasUnsavedChanges = true,
+                    statusMessage = "Recovered ${rec.size} unsaved edit(s)"
+                )
+            }
+        }
+    }
+
+    fun discardRecoveredSession() {
+        val key = loadedUri
+        _uiState.update { it.copy(recoveredAnnotations = emptyList(), showRecoveryDialog = false) }
+        if (key != null) {
+            viewModelScope.launch { checkpointStore.clearCheckpoint(key) }
+        }
+    }
+
+    fun clearActiveCheckpoint() {
+        val key = loadedUri ?: return
+        viewModelScope.launch { checkpointStore.clearCheckpoint(key) }
+    }
+
+    // ---- Stage 5A: Real Interactive AcroForm Reading, Filling & Optional Flattening ----
+    fun openAcroFormSheet() {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Scanning interactive AcroForm fields...") }
+            val res = acroFormEngine.readAcroFormFields(draft.absolutePath)
+            val fields = res.getOrDefault(emptyList())
+            _uiState.update {
+                it.copy(
+                    isBusyTool = false,
+                    acroFormFields = fields,
+                    showAcroFormSheet = true,
+                    statusMessage = if (fields.isEmpty()) "No interactive AcroForm fields — use visual Fill & Sign overlays." else "Found ${fields.size} interactive form field(s)"
+                )
+            }
+        }
+    }
+
+    fun closeAcroFormSheet() = _uiState.update { it.copy(showAcroFormSheet = false) }
+
+    fun updateAcroFormFieldValue(pageIndex: Int, widgetIndex: Int, newValue: String) {
+        _uiState.update { st ->
+            st.copy(acroFormFields = st.acroFormFields.map { f ->
+                if (f.pageIndex == pageIndex && f.widgetIndex == widgetIndex) f.copy(value = newValue) else f
+            })
+        }
+    }
+
+    fun applyAcroFormUpdatesToDraft(flattenForms: Boolean) {
+        val draft = workingDraftFile ?: return
+        val fields = _uiState.value.acroFormFields
+        if (fields.isEmpty()) {
+            closeAcroFormSheet()
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = if (flattenForms) "Flattening form fields..." else "Saving AcroForm values...", showAcroFormSheet = false) }
+            flushPendingAnnotationsIntoDraft()
+            val tmp = File(context.cacheDir, "acro_${System.currentTimeMillis()}.pdf")
+            val res = acroFormEngine.saveAcroFormUpdates(draft.absolutePath, tmp.absolutePath, fields, flattenForms = flattenForms)
+            if (res.isSuccess && tmp.exists()) {
+                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, if (flattenForms) "Form fields flattened" else "Saved ${res.getOrDefault(0)} form field(s)")
+            } else {
+                runCatching { tmp.delete() }
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Failed to save form fields.") }
+            }
+        }
+    }
+
+    // ---- Stage 5B: True Permanent Content-Stream Redaction (MuPDF TYPE_REDACT + applyRedactions) ----
+    fun showPermanentRedactDialog(show: Boolean) = _uiState.update { it.copy(showPermanentRedactDialog = show) }
+
+    fun applyPermanentRedactionToDraft(leftPct: Float, topPct: Float, widthPct: Float, heightPct: Float) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Permanently redacting content...", showPermanentRedactDialog = false) }
+            flushPendingAnnotationsIntoDraft()
+            val tmp = File(context.cacheDir, "redact_${System.currentTimeMillis()}.pdf")
+            val l = (leftPct / 100f).coerceIn(0f, 0.95f)
+            val t = (topPct / 100f).coerceIn(0f, 0.95f)
+            val r = (l + widthPct / 100f).coerceIn(l + 0.05f, 1f)
+            val b = (t + heightPct / 100f).coerceIn(t + 0.03f, 1f)
+            val res = acroFormEngine.applyPermanentRedaction(draft.absolutePath, tmp.absolutePath, _uiState.value.currentPage, l, t, r, b)
+            if (res.isSuccess && tmp.exists()) {
+                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "Content permanently redacted (underlying text/pixels removed)")
+            } else {
+                runCatching { tmp.delete() }
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Redaction failed.") }
+            }
+        }
+    }
+
+    // ---- Stage 6: Local OCR Language Import (.traineddata) ----
+    fun importOcrTrainedData(uri: Uri, langCode: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Importing $langCode OCR data...") }
+            val ok = ocrEngine.importTrainedDataFile(uri, langCode)
+            val status = ocrEngine.checkLanguageAvailability()
+            _uiState.update {
+                it.copy(
+                    isBusyTool = false,
+                    ocrLangStatus = status,
+                    statusMessage = if (ok) "Installed $langCode offline OCR data" else null,
+                    errorMessage = if (!ok) "Invalid .traineddata file." else null
+                )
+            }
+        }
+    }
 
     private fun closeHandle() {
         runCatching { activeHandle?.close() }

@@ -76,10 +76,27 @@ class HomeViewModel @Inject constructor(
         if (doc.uriString in requestedThumbs) return
         requestedThumbs.add(doc.uriString)
         viewModelScope.launch {
+            val cacheDir = File(context.cacheDir, "pdf_thumbs").apply { mkdirs() }
+            val cacheKey = "${doc.uriString.hashCode().toUInt().toString(16)}_${doc.sizeBytes}.jpg"
+            val cacheFile = File(cacheDir, cacheKey)
+            val cachedBmp = withContext(Dispatchers.IO) {
+                if (cacheFile.exists() && cacheFile.length() > 500L) {
+                    runCatching { android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath) }.getOrNull()
+                } else null
+            }
+            if (cachedBmp != null) {
+                thumbMap.update { it + (doc.uriString to cachedBmp) }
+                return@launch
+            }
             val file = runCatching { repository.materializeReadOnlyCopy(Uri.parse(doc.uriString)) }.getOrNull()
                 ?: return@launch
             val bmp = toolsEngine.renderFirstPageThumbnail(file.absolutePath, maxWidthPx = 150)
                 ?: return@launch
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    FileOutputStream(cacheFile).use { out -> bmp.compress(Bitmap.CompressFormat.JPEG, 82, out) }
+                }
+            }
             thumbMap.update { it + (doc.uriString to bmp) }
         }
     }
