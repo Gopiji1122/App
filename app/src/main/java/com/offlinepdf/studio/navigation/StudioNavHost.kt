@@ -115,6 +115,7 @@ fun StudioNavHost(
             val decodedUri = uriB64?.let { runCatching { decodeUriB64(it) }.getOrNull() }
             ToolsScreen(
                 onOpenDocument = ::openReaderInApp,
+                onOpenEditor = ::openEditor,
                 initialToolName = toolArg,
                 initialPdfUri = decodedUri,
                 onBack = { navController.popBackStack() }

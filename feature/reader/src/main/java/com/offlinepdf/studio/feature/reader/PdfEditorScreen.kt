@@ -3,6 +3,24 @@ package com.offlinepdf.studio.feature.reader
 import android.graphics.Paint as AndroidPaint
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DateRange
+import androidx.compose.material.icons.outlined.NoteAdd
+import androidx.compose.material.icons.outlined.RotateRight
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Slider
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import com.offlinepdf.studio.core.pdf.PdfCompressPreset
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -152,6 +170,14 @@ fun PdfEditorScreen(
         ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri -> if (uri != null) viewModel.saveAnnotatedCopyToUri(uri) }
 
+    val insertImageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) viewModel.insertImageOntoCurrentPage(uri) }
+
+    val mergePdfLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) viewModel.mergeExternalPdfIntoDraft(uri) }
+
     LaunchedEffect(uriString) {
         if (uriString.isNotBlank()) viewModel.openDocument(uriString)
     }
@@ -177,7 +203,7 @@ fun PdfEditorScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // 1. Adobe-Style Spacious 2-Row Dark Header (zero button compression)
+            // 1. Unified Desktop-Class Editor Header: Close | Title+Page | Undo/Redo | Save | ⋮ In-Place Tools
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -187,192 +213,143 @@ fun PdfEditorScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { viewModel.requestExit(onBackToViewer) }) {
+                    IconButton(onClick = { viewModel.requestExit(onBackToViewer) }, modifier = Modifier.size(38.dp)) {
                         Icon(Icons.Outlined.Close, contentDescription = "Close Editor", tint = Color.White)
                     }
-
-                    // Segmented Mode Pill: Comment | Fill & Sign
-                    Surface(shape = RoundedCornerShape(20.dp), color = Color(0xFF22242A)) {
-                        Row(modifier = Modifier.padding(2.dp)) {
-                            PdfEditorMode.entries.forEach { mode ->
-                                val selected = state.editorMode == mode
-                                Surface(
-                                    onClick = { viewModel.selectEditorMode(mode) },
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = if (selected) EditorAccent else Color.Transparent
-                                ) {
-                                    Text(
-                                        text = mode.label,
-                                        color = if (selected) Color.White else Color(0xFFB8BCC6),
-                                        fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                        }
+                    Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                        Text(
+                            text = state.documentTitle,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val statusTag = if (state.hasUnsavedChanges || state.hasDraftEdits) "Draft • Unsaved" else "Ready"
+                        Text(
+                            text = "$statusTag • ${state.currentPage + 1}/${state.pageCount.coerceAtLeast(1)}",
+                            color = if (state.hasUnsavedChanges || state.hasDraftEdits) Color(0xFF4ADE80) else Color(0xFF9CA3AF),
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
                     }
-
+                    IconButton(onClick = { viewModel.undo() }, enabled = state.canUndo, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = "Undo", tint = if (state.canUndo) Color.White else Color.DarkGray, modifier = Modifier.size(19.dp))
+                    }
+                    IconButton(onClick = { viewModel.redo() }, enabled = state.canRedo, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.AutoMirrored.Outlined.Redo, contentDescription = "Redo", tint = if (state.canRedo) Color.White else Color.DarkGray, modifier = Modifier.size(19.dp))
+                    }
                     Surface(
                         onClick = { savePdfLauncher.launch(viewModel.suggestedSaveFileName()) },
-                        shape = RoundedCornerShape(18.dp),
-                        color = EditorAccent
+                        shape = RoundedCornerShape(16.dp),
+                        color = EditorAccent,
+                        modifier = Modifier.padding(horizontal = 4.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Outlined.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                            Text(
-                                "Save",
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false
+                            Icon(Icons.Outlined.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                            Text("Save", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                        }
+                    }
+                    Box {
+                        IconButton(onClick = { editorToolsMenuExpanded = true }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Outlined.MoreVert, contentDescription = "Integrated Tools", tint = Color.White, modifier = Modifier.size(20.dp))
+                        }
+                        DropdownMenu(
+                            expanded = editorToolsMenuExpanded,
+                            onDismissRequest = { editorToolsMenuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Organize Pages (In-Place)") },
+                                leadingIcon = { Icon(Icons.Outlined.GridView, null) },
+                                onClick = { editorToolsMenuExpanded = false; viewModel.openPagesOrganizer() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Add Blank Page") },
+                                leadingIcon = { Icon(Icons.Outlined.NoteAdd, null) },
+                                onClick = { editorToolsMenuExpanded = false; viewModel.appendBlankPageToDraft() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Merge Another PDF (In-Place)") },
+                                leadingIcon = { Icon(Icons.Outlined.Layers, null) },
+                                onClick = { editorToolsMenuExpanded = false; mergePdfLauncher.launch(arrayOf("application/pdf")) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Add Watermark (In-Place)") },
+                                leadingIcon = { Icon(Icons.Outlined.BrandingWatermark, null) },
+                                onClick = { editorToolsMenuExpanded = false; viewModel.showWatermarkDialog(true) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Page Numbers & Header (In-Place)") },
+                                leadingIcon = { Icon(Icons.Outlined.FormatListNumbered, null) },
+                                onClick = { editorToolsMenuExpanded = false; viewModel.showPageNumbersDialog(true) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Compress Draft (In-Place)") },
+                                leadingIcon = { Icon(Icons.Outlined.Compress, null) },
+                                onClick = { editorToolsMenuExpanded = false; viewModel.showCompressDialog(true) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Comments & Objects (${state.annotations.size})") },
+                                leadingIcon = { Icon(Icons.Outlined.ChatBubbleOutline, null) },
+                                onClick = { editorToolsMenuExpanded = false; viewModel.openCommentsSheet(true) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Verify Digital Signature") },
+                                leadingIcon = { Icon(Icons.Outlined.VerifiedUser, null) },
+                                onClick = { editorToolsMenuExpanded = false; onOpenTool("VERIFY_SIGNATURE", uriString) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Protect PDF (AES-256)") },
+                                leadingIcon = { Icon(Icons.Outlined.Lock, null) },
+                                onClick = { editorToolsMenuExpanded = false; onOpenTool("PROTECT", uriString) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Edit Metadata") },
+                                leadingIcon = { Icon(Icons.Outlined.Info, null) },
+                                onClick = { editorToolsMenuExpanded = false; onOpenTool("METADATA", uriString) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Offline OCR (EN + HI)") },
+                                leadingIcon = { Icon(Icons.Outlined.TextFields, null) },
+                                onClick = { editorToolsMenuExpanded = false; onOpenTool("OCR_PDF", uriString) }
                             )
                         }
                     }
                 }
 
-                // Secondary utility strip: Undo / Redo + Annotations List
+                // 8-Category Horizontal Strip: Select | Text | Image | Annotate | Draw | Signature | Forms | Pages
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(38.dp)
-                        .background(Color(0xFF1A1C22))
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .background(Color(0xFF15171D))
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        IconButton(onClick = { viewModel.undo() }, enabled = state.canUndo, modifier = Modifier.size(34.dp)) {
-                            Icon(
-                                Icons.AutoMirrored.Outlined.Undo,
-                                contentDescription = "Undo",
-                                tint = if (state.canUndo) Color.White else Color.DarkGray,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        IconButton(onClick = { viewModel.redo() }, enabled = state.canRedo, modifier = Modifier.size(34.dp)) {
-                            Icon(
-                                Icons.AutoMirrored.Outlined.Redo,
-                                contentDescription = "Redo",
-                                tint = if (state.canRedo) Color.White else Color.DarkGray,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    EditorCategory.entries.forEach { cat ->
+                        val selected = state.activeCategory == cat
                         Surface(
-                            onClick = { viewModel.openCommentsSheet(true) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color(0xFF282B33)
+                            onClick = { viewModel.selectCategory(cat) },
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (selected) EditorAccent else Color(0xFF23252F)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    Icons.Outlined.ChatBubbleOutline,
-                                    contentDescription = "Annotations List",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = if (state.annotations.isEmpty()) "Comments" else "Comments (${state.annotations.size})",
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                        Box {
-                            IconButton(
-                                onClick = { editorToolsMenuExpanded = true },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(Icons.Outlined.MoreVert, contentDescription = "All PDF Tools", tint = Color.White, modifier = Modifier.size(19.dp))
-                            }
-                            DropdownMenu(
-                                expanded = editorToolsMenuExpanded,
-                                onDismissRequest = { editorToolsMenuExpanded = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Verify Digital Signature") },
-                                    leadingIcon = { Icon(Icons.Outlined.VerifiedUser, null) },
-                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("VERIFY_SIGNATURE", uriString) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Organize PDF") },
-                                    leadingIcon = { Icon(Icons.Outlined.GridView, null) },
-                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("ORGANIZE", uriString) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Merge PDF") },
-                                    leadingIcon = { Icon(Icons.Outlined.Layers, null) },
-                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("MERGE", uriString) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Split PDF") },
-                                    leadingIcon = { Icon(Icons.Outlined.ContentCut, null) },
-                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("SPLIT", uriString) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Compress PDF") },
-                                    leadingIcon = { Icon(Icons.Outlined.Compress, null) },
-                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("COMPRESS", uriString) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Protect PDF") },
-                                    leadingIcon = { Icon(Icons.Outlined.Lock, null) },
-                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("PROTECT", uriString) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Remove Password") },
-                                    leadingIcon = { Icon(Icons.Outlined.LockOpen, null) },
-                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("UNLOCK", uriString) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Add Watermark") },
-                                    leadingIcon = { Icon(Icons.Outlined.BrandingWatermark, null) },
-                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("WATERMARK", uriString) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Page Numbers & Header") },
-                                    leadingIcon = { Icon(Icons.Outlined.FormatListNumbered, null) },
-                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("PAGE_NUMBERS", uriString) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Edit Metadata") },
-                                    leadingIcon = { Icon(Icons.Outlined.Info, null) },
-                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("METADATA", uriString) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("PDF to Images") },
-                                    leadingIcon = { Icon(Icons.Outlined.Image, null) },
-                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("PDF_TO_IMAGES", uriString) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("PDF to Text (.TXT)") },
-                                    leadingIcon = { Icon(Icons.Outlined.Description, null) },
-                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("PDF_TO_TEXT", uriString) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Offline OCR (EN + HI)") },
-                                    leadingIcon = { Icon(Icons.Outlined.TextFields, null) },
-                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("OCR_PDF", uriString) }
-                                )
-                            }
+                            Text(
+                                text = cat.label,
+                                color = if (selected) Color.White else Color(0xFFB8BCC6),
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
                         }
                     }
                 }
@@ -531,7 +508,7 @@ fun PdfEditorScreen(
                 }
             }
 
-            // 4. Adobe-Style Bottom Tool Strip (Comment Tools vs Fill & Sign Tools)
+            // 4. Contextual Bottom Tool Strip driven by active 8-Category tab
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -541,43 +518,61 @@ fun PdfEditorScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val tools = if (state.editorMode == PdfEditorMode.COMMENT) {
-                    listOf(
-                        PdfAnnotationTool.PAN to Icons.Outlined.OpenWith,
-                        PdfAnnotationTool.HIGHLIGHT to Icons.Outlined.BorderColor,
-                        PdfAnnotationTool.UNDERLINE to Icons.Outlined.FormatUnderlined,
-                        PdfAnnotationTool.STRIKETHROUGH to Icons.Outlined.StrikethroughS,
-                        PdfAnnotationTool.PEN to Icons.Outlined.Draw,
-                        PdfAnnotationTool.NOTE to Icons.Outlined.StickyNote2,
-                        PdfAnnotationTool.TEXT to Icons.Outlined.TextFields,
-                        PdfAnnotationTool.RECTANGLE to Icons.Outlined.CropSquare,
-                        PdfAnnotationTool.CIRCLE to Icons.Outlined.Circle,
-                        PdfAnnotationTool.ARROW to Icons.AutoMirrored.Outlined.ArrowForward,
-                        PdfAnnotationTool.LINE to Icons.Outlined.HorizontalRule,
-                        PdfAnnotationTool.ERASER to Icons.Outlined.AutoFixOff
-                    )
-                } else {
-                    listOf(
-                        PdfAnnotationTool.PAN to Icons.Outlined.OpenWith,
-                        PdfAnnotationTool.FILL_TEXT to Icons.Outlined.Title,
-                        PdfAnnotationTool.CHECKMARK to Icons.Outlined.Check,
-                        PdfAnnotationTool.CROSS to Icons.Outlined.Close,
-                        PdfAnnotationTool.SIGNATURE to Icons.Outlined.Gesture,
-                        PdfAnnotationTool.ERASER to Icons.Outlined.AutoFixOff
-                    )
-                }
-                tools.forEach { (tool, icon) ->
-                    EditorToolChip(
-                        icon = icon,
-                        label = tool.label,
-                        selected = state.activeTool == tool,
-                        onClick = { viewModel.selectTool(tool) }
-                    )
+                when (state.activeCategory) {
+                    EditorCategory.SELECT -> {
+                        EditorToolChip(Icons.Outlined.OpenWith, "Pan / Select", state.activeTool == PdfAnnotationTool.PAN) { viewModel.selectTool(PdfAnnotationTool.PAN) }
+                        EditorToolChip(Icons.Outlined.ChatBubbleOutline, "Objects (${state.annotations.size})", false) { viewModel.openCommentsSheet(true) }
+                        EditorToolChip(Icons.Outlined.AutoFixOff, "Erase Item", state.activeTool == PdfAnnotationTool.ERASER) { viewModel.selectTool(PdfAnnotationTool.ERASER) }
+                    }
+                    EditorCategory.TEXT -> {
+                        EditorToolChip(Icons.Outlined.TextFields, "Add Text", state.activeTool == PdfAnnotationTool.TEXT) { viewModel.selectTool(PdfAnnotationTool.TEXT) }
+                        EditorToolChip(Icons.Outlined.Title, "Form Text", state.activeTool == PdfAnnotationTool.FILL_TEXT) { viewModel.selectTool(PdfAnnotationTool.FILL_TEXT) }
+                        EditorToolChip(Icons.Outlined.AutoFixOff, "Erase", state.activeTool == PdfAnnotationTool.ERASER) { viewModel.selectTool(PdfAnnotationTool.ERASER) }
+                    }
+                    EditorCategory.IMAGE -> {
+                        EditorToolChip(Icons.Outlined.Image, "Insert Image", false) {
+                            insertImageLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                        EditorToolChip(Icons.Outlined.OpenWith, "Pan", state.activeTool == PdfAnnotationTool.PAN) { viewModel.selectTool(PdfAnnotationTool.PAN) }
+                    }
+                    EditorCategory.ANNOTATE -> {
+                        EditorToolChip(Icons.Outlined.BorderColor, "Highlight", state.activeTool == PdfAnnotationTool.HIGHLIGHT) { viewModel.selectTool(PdfAnnotationTool.HIGHLIGHT) }
+                        EditorToolChip(Icons.Outlined.FormatUnderlined, "Underline", state.activeTool == PdfAnnotationTool.UNDERLINE) { viewModel.selectTool(PdfAnnotationTool.UNDERLINE) }
+                        EditorToolChip(Icons.Outlined.StrikethroughS, "Strike", state.activeTool == PdfAnnotationTool.STRIKETHROUGH) { viewModel.selectTool(PdfAnnotationTool.STRIKETHROUGH) }
+                        EditorToolChip(Icons.Outlined.StickyNote2, "Note", state.activeTool == PdfAnnotationTool.NOTE) { viewModel.selectTool(PdfAnnotationTool.NOTE) }
+                        EditorToolChip(Icons.Outlined.CropSquare, "Box", state.activeTool == PdfAnnotationTool.RECTANGLE) { viewModel.selectTool(PdfAnnotationTool.RECTANGLE) }
+                        EditorToolChip(Icons.Outlined.Circle, "Circle", state.activeTool == PdfAnnotationTool.CIRCLE) { viewModel.selectTool(PdfAnnotationTool.CIRCLE) }
+                        EditorToolChip(Icons.AutoMirrored.Outlined.ArrowForward, "Arrow", state.activeTool == PdfAnnotationTool.ARROW) { viewModel.selectTool(PdfAnnotationTool.ARROW) }
+                        EditorToolChip(Icons.Outlined.HorizontalRule, "Line", state.activeTool == PdfAnnotationTool.LINE) { viewModel.selectTool(PdfAnnotationTool.LINE) }
+                    }
+                    EditorCategory.DRAW -> {
+                        EditorToolChip(Icons.Outlined.Draw, "Pen", state.activeTool == PdfAnnotationTool.PEN) { viewModel.selectTool(PdfAnnotationTool.PEN) }
+                        EditorToolChip(Icons.Outlined.BorderColor, "Highlighter", state.activeTool == PdfAnnotationTool.HIGHLIGHT) { viewModel.selectTool(PdfAnnotationTool.HIGHLIGHT) }
+                        EditorToolChip(Icons.Outlined.HorizontalRule, "Line", state.activeTool == PdfAnnotationTool.LINE) { viewModel.selectTool(PdfAnnotationTool.LINE) }
+                        EditorToolChip(Icons.Outlined.AutoFixOff, "Eraser", state.activeTool == PdfAnnotationTool.ERASER) { viewModel.selectTool(PdfAnnotationTool.ERASER) }
+                    }
+                    EditorCategory.SIGNATURE -> {
+                        EditorToolChip(Icons.Outlined.Gesture, "Visual Sign", state.activeTool == PdfAnnotationTool.SIGNATURE) { viewModel.selectTool(PdfAnnotationTool.SIGNATURE) }
+                        EditorToolChip(Icons.Outlined.DateRange, "Insert Date", false) { viewModel.insertTodayDateStamp() }
+                        EditorToolChip(Icons.Outlined.Check, "Check ✓", state.activeTool == PdfAnnotationTool.CHECKMARK) { viewModel.selectTool(PdfAnnotationTool.CHECKMARK) }
+                        EditorToolChip(Icons.Outlined.Close, "Cross ✕", state.activeTool == PdfAnnotationTool.CROSS) { viewModel.selectTool(PdfAnnotationTool.CROSS) }
+                    }
+                    EditorCategory.FORMS -> {
+                        EditorToolChip(Icons.Outlined.Title, "Fill Text", state.activeTool == PdfAnnotationTool.FILL_TEXT) { viewModel.selectTool(PdfAnnotationTool.FILL_TEXT) }
+                        EditorToolChip(Icons.Outlined.Check, "Checkbox ✓", state.activeTool == PdfAnnotationTool.CHECKMARK) { viewModel.selectTool(PdfAnnotationTool.CHECKMARK) }
+                        EditorToolChip(Icons.Outlined.Close, "Cross ✕", state.activeTool == PdfAnnotationTool.CROSS) { viewModel.selectTool(PdfAnnotationTool.CROSS) }
+                        EditorToolChip(Icons.Outlined.AutoFixOff, "Erase", state.activeTool == PdfAnnotationTool.ERASER) { viewModel.selectTool(PdfAnnotationTool.ERASER) }
+                    }
+                    EditorCategory.PAGES -> {
+                        EditorToolChip(Icons.Outlined.GridView, "Organize Grid", false) { viewModel.openPagesOrganizer() }
+                        EditorToolChip(Icons.Outlined.NoteAdd, "+ Blank Page", false) { viewModel.appendBlankPageToDraft() }
+                        EditorToolChip(Icons.Outlined.Layers, "+ Merge PDF", false) { mergePdfLauncher.launch(arrayOf("application/pdf")) }
+                    }
                 }
             }
         }
 
-        if (state.isSaving) {
+        if (state.isSaving || state.isBusyTool) {
             Box(
                 modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)),
                 contentAlignment = Alignment.Center
@@ -589,7 +584,7 @@ fun PdfEditorScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp, color = EditorAccent)
-                        Text("Saving annotated PDF copy...", color = Color.White, fontSize = 14.sp)
+                        Text(if (state.isSaving) "Saving PDF copy..." else state.busyMessage.ifBlank { "Updating draft..." }, color = Color.White, fontSize = 14.sp)
                     }
                 }
             }
@@ -747,17 +742,189 @@ fun PdfEditorScreen(
     if (state.showDiscardDialog) {
         AlertDialog(
             onDismissRequest = { viewModel.dismissDiscardDialog() },
-            title = { Text("Discard unsaved annotations?") },
-            text = { Text("You have ${state.annotations.size} unsaved annotation(s). Save a copy first or discard them.") },
+            title = { Text("Save or Keep Draft?") },
+            text = {
+                Text("Your work is in a live local draft. Save a copy to storage, Keep this draft in Recent PDFs and exit, or Discard changes.")
+            },
             confirmButton = {
-                TextButton(onClick = {
-                    viewModel.dismissDiscardDialog()
-                    onBackToViewer()
-                }) { Text("Discard", color = MaterialTheme.colorScheme.error) }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = {
+                        viewModel.dismissDiscardDialog()
+                        onBackToViewer()
+                    }) { Text("Discard", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false) }
+                    TextButton(onClick = {
+                        viewModel.keepDraftInRecentAndExit(onBackToViewer)
+                    }) { Text("Keep Draft", maxLines = 1, softWrap = false) }
+                    Button(
+                        onClick = {
+                            viewModel.dismissDiscardDialog()
+                            savePdfLauncher.launch(viewModel.suggestedSaveFileName())
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = EditorAccent)
+                    ) { Text("Save", maxLines = 1, softWrap = false) }
+                }
             },
             dismissButton = {
-                TextButton(onClick = { viewModel.dismissDiscardDialog() }) { Text("Keep Editing") }
+                TextButton(onClick = { viewModel.dismissDiscardDialog() }) { Text("Cancel") }
             }
+        )
+    }
+
+    // In-Place Page Organizer Sheet (Zero Save Dialogs — Applies Directly to Working Draft!)
+    if (state.showPagesOrganizerSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { viewModel.closePagesOrganizer() },
+            containerColor = EditorBarBg
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Organize Pages (${state.organizerThumbs.size})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(onClick = { viewModel.appendBlankPageToDraft() }) {
+                            Text("+ Blank", color = EditorAccent, maxLines = 1, softWrap = false)
+                        }
+                        Button(
+                            onClick = { viewModel.applyPagesOrganizerToDraft() },
+                            colors = ButtonDefaults.buttonColors(containerColor = EditorAccent)
+                        ) {
+                            Text("Apply", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth().height(390.dp)
+                ) {
+                    itemsIndexed(state.organizerThumbs, key = { _, t -> t.id }) { idx, item ->
+                        Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFF20222A)) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().aspectRatio(0.75f).clip(RoundedCornerShape(8.dp)).background(Color.White),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Image(
+                                        bitmap = item.bitmap.asImageBitmap(),
+                                        contentDescription = "Page ${idx + 1}",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize().rotate(item.extraRotationDeg.toFloat())
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = Color.Black.copy(alpha = 0.72f),
+                                        modifier = Modifier.align(Alignment.TopStart).padding(4.dp)
+                                    ) {
+                                        Text("${idx + 1}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    IconButton(onClick = { viewModel.moveOrganizerThumb(idx, -1) }, enabled = idx > 0, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Outlined.ArrowUpward, null, tint = if (idx > 0) Color.White else Color.Gray, modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(onClick = { viewModel.moveOrganizerThumb(idx, 1) }, enabled = idx < state.organizerThumbs.lastIndex, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Outlined.ArrowDownward, null, tint = if (idx < state.organizerThumbs.lastIndex) Color.White else Color.Gray, modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(onClick = { viewModel.rotateOrganizerThumb(item.id) }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Outlined.RotateRight, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(onClick = { viewModel.duplicateOrganizerThumb(idx) }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Outlined.ContentCopy, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(onClick = { viewModel.deleteOrganizerThumb(item.id) }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Outlined.Delete, null, tint = Color(0xFFFF5252), modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // In-Place Watermark Dialog
+    if (state.showWatermarkDialog) {
+        var wmText by remember { mutableStateOf("CONFIDENTIAL") }
+        var wmAlpha by remember { mutableStateOf(24f) }
+        AlertDialog(
+            onDismissRequest = { viewModel.showWatermarkDialog(false) },
+            title = { Text("Add Watermark (In-Place)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(value = wmText, onValueChange = { wmText = it }, label = { Text("Watermark Text") }, singleLine = true)
+                    Text("Opacity: ${wmAlpha.toInt()}%", fontSize = 12.sp)
+                    Slider(value = wmAlpha, onValueChange = { wmAlpha = it }, valueRange = 10f..65f)
+                }
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.applyWatermarkInPlace(wmText, android.graphics.Color.parseColor("#D32F2F"), wmAlpha.toInt()) }) {
+                    Text("Apply to Draft")
+                }
+            },
+            dismissButton = { TextButton(onClick = { viewModel.showWatermarkDialog(false) }) { Text("Cancel") } }
+        )
+    }
+
+    // In-Place Page Numbers & Header/Footer Dialog
+    if (state.showPageNumbersDialog) {
+        var includeNums by remember { mutableStateOf(true) }
+        var hdr by remember { mutableStateOf("") }
+        var ftr by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { viewModel.showPageNumbersDialog(false) },
+            title = { Text("Page Numbers & Header/Footer") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = includeNums, onCheckedChange = { includeNums = it })
+                        Text("Page Numbers (Page 1 of N)")
+                    }
+                    OutlinedTextField(value = hdr, onValueChange = { hdr = it }, label = { Text("Header (optional)") }, singleLine = true)
+                    OutlinedTextField(value = ftr, onValueChange = { ftr = it }, label = { Text("Footer (optional)") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.applyPageNumbersInPlace(includeNums, hdr, ftr) }) { Text("Apply to Draft") }
+            },
+            dismissButton = { TextButton(onClick = { viewModel.showPageNumbersDialog(false) }) { Text("Cancel") } }
+        )
+    }
+
+    // In-Place Compress Draft Dialog
+    if (state.showCompressDialog) {
+        AlertDialog(
+            onDismissRequest = { viewModel.showCompressDialog(false) },
+            title = { Text("Optimize / Compress Draft") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PdfCompressPreset.entries.forEach { preset ->
+                        Surface(
+                            onClick = { viewModel.applyCompressInPlace(preset) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFF23252F),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(preset.label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(preset.description, color = Color.LightGray, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { viewModel.showCompressDialog(false) }) { Text("Cancel") } }
         )
     }
 }

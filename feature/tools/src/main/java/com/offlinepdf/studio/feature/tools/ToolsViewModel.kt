@@ -488,6 +488,50 @@ class ToolsViewModel @Inject constructor(
         _uiState.update { it.copy(pickedImages = it.pickedImages.filterNot { img -> img.id == id }) }
     }
 
+    /**
+     * Builds a local editable PDF draft from selected photos (registered in Recent PDFs)
+     * and opens it directly in the Unified PDF Editor with zero forced Save dialog!
+     */
+    fun createImagesPdfDraftAndEdit(onDraftReady: (String) -> Unit) {
+        val st = _uiState.value
+        if (st.pickedImages.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Select at least 1 image.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, busyMessage = "Creating editable PDF draft...") }
+            val draftsDir = File(context.filesDir, "active_drafts").apply { mkdirs() }
+            val draftFile = File(draftsDir, "Images_PDF_${System.currentTimeMillis() % 10000}.pdf")
+            val fileUri = Uri.fromFile(draftFile)
+            val pages = st.pickedImages.map { img ->
+                ScannedPageItem(
+                    id = img.id,
+                    rawImagePath = img.localPath,
+                    warpedImagePath = img.localPath,
+                    enhancedImagePath = img.localPath
+                )
+            }
+            val opts = ExportOptions(
+                format = ExportFormat.PDF,
+                pageSize = st.imagesPageSize,
+                orientation = ExportOrientation.AUTO,
+                jpegQuality = 90
+            )
+            when (val res = scanExportEngine.exportPages(pages, opts, fileUri) { cur, tot ->
+                _uiState.update { it.copy(busyMessage = "Adding photo $cur / $tot...") }
+            }) {
+                is ScanExportResult.Success -> {
+                    val entity = safRepo.importPickedDocument(fileUri, pageCount = res.exportedPages)
+                    _uiState.update { it.copy(isBusy = false, statusMessage = "Opened in Workspace") }
+                    onDraftReady(entity.uriString)
+                }
+                is ScanExportResult.Failure -> {
+                    _uiState.update { it.copy(isBusy = false, errorMessage = res.reason) }
+                }
+            }
+        }
+    }
+
     fun suggestedOutputFileName(): String {
         val st = _uiState.value
         val base = st.selectedPdf?.displayName?.removeSuffix(".pdf")?.removeSuffix(".PDF") ?: "AuraPdfEditz"

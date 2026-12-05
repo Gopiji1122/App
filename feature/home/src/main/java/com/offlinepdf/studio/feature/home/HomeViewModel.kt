@@ -112,6 +112,28 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Creates a Blank PDF directly as an editable local draft registered in Recent PDFs —
+     * zero forced Save dialog! User can edit/organize freely and export manually when ready.
+     */
+    fun createBlankPdfDraft(
+        pageCount: Int,
+        style: BlankPageStyle = BlankPageStyle.BLANK,
+        pageSize: BlankPageSize = BlankPageSize.A4,
+        landscape: Boolean = false,
+        onDraftReady: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val draftsDir = File(context.filesDir, "active_drafts").apply { mkdirs() }
+            val draftFile = File(draftsDir, "Blank_Document_${System.currentTimeMillis() % 10000}.pdf")
+            val res = toolsEngine.createBlankPdf(draftFile.absolutePath, pageCount, style, pageSize, landscape)
+            val summary = res.getOrNull() ?: return@launch
+            val fileUri = Uri.fromFile(draftFile)
+            val entity = repository.importPickedDocument(fileUri, pageCount = summary.pageCount)
+            onDraftReady(entity.uriString)
+        }
+    }
+
     fun toggleFavorite(doc: DocumentEntity) {
         viewModelScope.launch {
             repository.toggleFavorite(doc.uriString, !doc.isFavorite)

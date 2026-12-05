@@ -112,6 +112,7 @@ private val ToolAccentBlue = Color(0xFF1A73E8)
 @Composable
 fun ToolsScreen(
     onOpenDocument: (String) -> Unit = {},
+    onOpenEditor: (String) -> Unit = {},
     initialToolName: String? = null,
     initialPdfUri: String? = null,
     onBack: (() -> Unit)? = null,
@@ -222,7 +223,8 @@ fun ToolsScreen(
                     cm?.setPrimaryClip(ClipData.newPlainText("PDF Text", state.extractedPlainText))
                 },
                 onImportCaCert = { pickCertLauncher.launch(arrayOf("*/*")) },
-                onOpenDocument = onOpenDocument
+                onOpenDocument = onOpenDocument,
+                onOpenEditor = onOpenEditor
             )
         }
 
@@ -379,7 +381,8 @@ private fun ActiveToolWorkspace(
     onCopyOcrText: () -> Unit,
     onCopyPlainText: () -> Unit,
     onImportCaCert: () -> Unit,
-    onOpenDocument: (String) -> Unit
+    onOpenDocument: (String) -> Unit,
+    onOpenEditor: (String) -> Unit
 ) {
     val tool = state.activeTool ?: return
     Column(modifier = Modifier.fillMaxSize()) {
@@ -439,7 +442,7 @@ private fun ActiveToolWorkspace(
                 PdfToolType.UNLOCK -> UnlockWorkspace(state, viewModel, onPickSinglePdf, onSaveOutput)
                 PdfToolType.WATERMARK -> WatermarkWorkspace(state, viewModel, onPickSinglePdf, onSaveOutput)
                 PdfToolType.PDF_TO_IMAGES -> PdfToImagesWorkspace(state, viewModel, onPickSinglePdf, onSaveOutput)
-                PdfToolType.IMAGES_TO_PDF -> ImagesToPdfWorkspace(state, viewModel, onPickImages, onSaveOutput)
+                PdfToolType.IMAGES_TO_PDF -> ImagesToPdfWorkspace(state, viewModel, onPickImages, onOpenEditor, onSaveOutput)
                 PdfToolType.OCR_PDF -> OcrWorkspace(state, viewModel, onPickSinglePdf, onCopyOcrText, onSaveOcrTxt, onSaveOutput)
                 PdfToolType.VERIFY_SIGNATURE -> VerifySignatureWorkspace(state, viewModel, onPickSinglePdf, onImportCaCert)
                 PdfToolType.PDF_TO_TEXT -> PdfToTextWorkspace(state, onPickSinglePdf, onCopyPlainText, onSaveOutput)
@@ -877,6 +880,7 @@ private fun ImagesToPdfWorkspace(
     state: ToolsUiState,
     viewModel: ToolsViewModel,
     onPickImages: () -> Unit,
+    onOpenEditor: (String) -> Unit,
     onSaveOutput: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -915,13 +919,22 @@ private fun ImagesToPdfWorkspace(
                 }
             }
         }
-        Button(
-            onClick = onSaveOutput,
-            enabled = state.pickedImages.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = ToolAccentBlue)
-        ) {
-            Text("Create & Save PDF", maxLines = 1, softWrap = false)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = onSaveOutput,
+                enabled = state.pickedImages.isNotEmpty(),
+                modifier = Modifier.weight(1f).height(48.dp)
+            ) {
+                Text("Save Copy", maxLines = 1, softWrap = false)
+            }
+            Button(
+                onClick = { viewModel.createImagesPdfDraftAndEdit(onOpenEditor) },
+                enabled = state.pickedImages.isNotEmpty(),
+                modifier = Modifier.weight(1.4f).height(48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = ToolAccentBlue)
+            ) {
+                Text("Open in Workspace", maxLines = 1, softWrap = false)
+            }
         }
     }
 }

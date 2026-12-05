@@ -674,11 +674,13 @@ fun HomeScreen(
                 Button(
                     onClick = {
                         showBlankPdfDialog = false
-                        createBlankPdfLauncher.launch("Blank_Document_${System.currentTimeMillis() % 1000}.pdf")
+                        viewModel.createBlankPdfDraft(blankPages, blankStyle, blankSize, blankLandscape) { draftUri ->
+                            onOpenEditor(draftUri)
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AuraRed)
                 ) {
-                    Text("Create PDF", maxLines = 1, softWrap = false)
+                    Text("Create & Edit", maxLines = 1, softWrap = false)
                 }
             },
             dismissButton = {

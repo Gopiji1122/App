@@ -907,6 +907,73 @@ class MuPdfToolsEngine @Inject constructor(
         }
     }
 
+    /**
+     * Stamps a user-selected image onto a specific page of a PDF copy (for Editor > Image category).
+     */
+    suspend fun stampImageOnPage(
+        sourcePath: String,
+        targetPageIndex: Int,
+        imagePath: String,
+        outputPath: String,
+        password: String? = null
+    ): Result<PdfToolExecutionSummary> = withContext(ioDispatcher) {
+        runCatching {
+            val overlayBmp = android.graphics.BitmapFactory.decodeFile(imagePath)
+                ?: error("Could not decode selected image.")
+            val src = openWritablePdf(sourcePath, password)
+            val outFile = File(outputPath).apply { parentFile?.mkdirs() }
+            val outDoc = PdfDocument()
+            try {
+                val count = src.countPages()
+                val renderScale = 165f / 72f
+                for (i in 0 until count) {
+                    coroutineContext.ensureActive()
+                    val page = src.loadPage(i)
+                    try {
+                        val b = page.bounds
+                        val wPt = max(1, (b.x1 - b.x0).roundToInt())
+                        val hPt = max(1, (b.y1 - b.y0).roundToInt())
+                        val bmp = renderPageToBitmap(page, renderScale)
+                        val info = PdfDocument.PageInfo.Builder(wPt, hPt, i + 1).create()
+                        val pdfPage = outDoc.startPage(info)
+                        val canvas = pdfPage.canvas
+                        canvas.drawBitmap(bmp, null, RectF(0f, 0f, wPt.toFloat(), hPt.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
+                        bmp.recycle()
+
+                        if (i == targetPageIndex) {
+                            val maxImgW = wPt * 0.55f
+                            val maxImgH = hPt * 0.45f
+                            val aspect = overlayBmp.width.toFloat() / max(1, overlayBmp.height).toFloat()
+                            var drawW = maxImgW
+                            var drawH = drawW / aspect
+                            if (drawH > maxImgH) {
+                                drawH = maxImgH
+                                drawW = drawH * aspect
+                            }
+                            val left = (wPt - drawW) / 2f
+                            val top = (hPt - drawH) / 2f
+                            canvas.drawBitmap(overlayBmp, null, RectF(left, top, left + drawW, top + drawH), Paint(Paint.FILTER_BITMAP_FLAG))
+                        }
+                        outDoc.finishPage(pdfPage)
+                    } finally {
+                        page.destroy()
+                    }
+                }
+                FileOutputStream(outFile).use { outDoc.writeTo(it) }
+                PdfToolExecutionSummary(
+                    outputPath = outFile.absolutePath,
+                    pageCount = count,
+                    outputSizeBytes = outFile.length(),
+                    inputSizeBytes = File(sourcePath).length()
+                )
+            } finally {
+                overlayBmp.recycle()
+                outDoc.close()
+                src.destroy()
+            }
+        }
+    }
+
     private fun renderPageToBitmap(page: com.artifex.mupdf.fitz.Page, scale: Float): Bitmap {
         val b = page.bounds
         val wPt = max(1f, b.x1 - b.x0)
