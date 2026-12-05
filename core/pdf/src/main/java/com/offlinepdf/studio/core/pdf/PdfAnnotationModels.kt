@@ -93,9 +93,27 @@ sealed interface PdfEditAnnotation {
         val xNorm: Float,
         val yNorm: Float,
         val widthNorm: Float = 0.36f,
-        val heightNorm: Float = 0.055f,
+        val heightNorm: Float = 0.06f,
         val text: String,
-        val fontSizePt: Float = 14f
+        val fontSizePt: Float = 14f,
+        val isBold: Boolean = false,
+        val isItalic: Boolean = false,
+        val bgColorArgb: Int = 0,
+        val rotationDeg: Float = 0f,
+        val opacity: Float = 1.0f
+    ) : PdfEditAnnotation
+
+    data class ImageStamp(
+        override val id: String = UUID.randomUUID().toString(),
+        override val pageIndex: Int,
+        override val colorArgb: Int = 0xFFFFFFFF.toInt(),
+        val imagePath: String,
+        val leftNorm: Float,
+        val topNorm: Float,
+        val rightNorm: Float,
+        val bottomNorm: Float,
+        val rotationDeg: Float = 0f,
+        val opacity: Float = 1.0f
     ) : PdfEditAnnotation
 
     data class Shape(
@@ -129,9 +147,6 @@ object PdfAnnotationCoordinateMath {
     fun toPdfY(normY: Float, pageY0: Float, pageHeight: Float): Float =
         pageY0 + normY.coerceIn(0f, 1f) * pageHeight
 
-    /**
-     * Normalized hit-test for the Eraser tool so tapping any annotation deletes it cleanly.
-     */
     fun hitTest(annotation: PdfEditAnnotation, tapX: Float, tapY: Float, tolerance: Float = 0.045f): Boolean {
         return when (annotation) {
             is PdfEditAnnotation.Markup -> {
@@ -149,6 +164,13 @@ object PdfAnnotationCoordinateMath {
                 val r = annotation.xNorm + annotation.widthNorm + tolerance
                 val t = annotation.yNorm - tolerance
                 val b = annotation.yNorm + annotation.heightNorm + tolerance
+                tapX in l..r && tapY in t..b
+            }
+            is PdfEditAnnotation.ImageStamp -> {
+                val l = min(annotation.leftNorm, annotation.rightNorm) - tolerance * 0.6f
+                val r = max(annotation.leftNorm, annotation.rightNorm) + tolerance * 0.6f
+                val t = min(annotation.topNorm, annotation.bottomNorm) - tolerance * 0.6f
+                val b = max(annotation.topNorm, annotation.bottomNorm) + tolerance * 0.6f
                 tapX in l..r && tapY in t..b
             }
             is PdfEditAnnotation.Shape -> {

@@ -1,5 +1,16 @@
 package com.offlinepdf.studio.core.pdf
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
+import com.artifex.mupdf.fitz.Matrix
+import com.artifex.mupdf.fitz.android.AndroidDrawDevice
+import java.io.FileOutputStream
+import kotlin.math.roundToInt
 import com.artifex.mupdf.fitz.Document
 import com.artifex.mupdf.fitz.PDFAnnotation
 import com.artifex.mupdf.fitz.PDFDocument
@@ -43,7 +54,15 @@ class MuPdfAnnotationEngine @Inject constructor(
                     if (!ok) throw IllegalStateException("Password required to save this PDF.")
                 }
 
-                val byPage = annotations.groupBy { it.pageIndex }
+                fun needsVisualOverlay(item: PdfEditAnnotation): Boolean = when (item) {
+                    is PdfEditAnnotation.ImageStamp -> true
+                    is PdfEditAnnotation.FreeText -> item.isBold || item.isItalic || item.bgColorArgb != 0 || item.rotationDeg != 0f || item.opacity < 0.99f
+                    else -> false
+                }
+
+                val vectorAnnots = annotations.filterNot(::needsVisualOverlay)
+                val overlayAnnots = annotations.filter(::needsVisualOverlay)
+                val byPage = vectorAnnots.groupBy { it.pageIndex }
                 var writtenCount = 0
 
                 for ((pageIndex, pageAnnotations) in byPage) {
@@ -69,7 +88,56 @@ class MuPdfAnnotationEngine @Inject constructor(
 
                 val outFile = File(outputPdfPath)
                 outFile.parentFile?.mkdirs()
-                pdfDoc.save(outFile.absolutePath, "garbage,compress")
+
+                if (overlayAnnots.isEmpty()) {
+                    pdfDoc.save(outFile.absolutePath, "garbage,compress")
+                } else {
+                    // Render WYSIWYG ImageStamps and Styled FreeText onto pages cleanly
+                    val overlayByPage = overlayAnnots.groupBy { it.pageIndex }
+                    val outDoc = PdfDocument()
+                    try {
+                        val totalPages = pdfDoc.countPages()
+                        val renderScale = 175f / 72f
+                        for (pIdx in 0 until totalPages) {
+                            val page = pdfDoc.loadPage(pIdx)
+                            try {
+                                val b = page.bounds
+                                val wPt = max(1, (b.x1 - b.x0).roundToInt())
+                                val hPt = max(1, (b.y1 - b.y0).roundToInt())
+                                val wPx = max(1, ((b.x1 - b.x0) * renderScale).roundToInt()).coerceAtMost(2400)
+                                val hPx = max(1, ((b.y1 - b.y0) * renderScale).roundToInt()).coerceAtMost(3200)
+                                val effScale = min(wPx / max(1f, b.x1 - b.x0), hPx / max(1f, b.y1 - b.y0))
+
+                                val bmp = Bitmap.createBitmap(wPx, hPx, Bitmap.Config.ARGB_8888)
+                                bmp.eraseColor(Color.WHITE)
+                                val dev = AndroidDrawDevice(bmp, 0, 0, 0, 0, wPx, hPx)
+                                try {
+                                    page.run(dev, Matrix(effScale, effScale), null)
+                                } finally {
+                                    dev.close()
+                                    dev.destroy()
+                                }
+
+                                val pageInfo = PdfDocument.PageInfo.Builder(wPt, hPt, pIdx + 1).create()
+                                val outPage = outDoc.startPage(pageInfo)
+                                val canvas = outPage.canvas
+                                canvas.drawBitmap(bmp, null, RectF(0f, 0f, wPt.toFloat(), hPt.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
+                                bmp.recycle()
+
+                                overlayByPage[pIdx].orEmpty().forEach { item ->
+                                    drawOverlayItem(canvas, item, wPt.toFloat(), hPt.toFloat())
+                                    writtenCount++
+                                }
+                                outDoc.finishPage(outPage)
+                            } finally {
+                                page.destroy()
+                            }
+                        }
+                        FileOutputStream(outFile).use { outDoc.writeTo(it) }
+                    } finally {
+                        outDoc.close()
+                    }
+                }
                 writtenCount
             } finally {
                 pdfDoc.destroy()
@@ -167,6 +235,8 @@ class MuPdfAnnotationEngine @Inject constructor(
                 }
             }
 
+            is PdfEditAnnotation.ImageStamp -> Unit
+
             is PdfEditAnnotation.Shape -> {
                 val sx = PdfAnnotationCoordinateMath.toPdfX(item.startXNorm, x0, w)
                 val sy = PdfAnnotationCoordinateMath.toPdfY(item.startYNorm, y0, h)
@@ -198,6 +268,69 @@ class MuPdfAnnotationEngine @Inject constructor(
                     annot.destroy()
                 }
             }
+        }
+    }
+
+    private fun drawOverlayItem(canvas: android.graphics.Canvas, item: PdfEditAnnotation, wPt: Float, hPt: Float) {
+        when (item) {
+            is PdfEditAnnotation.ImageStamp -> {
+                val bmp = BitmapFactory.decodeFile(item.imagePath) ?: return
+                try {
+                    val l = min(item.leftNorm, item.rightNorm) * wPt
+                    val r = max(item.leftNorm, item.rightNorm) * wPt
+                    val t = min(item.topNorm, item.bottomNorm) * hPt
+                    val b = max(item.topNorm, item.bottomNorm) * hPt
+                    val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                        alpha = (item.opacity.coerceIn(0.1f, 1f) * 255f).roundToInt()
+                    }
+                    canvas.save()
+                    if (item.rotationDeg != 0f) {
+                        canvas.rotate(item.rotationDeg, (l + r) / 2f, (t + b) / 2f)
+                    }
+                    canvas.drawBitmap(bmp, null, RectF(l, t, r, b), paint)
+                    canvas.restore()
+                } finally {
+                    bmp.recycle()
+                }
+            }
+            is PdfEditAnnotation.FreeText -> {
+                val l = item.xNorm * wPt
+                val t = item.yNorm * hPt
+                val bw = item.widthNorm * wPt
+                val bh = max(item.heightNorm * hPt, item.fontSizePt * 1.4f)
+                val alphaByte = (item.opacity.coerceIn(0.1f, 1f) * 255f).roundToInt()
+                val style = when {
+                    item.isBold && item.isItalic -> Typeface.BOLD_ITALIC
+                    item.isBold -> Typeface.BOLD
+                    item.isItalic -> Typeface.ITALIC
+                    else -> Typeface.NORMAL
+                }
+                val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = item.colorArgb
+                    alpha = alphaByte
+                    textSize = item.fontSizePt
+                    typeface = Typeface.create(Typeface.DEFAULT, style)
+                }
+                canvas.save()
+                if (item.rotationDeg != 0f) {
+                    canvas.rotate(item.rotationDeg, l + bw / 2f, t + bh / 2f)
+                }
+                if (item.bgColorArgb != 0) {
+                    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = item.bgColorArgb
+                        alpha = alphaByte
+                    }
+                    canvas.drawRoundRect(RectF(l - 4f, t - 2f, l + bw + 4f, t + bh + 2f), 4f, 4f, bgPaint)
+                }
+                val lines = item.text.split("\n")
+                var y = t + item.fontSizePt
+                for (line in lines) {
+                    canvas.drawText(line, l, y, textPaint)
+                    y += item.fontSizePt * 1.25f
+                }
+                canvas.restore()
+            }
+            else -> Unit
         }
     }
 }

@@ -3,6 +3,7 @@ package com.offlinepdf.studio.feature.home
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -125,9 +126,8 @@ private enum class LibraryFilterTab { RECENT, STARRED }
 @Composable
 fun HomeScreen(
     onOpenDocument: (String) -> Unit,
-    onOpenEditor: (String) -> Unit = {},
+    onOpenEditor: (String, String?) -> Unit = { _, _ -> },
     onNavigateToScanner: () -> Unit,
-    onNavigateToTools: (String?, String?) -> Unit,
     onNavigateToSettings: () -> Unit,
     viewModel: HomeViewModel = hiltViewModel()
 ) {
@@ -147,10 +147,39 @@ fun HomeScreen(
     var blankLandscape by remember { mutableStateOf(false) }
     var blankPages by remember { mutableIntStateOf(1) }
 
+    var pendingWorkspaceAction by remember { mutableStateOf<String?>(null) }
+
     val openPdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.onDocumentPicked(uri, onOpenDocument)
+    }
+
+    val openPdfForActionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val action = pendingWorkspaceAction
+        pendingWorkspaceAction = null
+        if (uri != null) {
+            viewModel.onDocumentPicked(uri) { importedUri ->
+                onOpenEditor(importedUri, action)
+            }
+        }
+    }
+
+    val pickImagesDirectLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(50)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.createImagesPdfDraft(uris) { draftUri ->
+                onOpenEditor(draftUri, null)
+            }
+        }
+    }
+
+    fun launchWorkspaceWithAction(action: String) {
+        pendingWorkspaceAction = action
+        openPdfForActionLauncher.launch(arrayOf("application/pdf"))
     }
 
     val createBlankPdfLauncher = rememberLauncherForActivityResult(
@@ -263,7 +292,7 @@ fun HomeScreen(
                             closeDrawerAnd { openPdfLauncher.launch(arrayOf("application/pdf")) }
                         }
                         DrawerActionRow(Icons.Outlined.Collections, Color(0xFF22C55E), Color(0xFF102819), "JPG to PDF") {
-                            closeDrawerAnd { onNavigateToTools("IMAGES_TO_PDF", null) }
+                            closeDrawerAnd { pickImagesDirectLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                         }
                         DrawerActionRow(Icons.Outlined.NoteAdd, Color(0xFFEC4899), Color(0xFF2F1224), "Blank PDF") {
                             closeDrawerAnd { showBlankPdfDialog = true }
@@ -271,53 +300,51 @@ fun HomeScreen(
 
                         DrawerCategoryLabel("ORGANIZE PDF")
                         DrawerActionRow(Icons.Outlined.GridView, Color(0xFF3B82F6), Color(0xFF132238), "Organize Pages") {
-                            closeDrawerAnd { onNavigateToTools("ORGANIZE", null) }
+                            closeDrawerAnd { launchWorkspaceWithAction("ORGANIZE") }
                         }
                         DrawerActionRow(Icons.Outlined.Layers, Color(0xFF14B8A6), Color(0xFF0E2926), "Merge PDFs") {
-                            closeDrawerAnd { onNavigateToTools("MERGE", null) }
+                            closeDrawerAnd { launchWorkspaceWithAction("MERGE") }
                         }
                         DrawerActionRow(Icons.Outlined.ContentCut, Color(0xFF60A5FA), Color(0xFF12233B), "Split & Extract Pages") {
-                            closeDrawerAnd { onNavigateToTools("SPLIT", null) }
+                            closeDrawerAnd { launchWorkspaceWithAction("SPLIT") }
                         }
                         DrawerActionRow(Icons.Outlined.FormatListNumbered, Color(0xFF818CF8), Color(0xFF1B1F3A), "Page Numbers & Header/Footer") {
-                            closeDrawerAnd { onNavigateToTools("PAGE_NUMBERS", null) }
+                            closeDrawerAnd { launchWorkspaceWithAction("PAGE_NUMBERS") }
                         }
 
                         DrawerCategoryLabel("CONVERT & OPTIMIZE")
                         DrawerActionRow(Icons.Outlined.Image, Color(0xFFF59E0B), Color(0xFF2C200B), "PDF to Images") {
-                            closeDrawerAnd { onNavigateToTools("PDF_TO_IMAGES", null) }
+                            closeDrawerAnd { launchWorkspaceWithAction("PDF_TO_IMAGES") }
                         }
                         DrawerActionRow(Icons.Outlined.Description, Color(0xFFFB923C), Color(0xFF2E1B0E), "PDF to Text (.TXT)") {
-                            closeDrawerAnd { onNavigateToTools("PDF_TO_TEXT", null) }
+                            closeDrawerAnd { launchWorkspaceWithAction("PDF_TO_TEXT") }
                         }
                         DrawerActionRow(Icons.Outlined.Compress, Color(0xFF10B981), Color(0xFF0D281E), "Compress / Optimize PDF") {
-                            closeDrawerAnd { onNavigateToTools("COMPRESS", null) }
+                            closeDrawerAnd { launchWorkspaceWithAction("COMPRESS") }
                         }
 
                         DrawerCategoryLabel("SECURITY & SIGNATURES")
                         DrawerActionRow(Icons.Outlined.VerifiedUser, Color(0xFF22C55E), Color(0xFF102819), "Verify Digital Signature") {
-                            closeDrawerAnd { onNavigateToTools("VERIFY_SIGNATURE", null) }
+                            closeDrawerAnd { launchWorkspaceWithAction("VERIFY_SIGNATURE") }
                         }
                         DrawerActionRow(Icons.Outlined.Lock, Color(0xFFEF4444), Color(0xFF2D1215), "Protect PDF (AES-256)") {
-                            closeDrawerAnd { onNavigateToTools("PROTECT", null) }
+                            closeDrawerAnd { launchWorkspaceWithAction("PROTECT") }
                         }
                         DrawerActionRow(Icons.Outlined.LockOpen, Color(0xFFF87171), Color(0xFF2D1618), "Unlock PDF") {
-                            closeDrawerAnd { onNavigateToTools("UNLOCK", null) }
+                            closeDrawerAnd { launchWorkspaceWithAction("UNLOCK") }
                         }
                         DrawerActionRow(Icons.Outlined.BrandingWatermark, Color(0xFFEC4899), Color(0xFF2F1224), "Add Watermark") {
-                            closeDrawerAnd { onNavigateToTools("WATERMARK", null) }
+                            closeDrawerAnd { launchWorkspaceWithAction("WATERMARK") }
                         }
                         DrawerActionRow(Icons.Outlined.Info, Color(0xFF94A3B8), Color(0xFF1E242E), "Edit / Remove Metadata") {
-                            closeDrawerAnd { onNavigateToTools("METADATA", null) }
+                            closeDrawerAnd { launchWorkspaceWithAction("METADATA") }
                         }
 
                         DrawerCategoryLabel("OCR & TOOLKIT")
                         DrawerActionRow(Icons.Outlined.TextFields, Color(0xFFA855F7), Color(0xFF251438), "Offline OCR & Searchable PDF") {
-                            closeDrawerAnd { onNavigateToTools("OCR_PDF", null) }
+                            closeDrawerAnd { launchWorkspaceWithAction("OCR_PDF") }
                         }
-                        DrawerActionRow(Icons.Outlined.Build, Color(0xFFF59E0B), Color(0xFF2C200B), "All PDF Tools Grid") {
-                            closeDrawerAnd { onNavigateToTools(null, null) }
-                        }
+
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -548,8 +575,8 @@ fun HomeScreen(
                                     doc = doc,
                                     thumbnail = state.thumbnails[doc.uriString],
                                     onOpen = { onOpenDocument(doc.uriString) },
-                                    onEdit = { onOpenEditor(doc.uriString) },
-                                    onVerifySig = { onNavigateToTools("VERIFY_SIGNATURE", doc.uriString) },
+                                    onEdit = { onOpenEditor(doc.uriString, null) },
+                                    onVerifySig = { onOpenEditor(doc.uriString, "VERIFY_SIGNATURE") },
                                     onToggleStar = { viewModel.toggleFavorite(doc) },
                                     onRemove = { viewModel.removeFromLibrary(doc) }
                                 )
@@ -597,7 +624,7 @@ fun HomeScreen(
                             fabMenuExpanded = false; openPdfLauncher.launch(arrayOf("application/pdf"))
                         }
                         FloatingMenuPill("JPG to PDF", Icons.Outlined.Collections, Color(0xFF22C55E), Color(0xFF102819)) {
-                            fabMenuExpanded = false; onNavigateToTools("IMAGES_TO_PDF", null)
+                            fabMenuExpanded = false; pickImagesDirectLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }
                         FloatingMenuPill("Blank PDF", Icons.Outlined.NoteAdd, Color(0xFFEC4899), Color(0xFF2F1224)) {
                             fabMenuExpanded = false; showBlankPdfDialog = true
@@ -675,7 +702,7 @@ fun HomeScreen(
                     onClick = {
                         showBlankPdfDialog = false
                         viewModel.createBlankPdfDraft(blankPages, blankStyle, blankSize, blankLandscape) { draftUri ->
-                            onOpenEditor(draftUri)
+                            onOpenEditor(draftUri, null)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AuraRed)

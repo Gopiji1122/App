@@ -12,6 +12,11 @@ import com.offlinepdf.studio.core.pdf.BlankPageStyle
 import com.offlinepdf.studio.core.pdf.MuPdfToolsEngine
 import com.offlinepdf.studio.core.pdf.OrganizerPageSpec
 import com.offlinepdf.studio.core.pdf.PdfCompressPreset
+import com.offlinepdf.studio.core.ocr.OcrRunResult
+import com.offlinepdf.studio.core.ocr.TesseractOcrEngine
+import com.offlinepdf.studio.core.pdf.PdfMetadataInfo
+import com.offlinepdf.studio.core.pdf.PdfSignatureVerificationReport
+import com.offlinepdf.studio.core.pdf.PdfSignatureVerifier
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -92,9 +97,28 @@ data class PdfEditorUiState(
     val showWatermarkDialog: Boolean = false,
     val showPageNumbersDialog: Boolean = false,
     val showCompressDialog: Boolean = false,
+    val showSplitDialog: Boolean = false,
+    val showMetadataDialog: Boolean = false,
+    val metadataInfo: PdfMetadataInfo = PdfMetadataInfo(),
+    val showProtectDialog: Boolean = false,
+    val showUnlockDialog: Boolean = false,
+    val showSignatureVerifySheet: Boolean = false,
+    val signatureReport: PdfSignatureVerificationReport? = null,
+    val importedCaNames: List<String> = emptyList(),
+    val showTextOcrSheet: Boolean = false,
+    val extractedTextOutput: String = "",
+    val ocrLangCode: String = "eng",
+    val showExportImagesDialog: Boolean = false,
+    val selectedAnnotationId: String? = null,
+    val editingTextId: String? = null,
+    val editingInitialText: String = "",
+    val imageBitmaps: Map<String, Bitmap> = emptyMap(),
     val statusMessage: String? = null,
     val errorMessage: String? = null
 ) {
+    val selectedAnnotation: PdfEditAnnotation?
+        get() = annotations.firstOrNull { it.id == selectedAnnotationId && it.pageIndex == currentPage }
+
     val currentPageAnnotations: List<PdfEditAnnotation>
         get() = annotations.filter { it.pageIndex == currentPage }
 }
@@ -105,6 +129,8 @@ class PdfEditorViewModel @Inject constructor(
     private val pdfEngine: PdfEngine,
     private val annotationEngine: MuPdfAnnotationEngine,
     private val toolsEngine: MuPdfToolsEngine,
+    private val signatureVerifier: PdfSignatureVerifier,
+    private val ocrEngine: TesseractOcrEngine,
     private val storageRepository: SafDocumentRepository,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher
 ) : ViewModel() {
@@ -295,6 +321,10 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun selectColor(argb: Int) {
+        val sel = _uiState.value.selectedAnnotation
+        if (sel is PdfEditAnnotation.FreeText) {
+            updateSelectedAnnotation { if (it is PdfEditAnnotation.FreeText) it.copy(colorArgb = argb) else it }
+        }
         _uiState.update { it.copy(activeColorArgb = argb) }
     }
 
@@ -303,7 +333,17 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun setFontSize(sizePt: Float) {
-        _uiState.update { it.copy(fontSizePt = sizePt.coerceIn(9f, 28f)) }
+        val clamped = sizePt.coerceIn(8f, 56f)
+        val sel = _uiState.value.selectedAnnotation
+        if (sel is PdfEditAnnotation.FreeText) {
+            updateSelectedAnnotation {
+                if (it is PdfEditAnnotation.FreeText) {
+                    val estH = (clamped / 842f * 2.2f).coerceIn(0.04f, 0.35f)
+                    it.copy(fontSizePt = clamped, heightNorm = kotlin.math.max(it.heightNorm, estH))
+                } else it
+            }
+        }
+        _uiState.update { it.copy(fontSizePt = clamped) }
     }
 
     // ---- Annotation Creation ----
@@ -401,7 +441,21 @@ class PdfEditorViewModel @Inject constructor(
                 }
             }
             PdfAnnotationTool.TEXT, PdfAnnotationTool.FILL_TEXT -> {
-                _uiState.update { it.copy(pendingTextTap = point) }
+                val hitObj = s.currentPageAnnotations
+                    .filter { it is PdfEditAnnotation.FreeText || it is PdfEditAnnotation.ImageStamp }
+                    .lastOrNull { PdfAnnotationCoordinateMath.hitTest(it, point.x, point.y, tolerance = 0.035f) }
+                if (hitObj != null) {
+                    _uiState.update { it.copy(selectedAnnotationId = hitObj.id) }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            selectedAnnotationId = null,
+                            editingTextId = null,
+                            editingInitialText = "",
+                            pendingTextTap = point
+                        )
+                    }
+                }
             }
             PdfAnnotationTool.CHECKMARK -> {
                 val item = PdfEditAnnotation.FreeText(
@@ -437,12 +491,20 @@ class PdfEditorViewModel @Inject constructor(
                 }
             }
             else -> {
-                // Allow tapping any sticky note in Scroll mode to read it
-                val existing = s.currentPageAnnotations
-                    .filterIsInstance<PdfEditAnnotation.StickyNote>()
-                    .lastOrNull { PdfAnnotationCoordinateMath.hitTest(it, point.x, point.y) }
-                if (existing != null) {
-                    _uiState.update { it.copy(activeStickyNote = existing) }
+                val hitObj = s.currentPageAnnotations
+                    .filter { it is PdfEditAnnotation.FreeText || it is PdfEditAnnotation.ImageStamp }
+                    .lastOrNull { PdfAnnotationCoordinateMath.hitTest(it, point.x, point.y, tolerance = 0.035f) }
+                if (hitObj != null) {
+                    _uiState.update { it.copy(selectedAnnotationId = hitObj.id) }
+                } else {
+                    val existing = s.currentPageAnnotations
+                        .filterIsInstance<PdfEditAnnotation.StickyNote>()
+                        .lastOrNull { PdfAnnotationCoordinateMath.hitTest(it, point.x, point.y) }
+                    if (existing != null) {
+                        _uiState.update { it.copy(activeStickyNote = existing, selectedAnnotationId = null) }
+                    } else {
+                        _uiState.update { it.copy(selectedAnnotationId = null) }
+                    }
                 }
             }
         }
@@ -468,25 +530,196 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun confirmAddText(text: String) {
-        val pt = _uiState.value.pendingTextTap ?: return
-        val clean = text.trim()
-        _uiState.update { it.copy(pendingTextTap = null) }
-        if (clean.isEmpty()) return
         val s = _uiState.value
+        val editId = s.editingTextId
+        val pt = s.pendingTextTap
+        val clean = text.trim()
+        _uiState.update { it.copy(pendingTextTap = null, editingTextId = null, editingInitialText = "") }
+        if (clean.isEmpty()) return
+
+        if (editId != null) {
+            val updated = s.annotations.map { annot ->
+                if (annot.id == editId && annot is PdfEditAnnotation.FreeText) {
+                    val estW = (clean.length * (annot.fontSizePt / 14f) * 0.016f).coerceIn(0.14f, 0.88f)
+                    annot.copy(text = clean, widthNorm = kotlin.math.max(annot.widthNorm, estW))
+                } else annot
+            }
+            commitAnnotationList(updated)
+            _uiState.update { it.copy(selectedAnnotationId = editId, statusMessage = "Text updated") }
+            return
+        }
+
+        val tap = pt ?: return
+        val estW = (clean.length * (s.fontSizePt / 14f) * 0.016f).coerceIn(0.18f, 0.84f)
+        val estH = (s.fontSizePt / 842f * 2.2f).coerceIn(0.048f, 0.25f)
         val item = PdfEditAnnotation.FreeText(
             pageIndex = s.currentPage,
             colorArgb = s.activeColorArgb,
-            xNorm = pt.x.coerceIn(0.02f, 0.72f),
-            yNorm = pt.y.coerceIn(0.02f, 0.92f),
-            widthNorm = (clean.length * 0.018f).coerceIn(0.18f, 0.65f),
-            heightNorm = 0.048f,
+            xNorm = tap.x.coerceIn(0.02f, (1f - estW).coerceAtLeast(0.05f)),
+            yNorm = tap.y.coerceIn(0.02f, (1f - estH).coerceAtLeast(0.05f)),
+            widthNorm = estW,
+            heightNorm = estH,
             text = clean,
             fontSizePt = s.fontSizePt
         )
         commitAnnotationList(s.annotations + item)
+        _uiState.update {
+            it.copy(
+                selectedAnnotationId = item.id,
+                statusMessage = "Drag to move • Drag corner handle to resize"
+            )
+        }
     }
 
-    fun dismissTextDialog() = _uiState.update { it.copy(pendingTextTap = null) }
+    fun dismissTextDialog() = _uiState.update { it.copy(pendingTextTap = null, editingTextId = null, editingInitialText = "") }
+
+    private fun updateSelectedAnnotation(transform: (PdfEditAnnotation) -> PdfEditAnnotation) {
+        val id = _uiState.value.selectedAnnotationId ?: return
+        val next = _uiState.value.annotations.map { if (it.id == id) transform(it) else it }
+        commitAnnotationList(next)
+    }
+
+    fun selectObjectById(id: String?) {
+        _uiState.update { it.copy(selectedAnnotationId = id) }
+    }
+
+    fun beginObjectDragUndoSnapshot() {
+        undoStack.add(_uiState.value.annotations)
+        redoStack.clear()
+        _uiState.update { it.copy(canUndo = undoStack.isNotEmpty(), canRedo = false, hasUnsavedChanges = true) }
+    }
+
+    fun moveSelectedObjectLive(dxNorm: Float, dyNorm: Float) {
+        val id = _uiState.value.selectedAnnotationId ?: return
+        _uiState.update { st ->
+            st.copy(
+                annotations = st.annotations.map { annot ->
+                    if (annot.id != id) annot
+                    else when (annot) {
+                        is PdfEditAnnotation.FreeText -> annot.copy(
+                            xNorm = (annot.xNorm + dxNorm).coerceIn(0.01f, (1f - annot.widthNorm).coerceAtLeast(0.02f)),
+                            yNorm = (annot.yNorm + dyNorm).coerceIn(0.01f, (1f - annot.heightNorm).coerceAtLeast(0.02f))
+                        )
+                        is PdfEditAnnotation.ImageStamp -> {
+                            val w = annot.rightNorm - annot.leftNorm
+                            val h = annot.bottomNorm - annot.topNorm
+                            val nl = (annot.leftNorm + dxNorm).coerceIn(0.01f, (1f - w).coerceAtLeast(0.02f))
+                            val nt = (annot.topNorm + dyNorm).coerceIn(0.01f, (1f - h).coerceAtLeast(0.02f))
+                            annot.copy(leftNorm = nl, topNorm = nt, rightNorm = nl + w, bottomNorm = nt + h)
+                        }
+                        else -> annot
+                    }
+                }
+            )
+        }
+    }
+
+    fun resizeSelectedObjectLive(dxNorm: Float, dyNorm: Float) {
+        val id = _uiState.value.selectedAnnotationId ?: return
+        _uiState.update { st ->
+            st.copy(
+                annotations = st.annotations.map { annot ->
+                    if (annot.id != id) annot
+                    else when (annot) {
+                        is PdfEditAnnotation.FreeText -> {
+                            val newW = (annot.widthNorm + dxNorm).coerceIn(0.10f, (1f - annot.xNorm).coerceAtLeast(0.12f))
+                            val newH = (annot.heightNorm + dyNorm).coerceIn(0.035f, (1f - annot.yNorm).coerceAtLeast(0.05f))
+                            val deltaPt = (dxNorm * 44f + dyNorm * 65f)
+                            val newFont = (annot.fontSizePt + deltaPt).coerceIn(8f, 56f)
+                            annot.copy(widthNorm = newW, heightNorm = newH, fontSizePt = newFont)
+                        }
+                        is PdfEditAnnotation.ImageStamp -> {
+                            val newR = (annot.rightNorm + dxNorm).coerceIn(annot.leftNorm + 0.08f, 0.99f)
+                            val newB = (annot.bottomNorm + dyNorm).coerceIn(annot.topNorm + 0.06f, 0.99f)
+                            annot.copy(rightNorm = newR, bottomNorm = newB)
+                        }
+                        else -> annot
+                    }
+                }
+            )
+        }
+    }
+
+    fun startEditingSelectedText() {
+        val sel = _uiState.value.selectedAnnotation as? PdfEditAnnotation.FreeText ?: return
+        _uiState.update {
+            it.copy(
+                editingTextId = sel.id,
+                editingInitialText = sel.text,
+                pendingTextTap = PdfNormPoint(sel.xNorm, sel.yNorm)
+            )
+        }
+    }
+
+    fun toggleSelectedTextBold() = updateSelectedAnnotation {
+        if (it is PdfEditAnnotation.FreeText) it.copy(isBold = !it.isBold) else it
+    }
+
+    fun toggleSelectedTextItalic() = updateSelectedAnnotation {
+        if (it is PdfEditAnnotation.FreeText) it.copy(isItalic = !it.isItalic) else it
+    }
+
+    fun cycleSelectedTextBg() {
+        val presets = listOf(0, Color.parseColor("#FFFFFF"), Color.parseColor("#FFF59D"), Color.parseColor("#1F2937"))
+        updateSelectedAnnotation {
+            if (it is PdfEditAnnotation.FreeText) {
+                val idx = presets.indexOf(it.bgColorArgb)
+                it.copy(bgColorArgb = presets[(idx + 1) % presets.size])
+            } else it
+        }
+    }
+
+    fun adjustSelectedTextFontSize(deltaPt: Float) = updateSelectedAnnotation {
+        if (it is PdfEditAnnotation.FreeText) {
+            val nf = (it.fontSizePt + deltaPt).coerceIn(8f, 56f)
+            val estH = (nf / 842f * 2.2f).coerceIn(0.045f, 0.35f)
+            it.copy(fontSizePt = nf, heightNorm = kotlin.math.max(it.heightNorm, estH))
+        } else it
+    }
+
+    fun rotateSelectedObject(deltaDeg: Float) = updateSelectedAnnotation {
+        when (it) {
+            is PdfEditAnnotation.FreeText -> it.copy(rotationDeg = (it.rotationDeg + deltaDeg) % 360f)
+            is PdfEditAnnotation.ImageStamp -> it.copy(rotationDeg = (it.rotationDeg + deltaDeg) % 360f)
+            else -> it
+        }
+    }
+
+    fun setSelectedObjectOpacity(alpha: Float) = updateSelectedAnnotation {
+        val a = alpha.coerceIn(0.2f, 1.0f)
+        when (it) {
+            is PdfEditAnnotation.FreeText -> it.copy(opacity = a)
+            is PdfEditAnnotation.ImageStamp -> it.copy(opacity = a)
+            else -> it
+        }
+    }
+
+    fun duplicateSelectedObject() {
+        val sel = _uiState.value.selectedAnnotation ?: return
+        val copyObj = when (sel) {
+            is PdfEditAnnotation.FreeText -> sel.copy(
+                id = UUID.randomUUID().toString(),
+                xNorm = (sel.xNorm + 0.04f).coerceAtMost(0.85f),
+                yNorm = (sel.yNorm + 0.04f).coerceAtMost(0.90f)
+            )
+            is PdfEditAnnotation.ImageStamp -> sel.copy(
+                id = UUID.randomUUID().toString(),
+                leftNorm = (sel.leftNorm + 0.04f).coerceAtMost(0.75f),
+                topNorm = (sel.topNorm + 0.04f).coerceAtMost(0.75f),
+                rightNorm = (sel.rightNorm + 0.04f).coerceAtMost(0.98f),
+                bottomNorm = (sel.bottomNorm + 0.04f).coerceAtMost(0.98f)
+            )
+            else -> return
+        }
+        commitAnnotationList(_uiState.value.annotations + copyObj)
+        _uiState.update { it.copy(selectedAnnotationId = copyObj.id, statusMessage = "Duplicated") }
+    }
+
+    fun deleteSelectedObject() {
+        val id = _uiState.value.selectedAnnotationId ?: return
+        commitAnnotationList(_uiState.value.annotations.filterNot { it.id == id })
+        _uiState.update { it.copy(selectedAnnotationId = null) }
+    }
 
     fun confirmAddNote(text: String) {
         val pt = _uiState.value.pendingNoteTap ?: return
@@ -758,35 +991,47 @@ class PdfEditorViewModel @Inject constructor(
         }
     }
 
-    // ---- In-Place Insert Image onto Current Page ----
+    // ---- Live Interactive Insert Image (Move, Finger Resize, Rotate, Opacity, Duplicate, Delete!) ----
     fun insertImageOntoCurrentPage(imageUri: Uri) {
-        val draft = workingDraftFile ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Inserting image onto page...") }
-            flushPendingAnnotationsIntoDraft()
-            val imgTmp = File(context.cacheDir, "ins_img_${System.currentTimeMillis()}.jpg")
-            val pdfTmp = File(context.cacheDir, "ins_pdf_${System.currentTimeMillis()}.pdf")
-            try {
-                val copied = withContext(ioDispatcher) {
+            val imgDir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+            val imgFile = File(imgDir, "img_${System.currentTimeMillis()}.jpg")
+            val bmp = withContext(ioDispatcher) {
+                val copied = runCatching {
                     context.contentResolver.openInputStream(imageUri)?.use { input ->
-                        FileOutputStream(imgTmp).use { out -> input.copyTo(out, 64 * 1024) }
+                        FileOutputStream(imgFile).use { out -> input.copyTo(out, 64 * 1024) }
                         true
                     } ?: false
-                }
-                if (!copied) {
-                    _uiState.update { it.copy(isBusyTool = false, errorMessage = "Could not load image.") }
-                    return@launch
-                }
-                val res = toolsEngine.stampImageOnPage(draft.absolutePath, _uiState.value.currentPage, imgTmp.absolutePath, pdfTmp.absolutePath)
-                if (res.isSuccess && pdfTmp.exists()) {
-                    withContext(ioDispatcher) { pdfTmp.copyTo(draft, overwrite = true) }
-                    reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "Image inserted on page ${_uiState.value.currentPage + 1}")
-                } else {
-                    _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Insert image failed.") }
-                }
-            } finally {
-                runCatching { imgTmp.delete() }
-                runCatching { pdfTmp.delete() }
+                }.getOrDefault(false)
+                if (!copied || !imgFile.exists()) return@withContext null
+                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
+                android.graphics.BitmapFactory.decodeFile(imgFile.absolutePath, opts)
+                    ?: android.graphics.BitmapFactory.decodeFile(imgFile.absolutePath)
+            }
+            if (bmp == null) {
+                _uiState.update { it.copy(errorMessage = "Could not load selected image.") }
+                return@launch
+            }
+            val aspect = bmp.width.toFloat() / kotlin.math.max(1, bmp.height).toFloat()
+            val wNorm = 0.42f
+            val hNorm = (wNorm / aspect * 0.72f).coerceIn(0.12f, 0.55f)
+            val l = (0.5f - wNorm / 2f).coerceIn(0.05f, 0.95f - wNorm)
+            val t = (0.45f - hNorm / 2f).coerceIn(0.05f, 0.95f - hNorm)
+            val stamp = PdfEditAnnotation.ImageStamp(
+                pageIndex = _uiState.value.currentPage,
+                imagePath = imgFile.absolutePath,
+                leftNorm = l,
+                topNorm = t,
+                rightNorm = l + wNorm,
+                bottomNorm = t + hNorm
+            )
+            _uiState.update { it.copy(imageBitmaps = it.imageBitmaps + (imgFile.absolutePath to bmp)) }
+            commitAnnotationList(_uiState.value.annotations + stamp)
+            _uiState.update {
+                it.copy(
+                    selectedAnnotationId = stamp.id,
+                    statusMessage = "Drag image to move • Drag corner handle to resize"
+                )
             }
         }
     }
@@ -845,6 +1090,245 @@ class PdfEditorViewModel @Inject constructor(
             } else {
                 runCatching { tmp.delete() }
                 _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Compression failed.") }
+            }
+        }
+    }
+
+
+    // ---- In-Place Split / Extract Pages (updates live draft!) ----
+    fun showSplitDialog(show: Boolean) = _uiState.update { it.copy(showSplitDialog = show) }
+
+    fun applySplitInPlace(rangeSpec: String) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Extracting pages...", showSplitDialog = false) }
+            flushPendingAnnotationsIntoDraft()
+            val tmp = File(context.cacheDir, "split_${System.currentTimeMillis()}.pdf")
+            val res = toolsEngine.extractPages(draft.absolutePath, rangeSpec, tmp.absolutePath)
+            if (res.isSuccess && tmp.exists()) {
+                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                reloadWorkingDraftAndSyncRecent(0, "Extracted ${res.getOrNull()?.pageCount ?: 0} page(s) into draft")
+            } else {
+                runCatching { tmp.delete() }
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Invalid page range.") }
+            }
+        }
+    }
+
+    // ---- In-Place Edit / Strip Metadata ----
+    fun openMetadataDialog() {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            val info = toolsEngine.readMetadata(draft.absolutePath).getOrDefault(PdfMetadataInfo(pageCount = _uiState.value.pageCount))
+            _uiState.update { it.copy(metadataInfo = info, showMetadataDialog = true) }
+        }
+    }
+
+    fun closeMetadataDialog() = _uiState.update { it.copy(showMetadataDialog = false) }
+
+    fun applyMetadataInPlace(title: String, author: String, subject: String, keywords: String, stripAll: Boolean) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Updating metadata...", showMetadataDialog = false) }
+            flushPendingAnnotationsIntoDraft()
+            val tmp = File(context.cacheDir, "meta_${System.currentTimeMillis()}.pdf")
+            val res = toolsEngine.updateMetadata(draft.absolutePath, tmp.absolutePath, title, author, subject, keywords, stripAll)
+            if (res.isSuccess && tmp.exists()) {
+                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, if (stripAll) "Metadata stripped from draft" else "Metadata updated in draft")
+            } else {
+                runCatching { tmp.delete() }
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Metadata update failed.") }
+            }
+        }
+    }
+
+    // ---- In-Place Protect (AES-256) & Unlock ----
+    private var pendingProtectUserPwd: String = ""
+    private var pendingProtectOwnerPwd: String = ""
+    fun showProtectDialog(show: Boolean) = _uiState.update { it.copy(showProtectDialog = show) }
+    fun showUnlockDialog(show: Boolean) = _uiState.update { it.copy(showUnlockDialog = show) }
+
+    fun prepareProtectExport(userPwd: String, ownerPwd: String) {
+        pendingProtectUserPwd = userPwd
+        pendingProtectOwnerPwd = ownerPwd
+        _uiState.update { it.copy(showProtectDialog = false) }
+    }
+
+    fun exportProtectedCopyToUri(destUri: Uri) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Encrypting PDF (AES-256)...") }
+            flushPendingAnnotationsIntoDraft()
+            val tmp = File(context.cacheDir, "prot_${System.currentTimeMillis()}.pdf")
+            val res = toolsEngine.protectPdf(draft.absolutePath, pendingProtectUserPwd, pendingProtectOwnerPwd, tmp.absolutePath)
+            if (res.isSuccess && tmp.exists()) {
+                val ok = withContext(ioDispatcher) {
+                    context.contentResolver.openOutputStream(destUri)?.use { out ->
+                        FileInputStream(tmp).use { it.copyTo(out) }; true
+                    } ?: false
+                }
+                runCatching { tmp.delete() }
+                _uiState.update {
+                    it.copy(
+                        isBusyTool = false,
+                        statusMessage = if (ok) "Protected PDF saved (AES-256)" else null,
+                        errorMessage = if (!ok) "Could not write protected PDF." else null
+                    )
+                }
+            } else {
+                runCatching { tmp.delete() }
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Encryption failed.") }
+            }
+        }
+    }
+
+    fun applyUnlockInPlace(password: String) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Unlocking PDF...", showUnlockDialog = false) }
+            val tmp = File(context.cacheDir, "unlock_${System.currentTimeMillis()}.pdf")
+            val res = toolsEngine.unlockPdf(draft.absolutePath, password, tmp.absolutePath)
+            if (res.isSuccess && tmp.exists()) {
+                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "PDF unlocked in draft")
+            } else {
+                runCatching { tmp.delete() }
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Incorrect password.") }
+            }
+        }
+    }
+
+    // ---- In-Place Universal Digital Signature Verification Sheet ----
+    fun openSignatureVerifySheet() {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Inspecting digital signatures...") }
+            val cas = signatureVerifier.listImportedTrustedCaNames()
+            val report = signatureVerifier.inspectPdfSignatures(draft.absolutePath, _uiState.value.documentTitle).getOrNull()
+            _uiState.update {
+                it.copy(
+                    isBusyTool = false,
+                    importedCaNames = cas,
+                    signatureReport = report,
+                    showSignatureVerifySheet = true
+                )
+            }
+        }
+    }
+
+    fun closeSignatureVerifySheet() = _uiState.update { it.copy(showSignatureVerifySheet = false) }
+
+    fun importTrustedCaCert(uri: Uri) {
+        viewModelScope.launch {
+            val meta = runCatching { storageRepository.queryMetadata(uri) }.getOrNull()
+            val res = signatureVerifier.importTrustedCaCertificate(uri, meta?.displayName)
+            res.onSuccess { cn ->
+                _uiState.update { it.copy(statusMessage = "Trusted CA added: $cn") }
+                openSignatureVerifySheet()
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Invalid certificate file.") }
+            }
+        }
+    }
+
+    // ---- In-Place PDF to Text & Offline OCR (EN + HI) Sheet ----
+    fun openTextAndOcrSheet(autoRunOcr: Boolean = false) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(showTextOcrSheet = true) }
+            if (autoRunOcr) {
+                runOfflineOcrInPlace(_uiState.value.ocrLangCode)
+            } else {
+                _uiState.update { it.copy(isBusyTool = true, busyMessage = "Extracting selectable text...") }
+                val txt = toolsEngine.extractAllText(draft.absolutePath).getOrDefault("")
+                _uiState.update {
+                    it.copy(
+                        isBusyTool = false,
+                        extractedTextOutput = txt.ifBlank { "(No selectable text found — tap Run Offline OCR below for scanned pages.)" }
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeTextAndOcrSheet() = _uiState.update { it.copy(showTextOcrSheet = false) }
+    fun setOcrLangCode(code: String) = _uiState.update { it.copy(ocrLangCode = code) }
+
+    fun runOfflineOcrInPlace(langCode: String) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Running offline OCR ($langCode)...", ocrLangCode = langCode) }
+            val imgs = toolsEngine.renderPdfPagesToTempImages(draft.absolutePath, dpi = 200).getOrNull()
+            if (imgs.isNullOrEmpty()) {
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = "Failed to prepare pages for OCR.") }
+                return@launch
+            }
+            try {
+                when (val res = ocrEngine.recognizePages(imgs.map { it.absolutePath }, langCode) { cur, tot ->
+                    _uiState.update { it.copy(busyMessage = "OCR page $cur / $tot...") }
+                }) {
+                    is OcrRunResult.Success -> {
+                        val combined = res.pages.joinToString("\n\n") { p -> "--- Page ${p.pageIndex + 1} ---\n${p.fullText}" }
+                        _uiState.update {
+                            it.copy(
+                                isBusyTool = false,
+                                extractedTextOutput = combined.ifBlank { "(No text detected)" },
+                                statusMessage = "OCR finished (${res.pages.size} pages)"
+                            )
+                        }
+                    }
+                    is OcrRunResult.MissingLanguageData -> _uiState.update { it.copy(isBusyTool = false, errorMessage = "Missing OCR data: ${res.missingCodes.joinToString()}") }
+                    is OcrRunResult.Error -> _uiState.update { it.copy(isBusyTool = false, errorMessage = res.message) }
+                }
+            } finally {
+                imgs.forEach { runCatching { it.delete() } }
+            }
+        }
+    }
+
+    fun exportExtractedTextToUri(destUri: Uri) {
+        val txt = _uiState.value.extractedTextOutput
+        if (txt.isBlank()) return
+        viewModelScope.launch {
+            val ok = withContext(ioDispatcher) {
+                runCatching {
+                    context.contentResolver.openOutputStream(destUri)?.use { it.write(txt.toByteArray(Charsets.UTF_8)) } ?: return@runCatching false
+                    true
+                }.getOrDefault(false)
+            }
+            _uiState.update {
+                if (ok) it.copy(statusMessage = "Saved text as .TXT")
+                else it.copy(errorMessage = "Could not write .TXT file.")
+            }
+        }
+    }
+
+    // ---- In-Place Export to Images ----
+    private var pendingExportAsPng: Boolean = false
+    fun showExportImagesDialog(show: Boolean) = _uiState.update { it.copy(showExportImagesDialog = show) }
+    fun prepareExportImages(asPng: Boolean) {
+        pendingExportAsPng = asPng
+        _uiState.update { it.copy(showExportImagesDialog = false) }
+    }
+    fun exportDraftImagesToUri(destUri: Uri) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Exporting pages as images...") }
+            flushPendingAnnotationsIntoDraft()
+            val tmp = File(context.cacheDir, "imgs_${System.currentTimeMillis()}.tmp")
+            val res = toolsEngine.exportPdfToImages(draft.absolutePath, tmp.absolutePath, asPng = pendingExportAsPng, dpi = 180)
+            if (res.isSuccess && tmp.exists()) {
+                val ok = withContext(ioDispatcher) {
+                    context.contentResolver.openOutputStream(destUri)?.use { out ->
+                        FileInputStream(tmp).use { it.copyTo(out) }; true
+                    } ?: false
+                }
+                runCatching { tmp.delete() }
+                _uiState.update { it.copy(isBusyTool = false, statusMessage = if (ok) "Images exported successfully" else null, errorMessage = if (!ok) "Export failed." else null) }
+            } else {
+                runCatching { tmp.delete() }
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Export failed.") }
             }
         }
     }

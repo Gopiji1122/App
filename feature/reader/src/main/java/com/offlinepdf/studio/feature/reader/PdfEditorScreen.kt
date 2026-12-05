@@ -22,6 +22,14 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import com.offlinepdf.studio.core.pdf.PdfCompressPreset
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilterChip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.offlinepdf.studio.core.pdf.SignatureTrustStatus
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -156,8 +164,8 @@ private val EditorBarBg = Color(0xFF0E0F12)
 @Composable
 fun PdfEditorScreen(
     uriString: String,
+    initialAction: String? = null,
     onBackToViewer: () -> Unit,
-    onOpenTool: (toolName: String, pdfUri: String) -> Unit = { _, _ -> },
     viewModel: PdfEditorViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -173,9 +181,53 @@ fun PdfEditorScreen(
         ActivityResultContracts.PickVisualMedia()
     ) { uri -> if (uri != null) viewModel.insertImageOntoCurrentPage(uri) }
 
+    val context = LocalContext.current
+    var handledInitialAction by remember(uriString, initialAction) { mutableStateOf(false) }
+
     val mergePdfLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) viewModel.mergeExternalPdfIntoDraft(uri) }
+
+    val saveProtectedLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri -> if (uri != null) viewModel.exportProtectedCopyToUri(uri) }
+
+    val pickCaCertLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) viewModel.importTrustedCaCert(uri) }
+
+    val saveExtractedTxtLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri -> if (uri != null) viewModel.exportExtractedTextToUri(uri) }
+
+    val exportImagesZipLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri -> if (uri != null) viewModel.exportDraftImagesToUri(uri) }
+
+    val exportSingleImageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("image/jpeg")
+    ) { uri -> if (uri != null) viewModel.exportDraftImagesToUri(uri) }
+
+    LaunchedEffect(state.isLoading, initialAction) {
+        if (!state.isLoading && !handledInitialAction && !initialAction.isNullOrBlank()) {
+            handledInitialAction = true
+            when (initialAction) {
+                "ORGANIZE" -> viewModel.openPagesOrganizer()
+                "SPLIT" -> viewModel.showSplitDialog(true)
+                "MERGE" -> mergePdfLauncher.launch(arrayOf("application/pdf"))
+                "WATERMARK" -> viewModel.showWatermarkDialog(true)
+                "PAGE_NUMBERS" -> viewModel.showPageNumbersDialog(true)
+                "COMPRESS" -> viewModel.showCompressDialog(true)
+                "VERIFY_SIGNATURE" -> viewModel.openSignatureVerifySheet()
+                "PROTECT" -> viewModel.showProtectDialog(true)
+                "UNLOCK" -> viewModel.showUnlockDialog(true)
+                "METADATA" -> viewModel.openMetadataDialog()
+                "PDF_TO_TEXT" -> viewModel.openTextAndOcrSheet(autoRunOcr = false)
+                "OCR_PDF" -> viewModel.openTextAndOcrSheet(autoRunOcr = true)
+                "PDF_TO_IMAGES" -> viewModel.showExportImagesDialog(true)
+            }
+        }
+    }
 
     LaunchedEffect(uriString) {
         if (uriString.isNotBlank()) viewModel.openDocument(uriString)
@@ -270,6 +322,11 @@ fun PdfEditorScreen(
                                 onClick = { editorToolsMenuExpanded = false; viewModel.openPagesOrganizer() }
                             )
                             DropdownMenuItem(
+                                text = { Text("Split / Extract Pages (In-Place)") },
+                                leadingIcon = { Icon(Icons.Outlined.ContentCut, null) },
+                                onClick = { editorToolsMenuExpanded = false; viewModel.showSplitDialog(true) }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Add Blank Page") },
                                 leadingIcon = { Icon(Icons.Outlined.NoteAdd, null) },
                                 onClick = { editorToolsMenuExpanded = false; viewModel.appendBlankPageToDraft() }
@@ -302,22 +359,37 @@ fun PdfEditorScreen(
                             DropdownMenuItem(
                                 text = { Text("Verify Digital Signature") },
                                 leadingIcon = { Icon(Icons.Outlined.VerifiedUser, null) },
-                                onClick = { editorToolsMenuExpanded = false; onOpenTool("VERIFY_SIGNATURE", uriString) }
+                                onClick = { editorToolsMenuExpanded = false; viewModel.openSignatureVerifySheet() }
                             )
                             DropdownMenuItem(
                                 text = { Text("Protect PDF (AES-256)") },
                                 leadingIcon = { Icon(Icons.Outlined.Lock, null) },
-                                onClick = { editorToolsMenuExpanded = false; onOpenTool("PROTECT", uriString) }
+                                onClick = { editorToolsMenuExpanded = false; viewModel.showProtectDialog(true) }
                             )
                             DropdownMenuItem(
                                 text = { Text("Edit Metadata") },
                                 leadingIcon = { Icon(Icons.Outlined.Info, null) },
-                                onClick = { editorToolsMenuExpanded = false; onOpenTool("METADATA", uriString) }
+                                onClick = { editorToolsMenuExpanded = false; viewModel.openMetadataDialog() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Unlock PDF (Remove Password)") },
+                                leadingIcon = { Icon(Icons.Outlined.LockOpen, null) },
+                                onClick = { editorToolsMenuExpanded = false; viewModel.showUnlockDialog(true) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("PDF to Text (.TXT)") },
+                                leadingIcon = { Icon(Icons.Outlined.Description, null) },
+                                onClick = { editorToolsMenuExpanded = false; viewModel.openTextAndOcrSheet(autoRunOcr = false) }
                             )
                             DropdownMenuItem(
                                 text = { Text("Offline OCR (EN + HI)") },
                                 leadingIcon = { Icon(Icons.Outlined.TextFields, null) },
-                                onClick = { editorToolsMenuExpanded = false; onOpenTool("OCR_PDF", uriString) }
+                                onClick = { editorToolsMenuExpanded = false; viewModel.openTextAndOcrSheet(autoRunOcr = true) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Export Pages to Images") },
+                                leadingIcon = { Icon(Icons.Outlined.Image, null) },
+                                onClick = { editorToolsMenuExpanded = false; viewModel.showExportImagesDialog(true) }
                             )
                         }
                     }
@@ -368,10 +440,16 @@ fun PdfEditorScreen(
                         InteractivePdfAnnotationCanvas(
                             bitmap = state.currentPageBitmap!!,
                             annotations = state.currentPageAnnotations,
+                            selectedAnnotationId = state.selectedAnnotationId,
+                            imageBitmaps = state.imageBitmaps,
                             activeTool = state.activeTool,
                             activeColorArgb = state.activeColorArgb,
                             strokeWidthPt = state.strokeWidthPt,
                             onTap = viewModel::onCanvasTap,
+                            onSelectObject = viewModel::selectObjectById,
+                            onBeginObjectDrag = viewModel::beginObjectDragUndoSnapshot,
+                            onMoveObject = viewModel::moveSelectedObjectLive,
+                            onResizeObject = viewModel::resizeSelectedObjectLive,
                             onMarkupDrag = viewModel::addMarkupDrag,
                             onInkStroke = viewModel::addInkStroke,
                             onShapeDrag = viewModel::addShapeDrag
@@ -424,6 +502,38 @@ fun PdfEditorScreen(
                             }
                         }
                     }
+                }
+            }
+
+            // 2.5 Selected Object Pro Control Bar (Edit, Bold, Italic, BG, Size, Rotate, Opacity, Duplicate, Delete)
+            val selObj = state.selectedAnnotation
+            if (selObj is PdfEditAnnotation.FreeText || selObj is PdfEditAnnotation.ImageStamp) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF1A2233))
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (selObj is PdfEditAnnotation.FreeText) {
+                        ProMiniPill("Edit", true) { viewModel.startEditingSelectedText() }
+                        ProMiniPill("B", selObj.isBold) { viewModel.toggleSelectedTextBold() }
+                        ProMiniPill("I", selObj.isItalic) { viewModel.toggleSelectedTextItalic() }
+                        ProMiniPill(if (selObj.bgColorArgb == 0) "BG: Off" else "BG: On", selObj.bgColorArgb != 0) { viewModel.cycleSelectedTextBg() }
+                        ProMiniPill("A-", false) { viewModel.adjustSelectedTextFontSize(-2f) }
+                        ProMiniPill("${selObj.fontSizePt.toInt()}pt", false) { viewModel.adjustSelectedTextFontSize(2f) }
+                        ProMiniPill("A+", false) { viewModel.adjustSelectedTextFontSize(2f) }
+                        ProMiniPill("↻ 15°", selObj.rotationDeg != 0f) { viewModel.rotateSelectedObject(15f) }
+                    } else if (selObj is PdfEditAnnotation.ImageStamp) {
+                        ProMiniPill("↻ 90°", selObj.rotationDeg != 0f) { viewModel.rotateSelectedObject(90f) }
+                        ProMiniPill("100%", selObj.opacity >= 0.95f) { viewModel.setSelectedObjectOpacity(1.0f) }
+                        ProMiniPill("70%", selObj.opacity in 0.6f..0.85f) { viewModel.setSelectedObjectOpacity(0.70f) }
+                        ProMiniPill("40%", selObj.opacity < 0.6f) { viewModel.setSelectedObjectOpacity(0.40f) }
+                    }
+                    ProMiniPill("Copy", false) { viewModel.duplicateSelectedObject() }
+                    ProMiniPill("Delete", false, isDanger = true) { viewModel.deleteSelectedObject() }
                 }
             }
 
@@ -618,12 +728,20 @@ fun PdfEditorScreen(
         }
     }
 
-    // Add Text / Fill Form Field Dialog
+    // Add / Edit Text Dialog
     if (state.pendingTextTap != null) {
-        var textInput by remember { mutableStateOf("") }
+        var textInput by remember(state.editingTextId, state.pendingTextTap) { mutableStateOf(state.editingInitialText) }
         AlertDialog(
             onDismissRequest = { viewModel.dismissTextDialog() },
-            title = { Text(if (state.editorMode == PdfEditorMode.FILL_AND_SIGN) "Fill Form Field" else "Add Text") },
+            title = {
+                Text(
+                    when {
+                        state.editingTextId != null -> "Edit Text"
+                        state.editorMode == PdfEditorMode.FILL_AND_SIGN -> "Fill Form Field"
+                        else -> "Add Text"
+                    }
+                )
+            },
             text = {
                 OutlinedTextField(
                     value = textInput,
@@ -926,6 +1044,210 @@ fun PdfEditorScreen(
             dismissButton = { TextButton(onClick = { viewModel.showCompressDialog(false) }) { Text("Cancel") } }
         )
     }
+
+    // In-Place Split / Extract Pages Dialog
+    if (state.showSplitDialog) {
+        var rangeText by remember { mutableStateOf(if (state.pageCount > 1) "1-${state.pageCount}" else "1") }
+        AlertDialog(
+            onDismissRequest = { viewModel.showSplitDialog(false) },
+            title = { Text("Split / Extract Pages (In-Place)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Keep only selected pages in this working draft (1..${state.pageCount}).", fontSize = 12.sp)
+                    OutlinedTextField(value = rangeText, onValueChange = { rangeText = it }, label = { Text("e.g. 1-3, 5") }, singleLine = true)
+                }
+            },
+            confirmButton = { Button(onClick = { viewModel.applySplitInPlace(rangeText) }) { Text("Apply to Draft") } },
+            dismissButton = { TextButton(onClick = { viewModel.showSplitDialog(false) }) { Text("Cancel") } }
+        )
+    }
+
+    // In-Place Edit / Strip Metadata Dialog
+    if (state.showMetadataDialog) {
+        var mTitle by remember(state.metadataInfo) { mutableStateOf(state.metadataInfo.title) }
+        var mAuthor by remember(state.metadataInfo) { mutableStateOf(state.metadataInfo.author) }
+        var mSubject by remember(state.metadataInfo) { mutableStateOf(state.metadataInfo.subject) }
+        var mKeys by remember(state.metadataInfo) { mutableStateOf(state.metadataInfo.keywords) }
+        var stripAll by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { viewModel.closeMetadataDialog() },
+            title = { Text("Edit / Strip Metadata") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = stripAll, onCheckedChange = { stripAll = it })
+                        Text("Strip all metadata", fontSize = 13.sp)
+                    }
+                    if (!stripAll) {
+                        OutlinedTextField(value = mTitle, onValueChange = { mTitle = it }, label = { Text("Title") }, singleLine = true)
+                        OutlinedTextField(value = mAuthor, onValueChange = { mAuthor = it }, label = { Text("Author") }, singleLine = true)
+                        OutlinedTextField(value = mSubject, onValueChange = { mSubject = it }, label = { Text("Subject") }, singleLine = true)
+                        OutlinedTextField(value = mKeys, onValueChange = { mKeys = it }, label = { Text("Keywords") }, singleLine = true)
+                    }
+                }
+            },
+            confirmButton = { Button(onClick = { viewModel.applyMetadataInPlace(mTitle, mAuthor, mSubject, mKeys, stripAll) }) { Text("Apply to Draft") } },
+            dismissButton = { TextButton(onClick = { viewModel.closeMetadataDialog() }) { Text("Cancel") } }
+        )
+    }
+
+    // In-Place Protect PDF (AES-256) Dialog
+    if (state.showProtectDialog) {
+        var uPwd by remember { mutableStateOf("") }
+        var oPwd by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { viewModel.showProtectDialog(false) },
+            title = { Text("Protect PDF (AES-256)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = uPwd, onValueChange = { uPwd = it }, label = { Text("Open Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                    OutlinedTextField(value = oPwd, onValueChange = { oPwd = it }, label = { Text("Owner Password (optional)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = uPwd.isNotBlank(),
+                    onClick = {
+                        viewModel.prepareProtectExport(uPwd, oPwd)
+                        saveProtectedLauncher.launch("${state.documentTitle.removeSuffix(".pdf")}_protected.pdf")
+                    }
+                ) { Text("Save Protected Copy") }
+            },
+            dismissButton = { TextButton(onClick = { viewModel.showProtectDialog(false) }) { Text("Cancel") } }
+        )
+    }
+
+    // In-Place Unlock PDF Dialog
+    if (state.showUnlockDialog) {
+        var curPwd by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { viewModel.showUnlockDialog(false) },
+            title = { Text("Unlock PDF (In-Place)") },
+            text = {
+                OutlinedTextField(value = curPwd, onValueChange = { curPwd = it }, label = { Text("Current Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+            },
+            confirmButton = { Button(enabled = curPwd.isNotBlank(), onClick = { viewModel.applyUnlockInPlace(curPwd) }) { Text("Unlock Draft") } },
+            dismissButton = { TextButton(onClick = { viewModel.showUnlockDialog(false) }) { Text("Cancel") } }
+        )
+    }
+
+    // In-Place Universal Digital Signature Verification Sheet
+    if (state.showSignatureVerifySheet) {
+        ModalBottomSheet(
+            onDismissRequest = { viewModel.closeSignatureVerifySheet() },
+            containerColor = EditorBarBg
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Digital Signature Verification", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                val rep = state.signatureReport
+                if (rep != null) {
+                    val col = when (rep.overallStatus) {
+                        SignatureTrustStatus.VERIFIED_TRUSTED -> Color(0xFF4ADE80)
+                        SignatureTrustStatus.INTACT_UNTRUSTED_CA -> Color(0xFFFB923C)
+                        SignatureTrustStatus.MODIFIED_OR_EXPIRED -> Color(0xFFFF5252)
+                        SignatureTrustStatus.UNSIGNED -> Color(0xFF94A3B8)
+                    }
+                    Surface(shape = RoundedCornerShape(12.dp), color = col.copy(alpha = 0.14f), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(rep.overallStatus.badgeLabel, color = col, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(
+                                if (rep.signatures.isEmpty()) "No cryptographic PKCS#7 digital signature found in this PDF."
+                                else "${rep.signatures.size} signature(s) verified offline.",
+                                color = Color.LightGray, fontSize = 12.sp
+                            )
+                        }
+                    }
+                    rep.signatures.forEach { sig ->
+                        Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFF20222A), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Signer: ${sig.signerName}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("Issuer CA: ${sig.issuerName}", color = Color.LightGray, fontSize = 12.sp)
+                                Text("Validity: ${sig.validFrom} → ${sig.validUntil}", color = Color.LightGray, fontSize = 12.sp)
+                                Text(sig.explanation, color = Color(0xFFB8BCC6), fontSize = 11.5.sp)
+                            }
+                        }
+                    }
+                }
+                Button(
+                    onClick = { pickCaCertLauncher.launch(arrayOf("*/*")) },
+                    colors = ButtonDefaults.buttonColors(containerColor = EditorAccent),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Import Root CA Certificate (.cer / .crt)", maxLines = 1, softWrap = false) }
+            }
+        }
+    }
+
+    // In-Place PDF to Text & Offline OCR (EN + HI) Sheet
+    if (state.showTextOcrSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { viewModel.closeTextAndOcrSheet() },
+            containerColor = EditorBarBg
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Extract Text & Offline OCR", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("eng" to "English", "hin" to "Hindi", "eng+hin" to "EN + HI").forEach { (code, lbl) ->
+                        FilterChip(
+                            selected = state.ocrLangCode == code,
+                            onClick = { viewModel.runOfflineOcrInPlace(code) },
+                            label = { Text(lbl, maxLines = 1, softWrap = false) }
+                        )
+                    }
+                }
+                Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFF1A1C22), modifier = Modifier.fillMaxWidth().height(230.dp)) {
+                    Text(
+                        text = state.extractedTextOutput.ifBlank { "Tap a language above to run offline OCR." },
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.verticalScroll(rememberScrollState()).padding(12.dp)
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("PDF Text", state.extractedTextOutput))
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Copy Text", color = Color.White) }
+                    Button(
+                        onClick = { saveExtractedTxtLauncher.launch("${state.documentTitle.removeSuffix(".pdf")}.txt") },
+                        colors = ButtonDefaults.buttonColors(containerColor = EditorAccent),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Save .TXT", maxLines = 1, softWrap = false) }
+                }
+            }
+        }
+    }
+
+    // In-Place Export Pages to Images Dialog
+    if (state.showExportImagesDialog) {
+        AlertDialog(
+            onDismissRequest = { viewModel.showExportImagesDialog(false) },
+            title = { Text("Export Pages to Images") },
+            text = { Text("Choose format to export all ${state.pageCount} page(s) at 180 DPI.") },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        viewModel.prepareExportImages(asPng = false)
+                        if (state.pageCount > 1) exportImagesZipLauncher.launch("${state.documentTitle.removeSuffix(".pdf")}_jpg.zip")
+                        else exportSingleImageLauncher.launch("${state.documentTitle.removeSuffix(".pdf")}_p1.jpg")
+                    }) { Text("JPEG") }
+                    Button(onClick = {
+                        viewModel.prepareExportImages(asPng = true)
+                        exportImagesZipLauncher.launch("${state.documentTitle.removeSuffix(".pdf")}_png.zip")
+                    }) { Text("PNG") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { viewModel.showExportImagesDialog(false) }) { Text("Cancel") } }
+        )
+    }
 }
 
 @Composable
@@ -947,19 +1269,56 @@ private fun EditorToolChip(icon: ImageVector, label: String, selected: Boolean, 
 }
 
 @Composable
+private fun ProMiniPill(label: String, active: Boolean, isDanger: Boolean = false, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = when {
+            isDanger -> Color(0xFF3B1519)
+            active -> EditorAccent
+            else -> Color(0xFF282C38)
+        }
+    ) {
+        Text(
+            text = label,
+            color = if (isDanger) Color(0xFFFF6B6B) else Color.White,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+        )
+    }
+}
+
+private enum class ObjectDragMode { NONE, MOVE, RESIZE }
+
+@Composable
 private fun InteractivePdfAnnotationCanvas(
     bitmap: android.graphics.Bitmap,
     annotations: List<PdfEditAnnotation>,
+    selectedAnnotationId: String?,
+    imageBitmaps: Map<String, android.graphics.Bitmap>,
     activeTool: PdfAnnotationTool,
     activeColorArgb: Int,
     strokeWidthPt: Float,
     onTap: (PdfNormPoint) -> Unit,
+    onSelectObject: (String?) -> Unit,
+    onBeginObjectDrag: () -> Unit,
+    onMoveObject: (Float, Float) -> Unit,
+    onResizeObject: (Float, Float) -> Unit,
     onMarkupDrag: (PdfNormPoint, PdfNormPoint) -> Unit,
     onInkStroke: (List<PdfNormPoint>) -> Unit,
     onShapeDrag: (PdfNormPoint, PdfNormPoint) -> Unit
 ) {
     val latestTool by rememberUpdatedState(activeTool)
+    val latestAnnotations by rememberUpdatedState(annotations)
+    val latestSelectedId by rememberUpdatedState(selectedAnnotationId)
     val latestOnTap by rememberUpdatedState(onTap)
+    val latestOnSelect by rememberUpdatedState(onSelectObject)
+    val latestOnBeginDrag by rememberUpdatedState(onBeginObjectDrag)
+    val latestOnMove by rememberUpdatedState(onMoveObject)
+    val latestOnResize by rememberUpdatedState(onResizeObject)
     val latestOnMarkup by rememberUpdatedState(onMarkupDrag)
     val latestOnInk by rememberUpdatedState(onInkStroke)
     val latestOnShape by rememberUpdatedState(onShapeDrag)
@@ -967,6 +1326,7 @@ private fun InteractivePdfAnnotationCanvas(
     var dragStart by remember { mutableStateOf<PdfNormPoint?>(null) }
     var dragCurrent by remember { mutableStateOf<PdfNormPoint?>(null) }
     var liveInkPoints by remember { mutableStateOf<List<PdfNormPoint>>(emptyList()) }
+    var objDragMode by remember { mutableStateOf(ObjectDragMode.NONE) }
 
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize().padding(10.dp),
@@ -1005,12 +1365,43 @@ private fun InteractivePdfAnnotationCanvas(
                 .pointerInput(imgRect) {
                     detectDragGestures(
                         onDragStart = { offset ->
-                            val tool = latestTool
-                            if (tool == PdfAnnotationTool.PAN || tool == PdfAnnotationTool.ERASER) return@detectDragGestures
                             val pt = PdfNormPoint(
                                 (offset.x - imgRect.left) / imgRect.width,
                                 (offset.y - imgRect.top) / imgRect.height
                             ).clamped()
+                            objDragMode = ObjectDragMode.NONE
+
+                            val sel = latestAnnotations.firstOrNull { it.id == latestSelectedId }
+                            if (sel != null) {
+                                val handlePt = when (sel) {
+                                    is PdfEditAnnotation.FreeText -> PdfNormPoint(sel.xNorm + sel.widthNorm, sel.yNorm + sel.heightNorm)
+                                    is PdfEditAnnotation.ImageStamp -> PdfNormPoint(sel.rightNorm, sel.bottomNorm)
+                                    else -> null
+                                }
+                                if (handlePt != null) {
+                                    val dist = kotlin.math.hypot((pt.x - handlePt.x).toDouble(), (pt.y - handlePt.y).toDouble())
+                                    if (dist <= 0.065) {
+                                        objDragMode = ObjectDragMode.RESIZE
+                                        latestOnBeginDrag()
+                                        return@detectDragGestures
+                                    }
+                                }
+                            }
+
+                            val tool = latestTool
+                            if (tool in setOf(PdfAnnotationTool.PAN, PdfAnnotationTool.TEXT, PdfAnnotationTool.FILL_TEXT)) {
+                                val hitObj = latestAnnotations
+                                    .filter { it is PdfEditAnnotation.FreeText || it is PdfEditAnnotation.ImageStamp }
+                                    .lastOrNull { PdfAnnotationCoordinateMath.hitTest(it, pt.x, pt.y, tolerance = 0.035f) }
+                                if (hitObj != null) {
+                                    latestOnSelect(hitObj.id)
+                                    objDragMode = ObjectDragMode.MOVE
+                                    latestOnBeginDrag()
+                                    return@detectDragGestures
+                                }
+                            }
+
+                            if (tool == PdfAnnotationTool.PAN || tool == PdfAnnotationTool.ERASER) return@detectDragGestures
                             if (tool == PdfAnnotationTool.PEN) {
                                 liveInkPoints = listOf(pt)
                             } else if (tool in setOf(
@@ -1023,6 +1414,10 @@ private fun InteractivePdfAnnotationCanvas(
                             }
                         },
                         onDragEnd = {
+                            if (objDragMode != ObjectDragMode.NONE) {
+                                objDragMode = ObjectDragMode.NONE
+                                return@detectDragGestures
+                            }
                             val tool = latestTool
                             if (tool == PdfAnnotationTool.PEN && liveInkPoints.size >= 2) {
                                 latestOnInk(liveInkPoints)
@@ -1038,11 +1433,22 @@ private fun InteractivePdfAnnotationCanvas(
                             dragCurrent = null
                         },
                         onDragCancel = {
+                            objDragMode = ObjectDragMode.NONE
                             liveInkPoints = emptyList()
                             dragStart = null
                             dragCurrent = null
                         },
-                        onDrag = { change, _ ->
+                        onDrag = { change, dragAmount ->
+                            if (objDragMode == ObjectDragMode.MOVE) {
+                                change.consume()
+                                latestOnMove(dragAmount.x / imgRect.width, dragAmount.y / imgRect.height)
+                                return@detectDragGestures
+                            }
+                            if (objDragMode == ObjectDragMode.RESIZE) {
+                                change.consume()
+                                latestOnResize(dragAmount.x / imgRect.width, dragAmount.y / imgRect.height)
+                                return@detectDragGestures
+                            }
                             val tool = latestTool
                             if (tool == PdfAnnotationTool.PAN || tool == PdfAnnotationTool.ERASER) return@detectDragGestures
                             change.consume()
@@ -1097,17 +1503,74 @@ private fun InteractivePdfAnnotationCanvas(
                         drawCircle(Color.Black.copy(alpha = 0.55f), radius = 12.dp.toPx(), center = c, style = Stroke(1.5.dp.toPx()))
                     }
                     is PdfEditAnnotation.FreeText -> {
+                        val l = px(annot.xNorm)
+                        val t = py(annot.yNorm)
+                        val w = annot.widthNorm * imgRect.width
+                        val h = max(annot.heightNorm * imgRect.height, annot.fontSizePt * (imgRect.width / 595f) * 1.4f)
+                        val alphaByte = (annot.opacity.coerceIn(0.1f, 1f) * 255f).toInt()
+                        val tfStyle = when {
+                            annot.isBold && annot.isItalic -> android.graphics.Typeface.BOLD_ITALIC
+                            annot.isBold -> android.graphics.Typeface.BOLD
+                            annot.isItalic -> android.graphics.Typeface.ITALIC
+                            else -> android.graphics.Typeface.NORMAL
+                        }
                         val textPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
                             this.color = annot.colorArgb
-                            textSize = (annot.fontSizePt * (imgRect.width / 595f) * 1.15f).coerceIn(18f, 64f)
-                            isFakeBoldText = annot.text == "✓" || annot.text == "✕"
+                            this.alpha = alphaByte
+                            this.textSize = (annot.fontSizePt * (imgRect.width / 595f) * 1.15f).coerceIn(14f, 96f)
+                            this.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, tfStyle)
+                            this.isFakeBoldText = annot.isBold || annot.text == "✓" || annot.text == "✕"
                         }
-                        drawContext.canvas.nativeCanvas.drawText(
-                            annot.text,
-                            px(annot.xNorm),
-                            py(annot.yNorm) + textPaint.textSize,
-                            textPaint
-                        )
+                        val nc = drawContext.canvas.nativeCanvas
+                        nc.save()
+                        if (annot.rotationDeg != 0f) {
+                            nc.rotate(annot.rotationDeg, l + w / 2f, t + h / 2f)
+                        }
+                        if (annot.bgColorArgb != 0) {
+                            val bgPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                                this.color = annot.bgColorArgb
+                                this.alpha = alphaByte
+                            }
+                            nc.drawRoundRect(android.graphics.RectF(l - 6f, t - 4f, l + w + 6f, t + h + 4f), 8f, 8f, bgPaint)
+                        }
+                        var ty = t + textPaint.textSize
+                        for (line in annot.text.split("\n")) {
+                            nc.drawText(line, l, ty, textPaint)
+                            ty += textPaint.textSize * 1.25f
+                        }
+                        nc.restore()
+
+                        if (annot.id == selectedAnnotationId) {
+                            drawRect(EditorAccent, Offset(l - 4f, t - 4f), Size(w + 8f, h + 8f), style = Stroke(2.dp.toPx()))
+                            drawCircle(EditorAccent, radius = 9.dp.toPx(), center = Offset(l + w + 4f, t + h + 4f))
+                            drawCircle(Color.White, radius = 4.dp.toPx(), center = Offset(l + w + 4f, t + h + 4f))
+                        }
+                    }
+                    is PdfEditAnnotation.ImageStamp -> {
+                        val l = px(min(annot.leftNorm, annot.rightNorm))
+                        val r = px(max(annot.leftNorm, annot.rightNorm))
+                        val t = py(min(annot.topNorm, annot.bottomNorm))
+                        val b = py(max(annot.topNorm, annot.bottomNorm))
+                        val imgBmp = imageBitmaps[annot.imagePath]
+                        if (imgBmp != null && !imgBmp.isRecycled) {
+                            val nc = drawContext.canvas.nativeCanvas
+                            val p = AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG).apply {
+                                alpha = (annot.opacity.coerceIn(0.1f, 1f) * 255f).toInt()
+                            }
+                            nc.save()
+                            if (annot.rotationDeg != 0f) {
+                                nc.rotate(annot.rotationDeg, (l + r) / 2f, (t + b) / 2f)
+                            }
+                            nc.drawBitmap(imgBmp, null, android.graphics.RectF(l, t, r, b), p)
+                            nc.restore()
+                        } else {
+                            drawRect(Color.Gray.copy(alpha = 0.3f), Offset(l, t), Size(r - l, b - t))
+                        }
+                        if (annot.id == selectedAnnotationId) {
+                            drawRect(EditorAccent, Offset(l - 2f, t - 2f), Size(r - l + 4f, b - t + 4f), style = Stroke(2.dp.toPx()))
+                            drawCircle(EditorAccent, radius = 9.dp.toPx(), center = Offset(r + 2f, b + 2f))
+                            drawCircle(Color.White, radius = 4.dp.toPx(), center = Offset(r + 2f, b + 2f))
+                        }
                     }
                     is PdfEditAnnotation.Shape -> {
                         val sx = px(annot.startXNorm); val sy = py(annot.startYNorm)

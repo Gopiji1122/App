@@ -9,6 +9,15 @@ import com.offlinepdf.studio.core.database.DocumentEntity
 import com.offlinepdf.studio.core.database.UserPreferencesRepository
 import com.offlinepdf.studio.core.pdf.BlankPageSize
 import com.offlinepdf.studio.core.pdf.BlankPageStyle
+import com.offlinepdf.studio.core.imageprocessing.ExportFormat
+import com.offlinepdf.studio.core.imageprocessing.ExportOptions
+import com.offlinepdf.studio.core.imageprocessing.ExportOrientation
+import com.offlinepdf.studio.core.imageprocessing.ExportPageSize
+import com.offlinepdf.studio.core.imageprocessing.ScanExportEngine
+import com.offlinepdf.studio.core.imageprocessing.ScanExportResult
+import com.offlinepdf.studio.core.imageprocessing.ScannedPageItem
+import java.io.FileOutputStream
+import java.util.UUID
 import com.offlinepdf.studio.core.pdf.MuPdfToolsEngine
 import com.offlinepdf.studio.core.storage.SafDocumentRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -38,7 +47,8 @@ class HomeViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val repository: SafDocumentRepository,
     private val prefsRepo: UserPreferencesRepository,
-    private val toolsEngine: MuPdfToolsEngine
+    private val toolsEngine: MuPdfToolsEngine,
+    private val scanExportEngine: ScanExportEngine
 ) : ViewModel() {
 
     private val thumbMap = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
@@ -131,6 +141,48 @@ class HomeViewModel @Inject constructor(
             val fileUri = Uri.fromFile(draftFile)
             val entity = repository.importPickedDocument(fileUri, pageCount = summary.pageCount)
             onDraftReady(entity.uriString)
+        }
+    }
+
+    /**
+     * Converts selected gallery images directly into an editable local draft registered in Recent PDFs
+     * and opens it straight into the Unified PDF Workspace — zero intermediate tool pages or Save popups!
+     */
+    fun createImagesPdfDraft(uris: List<Uri>, onDraftReady: (String) -> Unit) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val imgDir = File(context.cacheDir, "home_img_to_pdf").apply { mkdirs() }
+            val pages = withContext(Dispatchers.IO) {
+                uris.mapNotNull { uri ->
+                    runCatching {
+                        val dst = File(imgDir, "${UUID.randomUUID()}.jpg")
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            FileOutputStream(dst).use { out -> input.copyTo(out, 64 * 1024) }
+                        } ?: return@runCatching null
+                        ScannedPageItem(
+                            id = UUID.randomUUID().toString(),
+                            rawImagePath = dst.absolutePath,
+                            warpedImagePath = dst.absolutePath,
+                            enhancedImagePath = dst.absolutePath
+                        )
+                    }.getOrNull()
+                }
+            }
+            if (pages.isEmpty()) return@launch
+            val draftsDir = File(context.filesDir, "active_drafts").apply { mkdirs() }
+            val draftFile = File(draftsDir, "Images_PDF_${System.currentTimeMillis() % 10000}.pdf")
+            val fileUri = Uri.fromFile(draftFile)
+            val opts = ExportOptions(
+                format = ExportFormat.PDF,
+                pageSize = ExportPageSize.A4,
+                orientation = ExportOrientation.AUTO,
+                jpegQuality = 90
+            )
+            val res = scanExportEngine.exportPages(pages, opts, fileUri)
+            if (res is ScanExportResult.Success) {
+                val entity = repository.importPickedDocument(fileUri, pageCount = res.exportedPages)
+                onDraftReady(entity.uriString)
+            }
         }
     }
 
