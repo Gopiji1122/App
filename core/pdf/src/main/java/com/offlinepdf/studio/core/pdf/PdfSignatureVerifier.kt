@@ -233,6 +233,24 @@ object PdfSignatureBinaryParser {
         for (i in 0 until len) {
             raw[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
         }
+        // Prefer exact ASN.1 DER SEQUENCE TLV length when valid so legitimate trailing 0x00 bytes are never stripped
+        if (raw.size >= 4 && (raw[0].toInt() and 0xFF) == 0x30) {
+            val lenByte = raw[1].toInt() and 0xFF
+            if (lenByte < 0x80) {
+                val total = 2 + lenByte
+                if (total in 33..raw.size) return raw.copyOf(total)
+            } else if (lenByte in 0x81..0x84) {
+                val numLenBytes = lenByte - 0x80
+                if (2 + numLenBytes <= raw.size) {
+                    var contentLen = 0
+                    for (k in 0 until numLenBytes) {
+                        contentLen = (contentLen shl 8) or (raw[2 + k].toInt() and 0xFF)
+                    }
+                    val total = 2 + numLenBytes + contentLen
+                    if (total in 33..raw.size) return raw.copyOf(total)
+                }
+            }
+        }
         var end = raw.size
         while (end > 0 && raw[end - 1].toInt() == 0) {
             end--

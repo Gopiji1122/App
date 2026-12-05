@@ -28,7 +28,8 @@ enum class PdfAnnotationTool(val label: String) {
     FILL_TEXT("Add Text"),
     CHECKMARK("Check ✓"),
     CROSS("Cross ✕"),
-    SIGNATURE("Sign")
+    SIGNATURE("Sign"),
+    REDACT("Redact")
 }
 
 data class PdfNormPoint(

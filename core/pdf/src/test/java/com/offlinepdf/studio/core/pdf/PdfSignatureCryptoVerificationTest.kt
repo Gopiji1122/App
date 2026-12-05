@@ -48,42 +48,30 @@ class PdfSignatureCryptoVerificationTest {
         val footerSuffix = " >> endobj\n%%EOF\n"
         val incremental = if (appendIncrementalRevision) "\n3 0 obj << /Type /Annot /Contents (Form update) >> endobj\n%%EOF\n" else ""
 
-        // First compute CMS over placeholder parts, then re-sign once exact offsets are known
-        val dummySigHexLen = 4096 + padHexZeros
-        val brPlaceholder = "/ByteRange [0 000000 000000 000000] "
-        val part1Str = if (contentsBeforeByteRange) {
+        // Fixed-width 8-digit ByteRange placeholder guarantees byte offsets never shift!
+        val brPlaceholder = "/ByteRange [0 00000000 00000000 00000000]"
+        val sigHexLen = 8192 + padHexZeros
+        val gapLen = sigHexLen + 2 // '<' + hex + '>'
+
+        val p1Template = if (contentsBeforeByteRange) {
             headerPrefix + "/Contents "
         } else {
-            headerPrefix + brPlaceholder + "/Contents "
+            headerPrefix + brPlaceholder + " /Contents "
         }
-        val part2Prefix = if (contentsBeforeByteRange) " $brPlaceholder$footerSuffix" else footerSuffix
-        val part1 = part1Str.toByteArray(Charsets.ISO_8859_1)
-        val gapLen = dummySigHexLen + 2 // '<' + hex + '>'
-        val part2Tmp = part2Prefix.toByteArray(Charsets.ISO_8859_1)
-
-        val actualBr = "/ByteRange [0 ${part1.size} ${part1.size + gapLen} ${part2Tmp.size}]"
-        val fixedPart1 = if (contentsBeforeByteRange) part1 else (headerPrefix + actualBr + " /Contents ").toByteArray(Charsets.ISO_8859_1)
-        val fixedPart2 = if (contentsBeforeByteRange) (" $actualBr$footerSuffix").toByteArray(Charsets.ISO_8859_1) else part2Tmp
-        val finalBr = longArrayOf(0L, fixedPart1.size.toLong(), (fixedPart1.size + gapLen).toLong(), fixedPart2.size.toLong())
-
-        val finalPart1 = if (contentsBeforeByteRange) fixedPart1 else (headerPrefix + "/ByteRange [0 ${finalBr[1]} ${finalBr[2]} ${finalBr[3]}] /Contents ").toByteArray(Charsets.ISO_8859_1)
-        val finalPart2 = if (contentsBeforeByteRange) (" /ByteRange [0 ${finalBr[1]} ${finalBr[2]} ${finalBr[3]}]$footerSuffix").toByteArray(Charsets.ISO_8859_1) else fixedPart2
-        // Recompute exact byteRange matching finalPart1 & finalPart2 lengths
-        val exactBrStr = "/ByteRange [0 %06d %06d %06d]".format(finalPart1.size, finalPart1.size + gapLen, finalPart2.size)
-        val exactPart1 = if (contentsBeforeByteRange) {
-            (headerPrefix + "/Contents ").toByteArray(Charsets.ISO_8859_1)
+        val p2Template = if (contentsBeforeByteRange) {
+            " " + brPlaceholder + footerSuffix
         } else {
-            (headerPrefix + exactBrStr + " /Contents ").toByteArray(Charsets.ISO_8859_1)
+            footerSuffix
         }
-        val exactPart2 = if (contentsBeforeByteRange) {
-            (" $exactBrStr$footerSuffix").toByteArray(Charsets.ISO_8859_1)
-        } else {
-            footerSuffix.toByteArray(Charsets.ISO_8859_1)
-        }
-        val exactBr = longArrayOf(0L, exactPart1.size.toLong(), (exactPart1.size + gapLen).toLong(), exactPart2.size.toLong())
-        val finalBrStr = "/ByteRange [0 %06d %06d %06d]".format(exactBr[1], exactBr[2], exactBr[3])
-        val p1 = if (contentsBeforeByteRange) exactPart1 else (headerPrefix + finalBrStr + " /Contents ").toByteArray(Charsets.ISO_8859_1)
-        val p2 = if (contentsBeforeByteRange) (" $finalBrStr$footerSuffix").toByteArray(Charsets.ISO_8859_1) else exactPart2
+
+        val p1Len = p1Template.toByteArray(Charsets.ISO_8859_1).size
+        val p2Len = p2Template.toByteArray(Charsets.ISO_8859_1).size
+        val exactBrStr = "/ByteRange [0 %08d %08d %08d]".format(p1Len, p1Len + gapLen, p2Len)
+        require(exactBrStr.length == brPlaceholder.length)
+
+        val p1 = p1Template.replace(brPlaceholder, exactBrStr).toByteArray(Charsets.ISO_8859_1)
+        val p2 = p2Template.replace(brPlaceholder, exactBrStr).toByteArray(Charsets.ISO_8859_1)
+        require(p1.size == p1Len && p2.size == p2Len)
 
         val signedPayload = p1 + p2
         val gen = CMSSignedDataGenerator()
@@ -94,8 +82,10 @@ class PdfSignatureCryptoVerificationTest {
         gen.addCertificates(JcaCertStore(listOf(cert)))
         val cmsBytes = gen.generate(CMSProcessableByteArray(signedPayload), false).encoded
 
-        val hexSig = cmsBytes.joinToString("") { "%02X".format(it) }.padEnd(dummySigHexLen, '0')
+        val hexSig = cmsBytes.joinToString("") { "%02X".format(it) }.padEnd(sigHexLen, '0')
         val sigGap = "<$hexSig>".toByteArray(Charsets.ISO_8859_1)
+        require(sigGap.size == gapLen)
+
         val fullBytes = p1 + sigGap + p2 + incremental.toByteArray(Charsets.ISO_8859_1)
         val byteRange = longArrayOf(0L, p1.size.toLong(), (p1.size + sigGap.size).toLong(), p2.size.toLong())
         return Triple(fullBytes, byteRange, cmsBytes)
@@ -124,7 +114,6 @@ class PdfSignatureCryptoVerificationTest {
 
     @Test
     fun detectsLargeSignatureAndContentsBeforeByteRangeViaGapExtraction() {
-        // Simulates Indian e-PAN / Income Tax Deptt. PDFs where /Contents is >60,000 hex chars AND precedes /ByteRange!
         val (fullBytes, _, _) = buildSignedPdfFixture(
             contentsBeforeByteRange = true,
             padHexZeros = 64_000
