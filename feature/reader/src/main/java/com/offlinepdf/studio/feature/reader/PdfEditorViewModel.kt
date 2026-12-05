@@ -620,7 +620,7 @@ class PdfEditorViewModel @Inject constructor(
                         statusMessage = toast
                     )
                 }
-                renderCurrentPage()
+                renderPage(safePage)
             }
             else -> {
                 _uiState.update { it.copy(isBusyTool = false, errorMessage = "Could not reload updated draft.") }
