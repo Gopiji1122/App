@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.offlinepdf.studio.core.database.DocumentEntity
 import com.offlinepdf.studio.core.database.UserPreferencesRepository
+import com.offlinepdf.studio.core.pdf.BlankPageSize
 import com.offlinepdf.studio.core.pdf.BlankPageStyle
 import com.offlinepdf.studio.core.pdf.MuPdfToolsEngine
 import com.offlinepdf.studio.core.storage.SafDocumentRepository
@@ -84,12 +85,14 @@ class HomeViewModel @Inject constructor(
         destinationUri: Uri,
         pageCount: Int,
         style: BlankPageStyle,
+        pageSize: BlankPageSize = BlankPageSize.A4,
+        landscape: Boolean = false,
         onCreated: (String) -> Unit
     ) {
         viewModelScope.launch {
             val tmp = File(context.cacheDir, "blank_${System.currentTimeMillis()}.pdf")
             try {
-                val res = toolsEngine.createBlankPdf(tmp.absolutePath, pageCount, style)
+                val res = toolsEngine.createBlankPdf(tmp.absolutePath, pageCount, style, pageSize, landscape)
                 val summary = res.getOrNull() ?: return@launch
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {

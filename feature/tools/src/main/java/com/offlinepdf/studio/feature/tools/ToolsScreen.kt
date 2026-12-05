@@ -97,6 +97,14 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.offlinepdf.studio.core.imageprocessing.ExportPageSize
 import com.offlinepdf.studio.core.pdf.PdfCompressPreset
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.FormatListNumbered
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.Checkbox
+import com.offlinepdf.studio.core.pdf.SignatureTrustStatus
 import kotlinx.coroutines.delay
 
 private val ToolAccentBlue = Color(0xFF1A73E8)
@@ -105,12 +113,13 @@ private val ToolAccentBlue = Color(0xFF1A73E8)
 fun ToolsScreen(
     onOpenDocument: (String) -> Unit = {},
     initialToolName: String? = null,
+    initialPdfUri: String? = null,
     onBack: (() -> Unit)? = null,
     viewModel: ToolsViewModel = hiltViewModel()
 ) {
-    LaunchedEffect(initialToolName) {
+    LaunchedEffect(initialToolName, initialPdfUri) {
         val parsed = initialToolName?.let { name -> PdfToolType.entries.firstOrNull { it.name == name } }
-        if (parsed != null) viewModel.openTool(parsed)
+        if (parsed != null) viewModel.openTool(parsed, preloadPdfUri = initialPdfUri)
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -161,9 +170,18 @@ fun ToolsScreen(
         ActivityResultContracts.CreateDocument("image/jpeg")
     ) { uri -> if (uri != null) viewModel.executeActiveToolToUri(uri) }
 
+    val pickCertLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) viewModel.importTrustedCaCert(uri) }
+
     val saveTxtLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
-    ) { uri -> if (uri != null) viewModel.exportOcrTextToUri(uri) }
+    ) { uri ->
+        if (uri != null) {
+            if (state.activeTool == PdfToolType.PDF_TO_TEXT) viewModel.executeActiveToolToUri(uri)
+            else viewModel.exportOcrTextToUri(uri)
+        }
+    }
 
     fun launchSaveForActiveTool() {
         val name = viewModel.suggestedOutputFileName()
@@ -171,6 +189,7 @@ fun ToolsScreen(
             "application/zip" -> saveZipLauncher.launch(name)
             "image/png" -> savePngLauncher.launch(name)
             "image/jpeg" -> saveJpgLauncher.launch(name)
+            "text/plain" -> saveTxtLauncher.launch(name)
             else -> savePdfLauncher.launch(name)
         }
     }
@@ -198,6 +217,11 @@ fun ToolsScreen(
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     cm?.setPrimaryClip(ClipData.newPlainText("OCR Text", state.ocrExtractedText))
                 },
+                onCopyPlainText = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("PDF Text", state.extractedPlainText))
+                },
+                onImportCaCert = { pickCertLauncher.launch(arrayOf("*/*")) },
                 onOpenDocument = onOpenDocument
             )
         }
@@ -353,6 +377,8 @@ private fun ActiveToolWorkspace(
     onSaveOutput: () -> Unit,
     onSaveOcrTxt: () -> Unit,
     onCopyOcrText: () -> Unit,
+    onCopyPlainText: () -> Unit,
+    onImportCaCert: () -> Unit,
     onOpenDocument: (String) -> Unit
 ) {
     val tool = state.activeTool ?: return
@@ -415,6 +441,10 @@ private fun ActiveToolWorkspace(
                 PdfToolType.PDF_TO_IMAGES -> PdfToImagesWorkspace(state, viewModel, onPickSinglePdf, onSaveOutput)
                 PdfToolType.IMAGES_TO_PDF -> ImagesToPdfWorkspace(state, viewModel, onPickImages, onSaveOutput)
                 PdfToolType.OCR_PDF -> OcrWorkspace(state, viewModel, onPickSinglePdf, onCopyOcrText, onSaveOcrTxt, onSaveOutput)
+                PdfToolType.VERIFY_SIGNATURE -> VerifySignatureWorkspace(state, viewModel, onPickSinglePdf, onImportCaCert)
+                PdfToolType.PDF_TO_TEXT -> PdfToTextWorkspace(state, onPickSinglePdf, onCopyPlainText, onSaveOutput)
+                PdfToolType.PAGE_NUMBERS -> PageNumbersWorkspace(state, viewModel, onPickSinglePdf, onSaveOutput)
+                PdfToolType.METADATA -> MetadataWorkspace(state, viewModel, onPickSinglePdf, onSaveOutput)
             }
         }
     }
@@ -958,23 +988,238 @@ private fun OcrWorkspace(
     }
 }
 
+@Composable
+private fun VerifySignatureWorkspace(
+    state: ToolsUiState,
+    viewModel: ToolsViewModel,
+    onPickSinglePdf: () -> Unit,
+    onImportCaCert: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SelectedPdfPickerCard(state.selectedPdf, onPickSinglePdf)
+
+        val report = state.signatureReport
+        if (report != null) {
+            val (badgeColor, badgeIcon) = when (report.overallStatus) {
+                SignatureTrustStatus.VERIFIED_TRUSTED -> Color(0xFF2E7D32) to Icons.Outlined.VerifiedUser
+                SignatureTrustStatus.INTACT_UNTRUSTED_CA -> Color(0xFFED6C02) to Icons.Outlined.WarningAmber
+                SignatureTrustStatus.MODIFIED_OR_EXPIRED -> Color(0xFFD32F2F) to Icons.Outlined.ErrorOutline
+                SignatureTrustStatus.UNSIGNED -> Color(0xFF607D8B) to Icons.Outlined.Info
+            }
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = badgeColor.copy(alpha = 0.14f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(badgeIcon, contentDescription = null, tint = badgeColor, modifier = Modifier.size(28.dp))
+                    Column {
+                        Text(report.overallStatus.badgeLabel, fontWeight = FontWeight.Bold, color = badgeColor)
+                        Text(
+                            if (report.signatures.isEmpty()) "No PKCS#7 digital signature dictionary found in this PDF."
+                            else "${report.signatures.size} cryptographic signature(s) inspected offline.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+
+            report.signatures.forEach { sig ->
+                Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("Signature #${sig.signatureIndex}: ${sig.signerName}", fontWeight = FontWeight.Bold)
+                        Text("Issuer CA: ${sig.issuerName}", style = MaterialTheme.typography.bodySmall)
+                        Text("Validity: ${sig.validFrom} → ${sig.validUntil}", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "Document Integrity: ${if (sig.coversWholeDocument) "Intact (Unmodified)" else "Modified after signing"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (sig.coversWholeDocument) Color(0xFF2E7D32) else Color(0xFFD32F2F)
+                        )
+                        Text(sig.explanation, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+
+        // Offline Trusted Root CA Manager (for Indian e-PAN / CCA / NSDL / UIDAI certificates)
+        Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Offline Trusted Root CA Store", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    "For Indian e-PAN / e-Aadhaar PDFs, import the official CCA India / NSDL / UIDAI Root CA (.cer / .crt) file once so signatures show Verified & Trusted completely offline. Never edit a signed PDF directly or its cryptographic hash will break.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(onClick = onImportCaCert, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Outlined.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Import Root CA Certificate (.cer / .crt)", maxLines = 1, softWrap = false)
+                }
+                if (state.importedCaNames.isNotEmpty()) {
+                    Text("Imported Local Root CAs (${state.importedCaNames.size}):", style = MaterialTheme.typography.labelMedium)
+                    state.importedCaNames.forEach { name ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(name, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            IconButton(onClick = { viewModel.removeTrustedCaCert(name) }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Outlined.Delete, contentDescription = "Remove CA", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfToTextWorkspace(
+    state: ToolsUiState,
+    onPickSinglePdf: () -> Unit,
+    onCopyPlainText: () -> Unit,
+    onSaveTxt: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SelectedPdfPickerCard(state.selectedPdf, onPickSinglePdf)
+        if (state.extractedPlainText.isNotBlank()) {
+            Surface(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            ) {
+                Text(
+                    text = state.extractedPlainText,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.verticalScroll(rememberScrollState()).padding(12.dp)
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = onCopyPlainText, modifier = Modifier.weight(1f)) {
+                    Text("Copy Text", maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = onSaveTxt,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = ToolAccentBlue)
+                ) {
+                    Text("Save .TXT", maxLines = 1, softWrap = false)
+                }
+            }
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun PageNumbersWorkspace(
+    state: ToolsUiState,
+    viewModel: ToolsViewModel,
+    onPickSinglePdf: () -> Unit,
+    onSaveOutput: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SelectedPdfPickerCard(state.selectedPdf, onPickSinglePdf)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = state.includePageNumbers, onCheckedChange = viewModel::setIncludePageNumbers)
+            Text("Include Page Numbers (Page 1 of N)")
+        }
+        OutlinedTextField(
+            value = state.headerText,
+            onValueChange = viewModel::updateHeaderText,
+            label = { Text("Header Text (optional)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = state.footerText,
+            onValueChange = viewModel::updateFooterText,
+            label = { Text("Footer Text (optional)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.weight(1f))
+        Button(
+            onClick = onSaveOutput,
+            enabled = state.selectedPdf != null && (state.includePageNumbers || state.headerText.isNotBlank() || state.footerText.isNotBlank()),
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = ToolAccentBlue)
+        ) {
+            Text("Apply & Save PDF", maxLines = 1, softWrap = false)
+        }
+    }
+}
+
+@Composable
+private fun MetadataWorkspace(
+    state: ToolsUiState,
+    viewModel: ToolsViewModel,
+    onPickSinglePdf: () -> Unit,
+    onSaveOutput: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        SelectedPdfPickerCard(state.selectedPdf, onPickSinglePdf)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = state.metadataStripAll, onCheckedChange = viewModel::setMetadataStripAll)
+            Text("Strip all metadata (Title, Author, Creator, Producer)")
+        }
+        if (!state.metadataStripAll) {
+            OutlinedTextField(value = state.metadataTitle, onValueChange = viewModel::updateMetadataTitle, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = state.metadataAuthor, onValueChange = viewModel::updateMetadataAuthor, label = { Text("Author") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = state.metadataSubject, onValueChange = viewModel::updateMetadataSubject, label = { Text("Subject") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = state.metadataKeywords, onValueChange = viewModel::updateMetadataKeywords, label = { Text("Keywords") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        }
+        Spacer(Modifier.height(12.dp))
+        Button(
+            onClick = onSaveOutput,
+            enabled = state.selectedPdf != null,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = ToolAccentBlue)
+        ) {
+            Text(if (state.metadataStripAll) "Strip Metadata & Save Copy" else "Save Metadata Copy", maxLines = 1, softWrap = false)
+        }
+    }
+}
+
 private fun toolIcon(tool: PdfToolType): ImageVector = when (tool) {
+    PdfToolType.VERIFY_SIGNATURE -> Icons.Outlined.VerifiedUser
     PdfToolType.MERGE -> Icons.Outlined.Layers
     PdfToolType.SPLIT -> Icons.Outlined.ContentCut
     PdfToolType.ORGANIZE -> Icons.Outlined.GridView
+    PdfToolType.PAGE_NUMBERS -> Icons.Outlined.FormatListNumbered
     PdfToolType.COMPRESS -> Icons.Outlined.Compress
     PdfToolType.PROTECT -> Icons.Outlined.Lock
     PdfToolType.UNLOCK -> Icons.Outlined.LockOpen
     PdfToolType.WATERMARK -> Icons.Outlined.BrandingWatermark
+    PdfToolType.METADATA -> Icons.Outlined.Info
     PdfToolType.PDF_TO_IMAGES -> Icons.Outlined.Image
+    PdfToolType.PDF_TO_TEXT -> Icons.Outlined.Description
     PdfToolType.IMAGES_TO_PDF -> Icons.Outlined.Collections
     PdfToolType.OCR_PDF -> Icons.Outlined.TextFields
 }
 
 private fun toolColor(tool: PdfToolType): Color = when (tool) {
-    PdfToolType.MERGE, PdfToolType.SPLIT, PdfToolType.ORGANIZE -> Color(0xFF1A73E8)
+    PdfToolType.VERIFY_SIGNATURE -> Color(0xFF2E7D32)
+    PdfToolType.MERGE, PdfToolType.SPLIT, PdfToolType.ORGANIZE, PdfToolType.PAGE_NUMBERS -> Color(0xFF1A73E8)
     PdfToolType.COMPRESS -> Color(0xFF00897B)
-    PdfToolType.PROTECT, PdfToolType.UNLOCK, PdfToolType.WATERMARK -> Color(0xFFD32F2F)
-    PdfToolType.PDF_TO_IMAGES, PdfToolType.IMAGES_TO_PDF -> Color(0xFFF57C00)
+    PdfToolType.PROTECT, PdfToolType.UNLOCK, PdfToolType.WATERMARK, PdfToolType.METADATA -> Color(0xFFD32F2F)
+    PdfToolType.PDF_TO_IMAGES, PdfToolType.PDF_TO_TEXT, PdfToolType.IMAGES_TO_PDF -> Color(0xFFF57C00)
     PdfToolType.OCR_PDF -> Color(0xFF7B1FA2)
 }

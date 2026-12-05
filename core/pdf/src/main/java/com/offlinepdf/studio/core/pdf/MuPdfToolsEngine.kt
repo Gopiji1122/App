@@ -72,6 +72,24 @@ data class OrganizerPageSpec(
 )
 
 
+
+enum class BlankPageSize(val label: String, val wPt: Int, val hPt: Int) {
+    A4("A4", 595, 842),
+    A3("A3", 842, 1191),
+    LETTER("Letter", 612, 792),
+    LEGAL("Legal", 612, 1008)
+}
+
+data class PdfMetadataInfo(
+    val title: String = "",
+    val author: String = "",
+    val subject: String = "",
+    val keywords: String = "",
+    val creator: String = "",
+    val producer: String = "",
+    val pageCount: Int = 0
+)
+
 enum class BlankPageStyle(val label: String) {
     BLANK("Blank White"),
     RULED("Ruled Lines"),
@@ -662,13 +680,15 @@ class MuPdfToolsEngine @Inject constructor(
     suspend fun createBlankPdf(
         outputPath: String,
         pageCount: Int = 1,
-        style: BlankPageStyle = BlankPageStyle.BLANK
+        style: BlankPageStyle = BlankPageStyle.BLANK,
+        pageSize: BlankPageSize = BlankPageSize.A4,
+        landscape: Boolean = false
     ): Result<PdfToolExecutionSummary> = withContext(ioDispatcher) {
         runCatching {
             val pages = pageCount.coerceIn(1, 50)
             val outFile = File(outputPath).apply { parentFile?.mkdirs() }
-            val wPt = 595
-            val hPt = 842
+            val wPt = if (landscape) pageSize.hPt else pageSize.wPt
+            val hPt = if (landscape) pageSize.wPt else pageSize.hPt
             val pdfDoc = PdfDocument()
             val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(70, 120, 144, 180)
@@ -718,6 +738,174 @@ class MuPdfToolsEngine @Inject constructor(
                 )
             } finally {
                 pdfDoc.close()
+            }
+        }
+    }
+
+
+    /**
+     * Extracts selectable Unicode text from all pages of a PDF via MuPDF.
+     */
+    suspend fun extractAllText(
+        sourcePath: String,
+        password: String? = null
+    ): Result<String> = withContext(ioDispatcher) {
+        runCatching {
+            val src = openWritablePdf(sourcePath, password)
+            try {
+                val count = src.countPages()
+                val sb = StringBuilder()
+                for (i in 0 until count) {
+                    coroutineContext.ensureActive()
+                    val page = src.loadPage(i)
+                    try {
+                        val st = page.toStructuredText()
+                        val txt = st.asText().orEmpty().trim()
+                        if (sb.isNotEmpty()) sb.append("
+
+")
+                        sb.append("--- Page ${i + 1} ---
+").append(txt)
+                    } finally {
+                        page.destroy()
+                    }
+                }
+                sb.toString()
+            } finally {
+                src.destroy()
+            }
+        }
+    }
+
+    /**
+     * Stamps crisp page numbers and/or header & footer text across every page of a PDF copy.
+     */
+    suspend fun addPageNumbersAndHeaderFooter(
+        sourcePath: String,
+        outputPath: String,
+        includePageNumbers: Boolean = true,
+        headerText: String = "",
+        footerText: String = "",
+        password: String? = null,
+        onProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): Result<PdfToolExecutionSummary> = withContext(ioDispatcher) {
+        runCatching {
+            val src = openWritablePdf(sourcePath, password)
+            val outFile = File(outputPath).apply { parentFile?.mkdirs() }
+            val outDoc = PdfDocument()
+            try {
+                val count = src.countPages()
+                val renderScale = 165f / 72f
+                val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.rgb(55, 65, 81)
+                    textSize = 10.5f
+                    textAlign = Paint.Align.CENTER
+                }
+                for (i in 0 until count) {
+                    coroutineContext.ensureActive()
+                    onProgress(i + 1, count)
+                    val page = src.loadPage(i)
+                    try {
+                        val b = page.bounds
+                        val wPt = max(1, (b.x1 - b.x0).roundToInt())
+                        val hPt = max(1, (b.y1 - b.y0).roundToInt())
+                        val bmp = renderPageToBitmap(page, renderScale)
+                        val info = PdfDocument.PageInfo.Builder(wPt, hPt, i + 1).create()
+                        val pdfPage = outDoc.startPage(info)
+                        val canvas = pdfPage.canvas
+                        canvas.drawBitmap(bmp, null, RectF(0f, 0f, wPt.toFloat(), hPt.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
+                        bmp.recycle()
+
+                        if (headerText.isNotBlank()) {
+                            canvas.drawText(headerText.trim(), wPt / 2f, 22f, textPaint)
+                        }
+                        val bottomLine = buildString {
+                            if (footerText.isNotBlank()) append(footerText.trim())
+                            if (includePageNumbers) {
+                                if (isNotEmpty()) append("   •   ")
+                                append("Page ${i + 1} of $count")
+                            }
+                        }
+                        if (bottomLine.isNotBlank()) {
+                            canvas.drawText(bottomLine, wPt / 2f, hPt - 14f, textPaint)
+                        }
+                        outDoc.finishPage(pdfPage)
+                    } finally {
+                        page.destroy()
+                    }
+                }
+                FileOutputStream(outFile).use { outDoc.writeTo(it) }
+                PdfToolExecutionSummary(
+                    outputPath = outFile.absolutePath,
+                    pageCount = count,
+                    outputSizeBytes = outFile.length(),
+                    inputSizeBytes = File(sourcePath).length()
+                )
+            } finally {
+                outDoc.close()
+                src.destroy()
+            }
+        }
+    }
+
+    /**
+     * Reads PDF /Info metadata fields via MuPDF.
+     */
+    suspend fun readMetadata(sourcePath: String, password: String? = null): Result<PdfMetadataInfo> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val src = openWritablePdf(sourcePath, password)
+                try {
+                    PdfMetadataInfo(
+                        title = src.getMetaData(Document.META_INFO_TITLE).orEmpty(),
+                        author = src.getMetaData(Document.META_INFO_AUTHOR).orEmpty(),
+                        subject = src.getMetaData("info:Subject").orEmpty(),
+                        keywords = src.getMetaData("info:Keywords").orEmpty(),
+                        creator = src.getMetaData("info:Creator").orEmpty(),
+                        producer = src.getMetaData("info:Producer").orEmpty(),
+                        pageCount = src.countPages()
+                    )
+                } finally {
+                    src.destroy()
+                }
+            }
+        }
+
+    /**
+     * Updates or strips PDF metadata fields and saves a clean copy via MuPDF.
+     */
+    suspend fun updateMetadata(
+        sourcePath: String,
+        outputPath: String,
+        title: String,
+        author: String,
+        subject: String,
+        keywords: String,
+        stripAll: Boolean = false,
+        password: String? = null
+    ): Result<PdfToolExecutionSummary> = withContext(ioDispatcher) {
+        runCatching {
+            val src = openWritablePdf(sourcePath, password)
+            try {
+                val count = src.countPages()
+                src.setMetaData(Document.META_INFO_TITLE, if (stripAll) "" else title)
+                src.setMetaData(Document.META_INFO_AUTHOR, if (stripAll) "" else author)
+                src.setMetaData("info:Subject", if (stripAll) "" else subject)
+                src.setMetaData("info:Keywords", if (stripAll) "" else keywords)
+                if (stripAll) {
+                    src.setMetaData("info:Creator", "")
+                    src.setMetaData("info:Producer", "")
+                }
+                val outFile = File(outputPath).apply { parentFile?.mkdirs() }
+                src.save(outFile.absolutePath, "garbage=deduplicate,compress")
+                PdfToolExecutionSummary(
+                    outputPath = outFile.absolutePath,
+                    pageCount = count,
+                    outputSizeBytes = outFile.length(),
+                    inputSizeBytes = File(sourcePath).length()
+                )
+            } finally {
+                src.destroy()
             }
         }
     }

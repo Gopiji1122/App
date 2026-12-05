@@ -18,6 +18,9 @@ import com.offlinepdf.studio.core.ocr.TesseractOcrEngine
 import com.offlinepdf.studio.core.pdf.MuPdfToolsEngine
 import com.offlinepdf.studio.core.pdf.OrganizerPageSpec
 import com.offlinepdf.studio.core.pdf.PdfCompressPreset
+import com.offlinepdf.studio.core.pdf.PdfMetadataInfo
+import com.offlinepdf.studio.core.pdf.PdfSignatureVerificationReport
+import com.offlinepdf.studio.core.pdf.PdfSignatureVerifier
 import com.offlinepdf.studio.core.storage.SafDocumentRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -39,14 +42,18 @@ enum class PdfToolType(
     val subtitle: String,
     val badge: String
 ) {
+    VERIFY_SIGNATURE("Verify Signature", "Inspect e-PAN / DSC digital signatures offline", "Security"),
     MERGE("Merge PDFs", "Combine multiple PDFs in any order", "Organizer"),
     SPLIT("Split & Extract", "Extract page ranges like 1-3, 5, 8", "Organizer"),
     ORGANIZE("Page Organizer", "Reorder, rotate, duplicate & delete pages", "Organizer"),
+    PAGE_NUMBERS("Page Numbers & Header", "Add page numbers, header & footer text", "Organizer"),
     COMPRESS("Compress PDF", "Lossless or 110/150 DPI size reduction", "Optimize"),
     PROTECT("Protect PDF", "Encrypt with AES-256 password", "Security"),
     UNLOCK("Unlock PDF", "Remove password from an encrypted PDF", "Security"),
     WATERMARK("Watermark", "Stamp diagonal text across every page", "Security"),
+    METADATA("Edit Metadata", "View, edit, or strip PDF info fields", "Security"),
     PDF_TO_IMAGES("PDF to Images", "Export pages as crisp JPEG or PNG", "Convert"),
+    PDF_TO_TEXT("PDF to Text", "Extract selectable Unicode text (.TXT)", "Convert"),
     IMAGES_TO_PDF("Images to PDF", "Turn gallery photos into a clean PDF", "Convert"),
     OCR_PDF("Offline OCR", "Extract English/Hindi text & Searchable PDF", "AI / OCR")
 }
@@ -87,7 +94,7 @@ data class ToolsUiState(
     // Merge
     val mergeFiles: List<PickedPdfFile> = emptyList(),
 
-    // Single-PDF tools (Split, Organize, Compress, Protect, Unlock, Watermark, PDF->Images, OCR)
+    // Single-PDF tools
     val selectedPdf: PickedPdfFile? = null,
     val splitRangeText: String = "1",
     val organizerPages: List<OrganizerThumbItem> = emptyList(),
@@ -100,6 +107,26 @@ data class ToolsUiState(
     val watermarkAlphaPercent: Int = 24,
     val exportAsPng: Boolean = false,
     val exportDpi: Int = 180,
+
+    // Page Numbers & Header/Footer
+    val includePageNumbers: Boolean = true,
+    val headerText: String = "",
+    val footerText: String = "",
+
+    // Metadata
+    val metadataTitle: String = "",
+    val metadataAuthor: String = "",
+    val metadataSubject: String = "",
+    val metadataKeywords: String = "",
+    val metadataStripAll: Boolean = false,
+    val loadedMetadata: PdfMetadataInfo? = null,
+
+    // PDF to Text
+    val extractedPlainText: String = "",
+
+    // Digital Signature Verifier (e-PAN / e-Aadhaar / DSC)
+    val signatureReport: PdfSignatureVerificationReport? = null,
+    val importedCaNames: List<String> = emptyList(),
 
     // Images -> PDF
     val pickedImages: List<PickedImageFile> = emptyList(),
@@ -117,6 +144,7 @@ class ToolsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val safRepo: SafDocumentRepository,
     private val toolsEngine: MuPdfToolsEngine,
+    private val signatureVerifier: PdfSignatureVerifier,
     private val ocrEngine: TesseractOcrEngine,
     private val scanExportEngine: ScanExportEngine
 ) : ViewModel() {
@@ -124,9 +152,20 @@ class ToolsViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(ToolsUiState())
     val uiState: StateFlow<ToolsUiState> = _uiState.asStateFlow()
 
-    fun openTool(tool: PdfToolType) {
+    fun openTool(tool: PdfToolType, preloadPdfUri: String? = null) {
         clearOrganizerBitmaps()
         _uiState.value = ToolsUiState(activeTool = tool)
+        if (tool == PdfToolType.VERIFY_SIGNATURE) {
+            refreshImportedCas()
+        }
+        if (!preloadPdfUri.isNullOrBlank()) {
+            val uri = Uri.parse(preloadPdfUri)
+            if (tool == PdfToolType.MERGE) {
+                addMergePdfs(listOf(uri))
+            } else if (tool != PdfToolType.IMAGES_TO_PDF) {
+                selectSinglePdf(uri)
+            }
+        }
     }
 
     fun closeTool() {
@@ -137,6 +176,56 @@ class ToolsViewModel @Inject constructor(
 
     fun clearMessages() {
         _uiState.update { it.copy(statusMessage = null, errorMessage = null) }
+    }
+
+    private fun refreshImportedCas() {
+        viewModelScope.launch {
+            val list = signatureVerifier.listImportedTrustedCaNames()
+            _uiState.update { it.copy(importedCaNames = list) }
+        }
+    }
+
+    fun importTrustedCaCert(uri: Uri) {
+        viewModelScope.launch {
+            val meta = runCatching { safRepo.queryMetadata(uri) }.getOrNull()
+            val res = signatureVerifier.importTrustedCaCertificate(uri, meta?.displayName)
+            res.onSuccess { cn ->
+                refreshImportedCas()
+                _uiState.update { it.copy(statusMessage = "Trusted CA added: $cn") }
+                // Re-verify active PDF immediately if one is loaded
+                _uiState.value.selectedPdf?.let { runSignatureVerification(it) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Invalid certificate file.") }
+            }
+        }
+    }
+
+    fun removeTrustedCaCert(name: String) {
+        viewModelScope.launch {
+            signatureVerifier.removeTrustedCa(name)
+            refreshImportedCas()
+            _uiState.value.selectedPdf?.let { runSignatureVerification(it) }
+        }
+    }
+
+    private fun runSignatureVerification(picked: PickedPdfFile) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, busyMessage = "Inspecting cryptographic signature...") }
+            val reportRes = signatureVerifier.inspectPdfSignatures(picked.localPath, picked.displayName)
+            reportRes.onSuccess { report ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        signatureReport = report,
+                        statusMessage = report.overallStatus.badgeLabel
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isBusy = false, errorMessage = err.localizedMessage ?: "Signature inspection failed.")
+                }
+            }
+        }
     }
 
     private fun clearOrganizerBitmaps() {
@@ -153,9 +242,6 @@ class ToolsViewModel @Inject constructor(
         super.onCleared()
     }
 
-    // -----------------------------------------------------------------
-    // PICKERS & INPUT HANDLERS
-    // -----------------------------------------------------------------
     fun addMergePdfs(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
@@ -171,7 +257,7 @@ class ToolsViewModel @Inject constructor(
                     isBusy = false,
                     mergeFiles = it.mergeFiles + added,
                     statusMessage = if (added.isNotEmpty()) "Added ${added.size} PDF(s)" else null,
-                    errorMessage = if (skipped > 0) "$skipped file(s) could not be opened (encrypted or invalid)." else null
+                    errorMessage = if (skipped > 0) "$skipped file(s) could not be opened." else null
                 )
             }
         }
@@ -200,7 +286,9 @@ class ToolsViewModel @Inject constructor(
                     lastOutputUri = null,
                     lastOutputSummary = null,
                     ocrExtractedText = "",
-                    ocrPageResults = emptyList()
+                    ocrPageResults = emptyList(),
+                    extractedPlainText = "",
+                    signatureReport = null
                 )
             }
             val file = runCatching { safRepo.materializeReadOnlyCopy(uri) }.getOrNull()
@@ -213,8 +301,7 @@ class ToolsViewModel @Inject constructor(
             val countResult = toolsEngine.getPageCount(file.absolutePath)
             val pageCount = countResult.getOrDefault(0)
 
-            // Unlock tool accepts password-protected PDFs where getPageCount fails without password
-            if (countResult.isFailure && active != PdfToolType.UNLOCK) {
+            if (countResult.isFailure && active != PdfToolType.UNLOCK && active != PdfToolType.VERIFY_SIGNATURE) {
                 _uiState.update {
                     it.copy(
                         isBusy = false,
@@ -232,36 +319,64 @@ class ToolsViewModel @Inject constructor(
                 sizeBytes = file.length()
             )
 
-            if (active == PdfToolType.ORGANIZE) {
-                clearOrganizerBitmaps()
-                _uiState.update { it.copy(busyMessage = "Rendering $pageCount page thumbnails...") }
-                val thumbsRes = toolsEngine.renderPageThumbnails(file.absolutePath, maxWidthPx = 240)
-                val thumbs = thumbsRes.getOrElse { err ->
-                    _uiState.update {
-                        it.copy(isBusy = false, errorMessage = err.localizedMessage ?: "Failed to render thumbnails.")
+            when (active) {
+                PdfToolType.ORGANIZE -> {
+                    clearOrganizerBitmaps()
+                    _uiState.update { it.copy(busyMessage = "Rendering $pageCount page thumbnails...") }
+                    val thumbsRes = toolsEngine.renderPageThumbnails(file.absolutePath, maxWidthPx = 240)
+                    val thumbs = thumbsRes.getOrElse { err ->
+                        _uiState.update { it.copy(isBusy = false, errorMessage = err.localizedMessage ?: "Failed to render thumbnails.") }
+                        return@launch
                     }
-                    return@launch
+                    val items = thumbs.mapIndexed { idx, bmp ->
+                        OrganizerThumbItem(sourcePageIndex = idx, extraRotationDeg = 0, bitmap = bmp)
+                    }
+                    _uiState.update {
+                        it.copy(isBusy = false, selectedPdf = picked, organizerPages = items, statusMessage = "Loaded $pageCount pages")
+                    }
                 }
-                val items = thumbs.mapIndexed { idx, bmp ->
-                    OrganizerThumbItem(sourcePageIndex = idx, extraRotationDeg = 0, bitmap = bmp)
+                PdfToolType.VERIFY_SIGNATURE -> {
+                    _uiState.update { it.copy(selectedPdf = picked) }
+                    runSignatureVerification(picked)
                 }
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        selectedPdf = picked,
-                        organizerPages = items,
-                        statusMessage = "Loaded $pageCount pages"
-                    )
+                PdfToolType.METADATA -> {
+                    val info = toolsEngine.readMetadata(file.absolutePath).getOrDefault(PdfMetadataInfo(pageCount = pageCount))
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            selectedPdf = picked,
+                            loadedMetadata = info,
+                            metadataTitle = info.title,
+                            metadataAuthor = info.author,
+                            metadataSubject = info.subject,
+                            metadataKeywords = info.keywords,
+                            statusMessage = "Loaded metadata"
+                        )
+                    }
                 }
-            } else {
-                val defaultRange = if (pageCount >= 2) "1-$pageCount" else "1"
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        selectedPdf = picked,
-                        splitRangeText = defaultRange,
-                        statusMessage = if (pageCount > 0) "Loaded $name ($pageCount pages)" else "Loaded $name (locked)"
-                    )
+                PdfToolType.PDF_TO_TEXT -> {
+                    _uiState.update { it.copy(busyMessage = "Extracting selectable text...") }
+                    val txtRes = toolsEngine.extractAllText(file.absolutePath)
+                    val txt = txtRes.getOrElse { "" }
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            selectedPdf = picked,
+                            extractedPlainText = txt.ifBlank { "(No selectable text found — try Offline OCR for scanned pages.)" },
+                            statusMessage = "Text extracted ($pageCount pages)"
+                        )
+                    }
+                }
+                else -> {
+                    val defaultRange = if (pageCount >= 2) "1-$pageCount" else "1"
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            selectedPdf = picked,
+                            splitRangeText = defaultRange,
+                            statusMessage = if (pageCount > 0) "Loaded $name ($pageCount pages)" else "Loaded $name"
+                        )
+                    }
                 }
             }
         }
@@ -292,8 +407,15 @@ class ToolsViewModel @Inject constructor(
     fun setExportDpi(dpi: Int) = _uiState.update { it.copy(exportDpi = dpi) }
     fun setImagesPageSize(size: ExportPageSize) = _uiState.update { it.copy(imagesPageSize = size) }
     fun setOcrLangCode(code: String) = _uiState.update { it.copy(ocrLangCode = code) }
+    fun setIncludePageNumbers(v: Boolean) = _uiState.update { it.copy(includePageNumbers = v) }
+    fun updateHeaderText(v: String) = _uiState.update { it.copy(headerText = v) }
+    fun updateFooterText(v: String) = _uiState.update { it.copy(footerText = v) }
+    fun updateMetadataTitle(v: String) = _uiState.update { it.copy(metadataTitle = v) }
+    fun updateMetadataAuthor(v: String) = _uiState.update { it.copy(metadataAuthor = v) }
+    fun updateMetadataSubject(v: String) = _uiState.update { it.copy(metadataSubject = v) }
+    fun updateMetadataKeywords(v: String) = _uiState.update { it.copy(metadataKeywords = v) }
+    fun setMetadataStripAll(v: Boolean) = _uiState.update { it.copy(metadataStripAll = v) }
 
-    // Page Organizer manipulations
     fun rotateOrganizerPage(id: String) {
         _uiState.update { st ->
             st.copy(organizerPages = st.organizerPages.map {
@@ -331,7 +453,6 @@ class ToolsViewModel @Inject constructor(
         removed?.let { runCatching { if (!it.bitmap.isRecycled) it.bitmap.recycle() } }
     }
 
-    // Images -> PDF picker
     fun addGalleryImages(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
@@ -350,13 +471,7 @@ class ToolsViewModel @Inject constructor(
                     }.getOrNull()
                 }
             }
-            _uiState.update {
-                it.copy(
-                    isBusy = false,
-                    pickedImages = it.pickedImages + added,
-                    statusMessage = "Added ${added.size} image(s)"
-                )
-            }
+            _uiState.update { it.copy(isBusy = false, pickedImages = it.pickedImages + added, statusMessage = "Added ${added.size} image(s)") }
         }
     }
 
@@ -373,28 +488,28 @@ class ToolsViewModel @Inject constructor(
         _uiState.update { it.copy(pickedImages = it.pickedImages.filterNot { img -> img.id == id }) }
     }
 
-    // -----------------------------------------------------------------
-    // EXECUTE TOOL & WRITE TO SAF DESTINATION URI
-    // -----------------------------------------------------------------
     fun suggestedOutputFileName(): String {
         val st = _uiState.value
-        val base = st.selectedPdf?.displayName?.removeSuffix(".pdf")?.removeSuffix(".PDF") ?: "OfflinePdfStudio"
+        val base = st.selectedPdf?.displayName?.removeSuffix(".pdf")?.removeSuffix(".PDF") ?: "AuraPdfEditz"
         return when (st.activeTool) {
             PdfToolType.MERGE -> "Merged_${System.currentTimeMillis() % 10000}.pdf"
             PdfToolType.SPLIT -> "${base}_extracted.pdf"
             PdfToolType.ORGANIZE -> "${base}_organized.pdf"
+            PdfToolType.PAGE_NUMBERS -> "${base}_numbered.pdf"
             PdfToolType.COMPRESS -> "${base}_compressed.pdf"
             PdfToolType.PROTECT -> "${base}_protected.pdf"
             PdfToolType.UNLOCK -> "${base}_unlocked.pdf"
             PdfToolType.WATERMARK -> "${base}_watermarked.pdf"
+            PdfToolType.METADATA -> "${base}_metadata.pdf"
             PdfToolType.PDF_TO_IMAGES -> {
                 val pages = st.selectedPdf?.pageCount ?: 2
                 val ext = if (st.exportAsPng) "png" else "jpg"
                 if (pages == 1) "${base}_page1.$ext" else "${base}_images.zip"
             }
+            PdfToolType.PDF_TO_TEXT -> "${base}.txt"
             PdfToolType.IMAGES_TO_PDF -> "Photos_${System.currentTimeMillis() % 10000}.pdf"
             PdfToolType.OCR_PDF -> "${base}_searchable.pdf"
-            null -> "output.pdf"
+            PdfToolType.VERIFY_SIGNATURE, null -> "output.pdf"
         }
     }
 
@@ -409,6 +524,7 @@ class ToolsViewModel @Inject constructor(
                     else -> "image/jpeg"
                 }
             }
+            PdfToolType.PDF_TO_TEXT -> "text/plain"
             else -> "application/pdf"
         }
     }
@@ -426,20 +542,17 @@ class ToolsViewModel @Inject constructor(
                             return@launch
                         }
                         _uiState.update { it.copy(isBusy = true, busyMessage = "Merging ${st.mergeFiles.size} PDFs...") }
-                        val res = toolsEngine.mergePdfs(
-                            sourcePaths = st.mergeFiles.map { it.localPath },
-                            outputPath = tmpFile.absolutePath
-                        ) { cur, tot -> _uiState.update { it.copy(busyMessage = "Merging PDF $cur / $tot...") } }
+                        val res = toolsEngine.mergePdfs(st.mergeFiles.map { it.localPath }, tmpFile.absolutePath) { cur, tot ->
+                            _uiState.update { it.copy(busyMessage = "Merging PDF $cur / $tot...") }
+                        }
                         finalizeTempFileToSaf(res, tmpFile, destinationUri, isPdf = true)
                     }
-
                     PdfToolType.SPLIT -> {
                         val src = st.selectedPdf ?: return@launch
                         _uiState.update { it.copy(isBusy = true, busyMessage = "Extracting pages...") }
                         val res = toolsEngine.extractPages(src.localPath, st.splitRangeText, tmpFile.absolutePath)
                         finalizeTempFileToSaf(res, tmpFile, destinationUri, isPdf = true)
                     }
-
                     PdfToolType.ORGANIZE -> {
                         val src = st.selectedPdf ?: return@launch
                         val specs = st.organizerPages.map { OrganizerPageSpec(it.sourcePageIndex, it.extraRotationDeg) }
@@ -447,7 +560,18 @@ class ToolsViewModel @Inject constructor(
                         val res = toolsEngine.organizePages(src.localPath, specs, tmpFile.absolutePath)
                         finalizeTempFileToSaf(res, tmpFile, destinationUri, isPdf = true)
                     }
-
+                    PdfToolType.PAGE_NUMBERS -> {
+                        val src = st.selectedPdf ?: return@launch
+                        _uiState.update { it.copy(isBusy = true, busyMessage = "Adding page numbers & header/footer...") }
+                        val res = toolsEngine.addPageNumbersAndHeaderFooter(
+                            sourcePath = src.localPath,
+                            outputPath = tmpFile.absolutePath,
+                            includePageNumbers = st.includePageNumbers,
+                            headerText = st.headerText,
+                            footerText = st.footerText
+                        ) { cur, tot -> _uiState.update { it.copy(busyMessage = "Stamping page $cur / $tot...") } }
+                        finalizeTempFileToSaf(res, tmpFile, destinationUri, isPdf = true)
+                    }
                     PdfToolType.COMPRESS -> {
                         val src = st.selectedPdf ?: return@launch
                         _uiState.update { it.copy(isBusy = true, busyMessage = "Optimizing PDF...") }
@@ -456,21 +580,18 @@ class ToolsViewModel @Inject constructor(
                         }
                         finalizeTempFileToSaf(res, tmpFile, destinationUri, isPdf = true, showSizeDelta = true)
                     }
-
                     PdfToolType.PROTECT -> {
                         val src = st.selectedPdf ?: return@launch
                         _uiState.update { it.copy(isBusy = true, busyMessage = "Encrypting PDF (AES-256)...") }
                         val res = toolsEngine.protectPdf(src.localPath, st.userPassword, st.ownerPassword, tmpFile.absolutePath)
                         finalizeTempFileToSaf(res, tmpFile, destinationUri, isPdf = true)
                     }
-
                     PdfToolType.UNLOCK -> {
                         val src = st.selectedPdf ?: return@launch
                         _uiState.update { it.copy(isBusy = true, busyMessage = "Unlocking PDF...") }
                         val res = toolsEngine.unlockPdf(src.localPath, st.unlockPassword, tmpFile.absolutePath)
                         finalizeTempFileToSaf(res, tmpFile, destinationUri, isPdf = true)
                     }
-
                     PdfToolType.WATERMARK -> {
                         val src = st.selectedPdf ?: return@launch
                         _uiState.update { it.copy(isBusy = true, busyMessage = "Applying watermark...") }
@@ -483,7 +604,20 @@ class ToolsViewModel @Inject constructor(
                         ) { cur, tot -> _uiState.update { it.copy(busyMessage = "Watermarking page $cur / $tot...") } }
                         finalizeTempFileToSaf(res, tmpFile, destinationUri, isPdf = true)
                     }
-
+                    PdfToolType.METADATA -> {
+                        val src = st.selectedPdf ?: return@launch
+                        _uiState.update { it.copy(isBusy = true, busyMessage = "Saving metadata changes...") }
+                        val res = toolsEngine.updateMetadata(
+                            sourcePath = src.localPath,
+                            outputPath = tmpFile.absolutePath,
+                            title = st.metadataTitle,
+                            author = st.metadataAuthor,
+                            subject = st.metadataSubject,
+                            keywords = st.metadataKeywords,
+                            stripAll = st.metadataStripAll
+                        )
+                        finalizeTempFileToSaf(res, tmpFile, destinationUri, isPdf = true)
+                    }
                     PdfToolType.PDF_TO_IMAGES -> {
                         val src = st.selectedPdf ?: return@launch
                         _uiState.update { it.copy(isBusy = true, busyMessage = "Rendering pages to images...") }
@@ -495,14 +629,16 @@ class ToolsViewModel @Inject constructor(
                         ) { cur, tot -> _uiState.update { it.copy(busyMessage = "Exporting image $cur / $tot...") } }
                         finalizeTempFileToSaf(res, tmpFile, destinationUri, isPdf = false)
                     }
-
+                    PdfToolType.PDF_TO_TEXT -> {
+                        exportTextStringToUri(st.extractedPlainText, destinationUri)
+                    }
                     PdfToolType.IMAGES_TO_PDF -> {
                         if (st.pickedImages.isEmpty()) {
                             _uiState.update { it.copy(errorMessage = "Select at least 1 image.") }
                             return@launch
                         }
                         _uiState.update { it.copy(isBusy = true, busyMessage = "Building PDF from ${st.pickedImages.size} images...") }
-                        val pages = st.pickedImages.mapIndexed { idx, img ->
+                        val pages = st.pickedImages.map { img ->
                             ScannedPageItem(
                                 id = img.id,
                                 rawImagePath = img.localPath,
@@ -531,15 +667,11 @@ class ToolsViewModel @Inject constructor(
                                     )
                                 }
                             }
-                            is ScanExportResult.Failure -> {
-                                _uiState.update { it.copy(isBusy = false, errorMessage = exportRes.reason) }
-                            }
+                            is ScanExportResult.Failure -> _uiState.update { it.copy(isBusy = false, errorMessage = exportRes.reason) }
                         }
                     }
-
-                    PdfToolType.OCR_PDF -> {
-                        exportSearchableOcrPdf(destinationUri)
-                    }
+                    PdfToolType.OCR_PDF -> exportSearchableOcrPdf(destinationUri)
+                    PdfToolType.VERIFY_SIGNATURE -> Unit
                 }
             } finally {
                 runCatching { tmpFile.delete() }
@@ -592,9 +724,6 @@ class ToolsViewModel @Inject constructor(
         }
     }
 
-    // -----------------------------------------------------------------
-    // OFFLINE OCR (Tesseract English / Hindi / EN+HI)
-    // -----------------------------------------------------------------
     fun runOfflineOcrOnSelectedPdf() {
         val src = _uiState.value.selectedPdf ?: return
         val lang = _uiState.value.ocrLangCode
@@ -635,9 +764,7 @@ class ToolsViewModel @Inject constructor(
                 }
                 is OcrRunResult.MissingLanguageData -> {
                     imgFiles.forEach { runCatching { it.delete() } }
-                    _uiState.update {
-                        it.copy(isBusy = false, errorMessage = "Missing OCR language data: ${ocrRes.missingCodes.joinToString()}")
-                    }
+                    _uiState.update { it.copy(isBusy = false, errorMessage = "Missing OCR language data: ${ocrRes.missingCodes.joinToString()}") }
                 }
                 is OcrRunResult.Error -> {
                     imgFiles.forEach { runCatching { it.delete() } }
@@ -648,21 +775,24 @@ class ToolsViewModel @Inject constructor(
     }
 
     fun exportOcrTextToUri(destinationUri: Uri) {
-        val text = _uiState.value.ocrExtractedText
-        if (text.isBlank()) return
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openOutputStream(destinationUri)?.use { out ->
-                        out.write(text.toByteArray(Charsets.UTF_8))
-                    } ?: return@runCatching false
-                    true
-                }.getOrDefault(false)
-            }
-            _uiState.update {
-                if (ok) it.copy(statusMessage = "OCR text saved as .txt")
-                else it.copy(errorMessage = "Could not write text file.")
-            }
+            exportTextStringToUri(_uiState.value.ocrExtractedText, destinationUri)
+        }
+    }
+
+    private suspend fun exportTextStringToUri(text: String, destinationUri: Uri) {
+        if (text.isBlank()) return
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openOutputStream(destinationUri)?.use { out ->
+                    out.write(text.toByteArray(Charsets.UTF_8))
+                } ?: return@runCatching false
+                true
+            }.getOrDefault(false)
+        }
+        _uiState.update {
+            if (ok) it.copy(statusMessage = "Text saved as .txt")
+            else it.copy(errorMessage = "Could not write text file.")
         }
     }
 
@@ -703,9 +833,7 @@ class ToolsViewModel @Inject constructor(
                     )
                 }
             }
-            is ScanExportResult.Failure -> {
-                _uiState.update { it.copy(isBusy = false, errorMessage = res.reason) }
-            }
+            is ScanExportResult.Failure -> _uiState.update { it.copy(isBusy = false, errorMessage = res.reason) }
         }
     }
 

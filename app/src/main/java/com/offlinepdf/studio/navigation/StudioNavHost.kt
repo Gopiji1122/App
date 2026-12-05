@@ -22,7 +22,7 @@ import java.nio.charset.StandardCharsets
 
 private const val HOME_ROUTE = "home"
 private const val SCAN_ROUTE = "scan"
-private const val TOOLS_ROUTE = "tools?tool={tool}"
+private const val TOOLS_ROUTE = "tools?tool={tool}&uriB64={uriB64}"
 private const val SETTINGS_ROUTE = "settings"
 private const val EXTERNAL_READER_ROUTE = "external_reader"
 private const val READER_ROUTE = "reader/{uriB64}"
@@ -57,8 +57,11 @@ fun StudioNavHost(
         navController.navigate("editor/${encodeUriB64(uriString)}")
     }
 
-    fun openTools(initialTool: String?) {
-        val route = if (initialTool.isNullOrBlank()) "tools" else "tools?tool=$initialTool"
+    fun openTools(initialTool: String?, pdfUri: String? = null) {
+        val params = mutableListOf<String>()
+        if (!initialTool.isNullOrBlank()) params.add("tool=$initialTool")
+        if (!pdfUri.isNullOrBlank()) params.add("uriB64=${encodeUriB64(pdfUri)}")
+        val route = if (params.isEmpty()) "tools" else "tools?${params.joinToString("&")}"
         navController.navigate(route)
     }
 
@@ -73,7 +76,8 @@ fun StudioNavHost(
             PdfReaderScreen(
                 uriString = initialDocumentUri.orEmpty(),
                 onBack = onExitExternalViewer,
-                onOpenEditor = ::openEditor
+                onOpenEditor = ::openEditor,
+                onOpenTool = { tool, uri -> openTools(tool, uri) }
             )
         }
         composable(HOME_ROUTE) {
@@ -98,13 +102,21 @@ fun StudioNavHost(
                     type = NavType.StringType
                     nullable = true
                     defaultValue = null
+                },
+                navArgument("uriB64") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
                 }
             )
         ) { entry ->
             val toolArg = entry.arguments?.getString("tool")
+            val uriB64 = entry.arguments?.getString("uriB64")
+            val decodedUri = uriB64?.let { runCatching { decodeUriB64(it) }.getOrNull() }
             ToolsScreen(
                 onOpenDocument = ::openReaderInApp,
                 initialToolName = toolArg,
+                initialPdfUri = decodedUri,
                 onBack = { navController.popBackStack() }
             )
         }
@@ -122,7 +134,8 @@ fun StudioNavHost(
             PdfReaderScreen(
                 uriString = decodedUri,
                 onBack = { navController.popBackStack() },
-                onOpenEditor = ::openEditor
+                onOpenEditor = ::openEditor,
+                onOpenTool = { tool, uri -> openTools(tool, uri) }
             )
         }
         composable(
@@ -139,7 +152,8 @@ fun StudioNavHost(
             val decodedUri = runCatching { decodeUriB64(encoded) }.getOrDefault("")
             PdfEditorScreen(
                 uriString = decodedUri,
-                onBackToViewer = { navController.popBackStack() }
+                onBackToViewer = { navController.popBackStack() },
+                onOpenTool = { tool, uri -> openTools(tool, uri) }
             )
         }
     }

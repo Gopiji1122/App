@@ -53,6 +53,21 @@ import androidx.compose.material.icons.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.OpenWith
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.BrandingWatermark
+import androidx.compose.material.icons.outlined.Compress
+import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.FormatListNumbered
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material.icons.outlined.StrikethroughS
 import androidx.compose.material.icons.outlined.TextFields
@@ -125,11 +140,13 @@ private val EditorBarBg = Color(0xFF0E0F12)
 fun PdfEditorScreen(
     uriString: String,
     onBackToViewer: () -> Unit,
+    onOpenTool: (toolName: String, pdfUri: String) -> Unit = { _, _ -> },
     viewModel: PdfEditorViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var toastMessage by remember { mutableStateOf<String?>(null) }
     var toastIsError by remember { mutableStateOf(false) }
+    var editorToolsMenuExpanded by remember { mutableStateOf(false) }
 
     val savePdfLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/pdf")
@@ -253,29 +270,109 @@ fun PdfEditorScreen(
                             )
                         }
                     }
-                    Surface(
-                        onClick = { viewModel.openCommentsSheet(true) },
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFF282B33)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            onClick = { viewModel.openCommentsSheet(true) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFF282B33)
                         ) {
-                            Icon(
-                                Icons.Outlined.ChatBubbleOutline,
-                                contentDescription = "Annotations List",
-                                tint = Color.White,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = if (state.annotations.isEmpty()) "Comments" else "Comments (${state.annotations.size})",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.ChatBubbleOutline,
+                                    contentDescription = "Annotations List",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = if (state.annotations.isEmpty()) "Comments" else "Comments (${state.annotations.size})",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { editorToolsMenuExpanded = true },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Outlined.MoreVert, contentDescription = "All PDF Tools", tint = Color.White, modifier = Modifier.size(19.dp))
+                            }
+                            DropdownMenu(
+                                expanded = editorToolsMenuExpanded,
+                                onDismissRequest = { editorToolsMenuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Verify Digital Signature") },
+                                    leadingIcon = { Icon(Icons.Outlined.VerifiedUser, null) },
+                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("VERIFY_SIGNATURE", uriString) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Organize PDF") },
+                                    leadingIcon = { Icon(Icons.Outlined.GridView, null) },
+                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("ORGANIZE", uriString) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Merge PDF") },
+                                    leadingIcon = { Icon(Icons.Outlined.Layers, null) },
+                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("MERGE", uriString) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Split PDF") },
+                                    leadingIcon = { Icon(Icons.Outlined.ContentCut, null) },
+                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("SPLIT", uriString) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Compress PDF") },
+                                    leadingIcon = { Icon(Icons.Outlined.Compress, null) },
+                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("COMPRESS", uriString) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Protect PDF") },
+                                    leadingIcon = { Icon(Icons.Outlined.Lock, null) },
+                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("PROTECT", uriString) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Remove Password") },
+                                    leadingIcon = { Icon(Icons.Outlined.LockOpen, null) },
+                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("UNLOCK", uriString) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Add Watermark") },
+                                    leadingIcon = { Icon(Icons.Outlined.BrandingWatermark, null) },
+                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("WATERMARK", uriString) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Page Numbers & Header") },
+                                    leadingIcon = { Icon(Icons.Outlined.FormatListNumbered, null) },
+                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("PAGE_NUMBERS", uriString) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Edit Metadata") },
+                                    leadingIcon = { Icon(Icons.Outlined.Info, null) },
+                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("METADATA", uriString) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("PDF to Images") },
+                                    leadingIcon = { Icon(Icons.Outlined.Image, null) },
+                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("PDF_TO_IMAGES", uriString) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("PDF to Text (.TXT)") },
+                                    leadingIcon = { Icon(Icons.Outlined.Description, null) },
+                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("PDF_TO_TEXT", uriString) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Offline OCR (EN + HI)") },
+                                    leadingIcon = { Icon(Icons.Outlined.TextFields, null) },
+                                    onClick = { editorToolsMenuExpanded = false; onOpenTool("OCR_PDF", uriString) }
+                                )
+                            }
                         }
                     }
                 }

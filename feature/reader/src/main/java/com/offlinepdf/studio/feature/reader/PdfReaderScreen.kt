@@ -67,6 +67,17 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.BrandingWatermark
+import androidx.compose.material.icons.outlined.Compress
+import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.FormatListNumbered
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
@@ -135,6 +146,7 @@ fun PdfReaderScreen(
     uriString: String,
     onBack: () -> Unit,
     onOpenEditor: (String) -> Unit,
+    onOpenTool: (toolName: String, pdfUri: String) -> Unit = { _, _ -> },
     viewModel: PdfReaderViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -592,6 +604,62 @@ fun PdfReaderScreen(
                                             showOverflowMenu = false
                                             sharePdfUri(context, uriString)
                                         }
+                                    )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Verify Digital Signature") },
+                                        leadingIcon = { Icon(Icons.Outlined.VerifiedUser, null) },
+                                        onClick = { showOverflowMenu = false; onOpenTool("VERIFY_SIGNATURE", uriString) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Organize Pages") },
+                                        leadingIcon = { Icon(Icons.Outlined.GridView, null) },
+                                        onClick = { showOverflowMenu = false; onOpenTool("ORGANIZE", uriString) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Merge PDF") },
+                                        leadingIcon = { Icon(Icons.Outlined.Layers, null) },
+                                        onClick = { showOverflowMenu = false; onOpenTool("MERGE", uriString) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Split & Extract") },
+                                        leadingIcon = { Icon(Icons.Outlined.ContentCut, null) },
+                                        onClick = { showOverflowMenu = false; onOpenTool("SPLIT", uriString) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Compress PDF") },
+                                        leadingIcon = { Icon(Icons.Outlined.Compress, null) },
+                                        onClick = { showOverflowMenu = false; onOpenTool("COMPRESS", uriString) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Protect PDF") },
+                                        leadingIcon = { Icon(Icons.Outlined.Lock, null) },
+                                        onClick = { showOverflowMenu = false; onOpenTool("PROTECT", uriString) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Add Watermark") },
+                                        leadingIcon = { Icon(Icons.Outlined.BrandingWatermark, null) },
+                                        onClick = { showOverflowMenu = false; onOpenTool("WATERMARK", uriString) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Page Numbers & Header") },
+                                        leadingIcon = { Icon(Icons.Outlined.FormatListNumbered, null) },
+                                        onClick = { showOverflowMenu = false; onOpenTool("PAGE_NUMBERS", uriString) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("PDF to Images") },
+                                        leadingIcon = { Icon(Icons.Outlined.Image, null) },
+                                        onClick = { showOverflowMenu = false; onOpenTool("PDF_TO_IMAGES", uriString) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("PDF to Text (.TXT)") },
+                                        leadingIcon = { Icon(Icons.Outlined.Description, null) },
+                                        onClick = { showOverflowMenu = false; onOpenTool("PDF_TO_TEXT", uriString) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Offline OCR (EN + HI)") },
+                                        leadingIcon = { Icon(Icons.Outlined.TextFields, null) },
+                                        onClick = { showOverflowMenu = false; onOpenTool("OCR_PDF", uriString) }
                                     )
                                 }
                             }

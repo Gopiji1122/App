@@ -14,6 +14,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,9 +33,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BrandingWatermark
@@ -45,11 +48,14 @@ import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
@@ -62,6 +68,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -106,6 +113,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.offlinepdf.studio.core.database.DocumentEntity
+import com.offlinepdf.studio.core.pdf.BlankPageSize
 import com.offlinepdf.studio.core.pdf.BlankPageStyle
 import kotlinx.coroutines.launch
 
@@ -119,7 +127,7 @@ fun HomeScreen(
     onOpenDocument: (String) -> Unit,
     onOpenEditor: (String) -> Unit = {},
     onNavigateToScanner: () -> Unit,
-    onNavigateToTools: (String?) -> Unit,
+    onNavigateToTools: (String?, String?) -> Unit,
     onNavigateToSettings: () -> Unit,
     viewModel: HomeViewModel = hiltViewModel()
 ) {
@@ -130,12 +138,13 @@ fun HomeScreen(
     var activeTab by remember { mutableStateOf(LibraryFilterTab.RECENT) }
     var searchExpanded by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var headerToolsMenuExpanded by remember { mutableStateOf(false) }
     var fabMenuExpanded by remember { mutableStateOf(false) }
 
-    // Blank Page dialog state
+    // Blank PDF Setup Dialog state
     var showBlankPdfDialog by remember { mutableStateOf(false) }
     var blankStyle by remember { mutableStateOf(BlankPageStyle.BLANK) }
+    var blankSize by remember { mutableStateOf(BlankPageSize.A4) }
+    var blankLandscape by remember { mutableStateOf(false) }
     var blankPages by remember { mutableIntStateOf(1) }
 
     val openPdfLauncher = rememberLauncherForActivityResult(
@@ -148,7 +157,7 @@ fun HomeScreen(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
         if (uri != null) {
-            viewModel.createBlankPdfToUri(uri, blankPages, blankStyle, onOpenDocument)
+            viewModel.createBlankPdfToUri(uri, blankPages, blankStyle, blankSize, blankLandscape, onOpenDocument)
         }
     }
 
@@ -183,24 +192,29 @@ fun HomeScreen(
         label = "fabRotate"
     )
 
+    fun closeDrawerAnd(action: () -> Unit) {
+        scope.launch { drawerState.close() }
+        action()
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.width(300.dp)
+                modifier = Modifier.width(308.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxHeight()
                         .statusBarsPadding()
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
                 ) {
+                    // Drawer Brand Header
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(vertical = 8.dp)
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                     ) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -224,7 +238,7 @@ fun HomeScreen(
                                 maxLines = 1
                             )
                             Text(
-                                text = "Acrobat-Style Offline Suite",
+                                text = "Offline PDF Workspace",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
@@ -232,81 +246,87 @@ fun HomeScreen(
                         }
                     }
 
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 12.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant
-                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                    DrawerActionRow(
-                        icon = Icons.Outlined.FolderOpen,
-                        iconTint = Color(0xFF3B82F6),
-                        boxBg = Color(0xFF132238),
-                        label = "Storage",
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            openPdfLauncher.launch(arrayOf("application/pdf"))
+                    // Scrollable Categorized Tool Directory (100% real features only)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        DrawerCategoryLabel("CREATE")
+                        DrawerActionRow(Icons.Outlined.DocumentScanner, Color(0xFFEF4444), Color(0xFF2D1215), "Scan Document") {
+                            closeDrawerAnd { onNavigateToScanner() }
                         }
-                    )
-                    DrawerActionRow(
-                        icon = Icons.Outlined.DocumentScanner,
-                        iconTint = Color(0xFFEF4444),
-                        boxBg = Color(0xFF2D1215),
-                        label = "Scan",
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            onNavigateToScanner()
+                        DrawerActionRow(Icons.Outlined.FolderOpen, Color(0xFF3B82F6), Color(0xFF132238), "From Storage") {
+                            closeDrawerAnd { openPdfLauncher.launch(arrayOf("application/pdf")) }
                         }
-                    )
-                    DrawerActionRow(
-                        icon = Icons.Outlined.NoteAdd,
-                        iconTint = Color(0xFFEC4899),
-                        boxBg = Color(0xFF2F1224),
-                        label = "Blank page",
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            showBlankPdfDialog = true
+                        DrawerActionRow(Icons.Outlined.Collections, Color(0xFF22C55E), Color(0xFF102819), "JPG to PDF") {
+                            closeDrawerAnd { onNavigateToTools("IMAGES_TO_PDF", null) }
                         }
-                    )
-                    DrawerActionRow(
-                        icon = Icons.Outlined.Collections,
-                        iconTint = Color(0xFF22C55E),
-                        boxBg = Color(0xFF102819),
-                        label = "IMG to pdf",
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            onNavigateToTools("IMAGES_TO_PDF")
+                        DrawerActionRow(Icons.Outlined.NoteAdd, Color(0xFFEC4899), Color(0xFF2F1224), "Blank PDF") {
+                            closeDrawerAnd { showBlankPdfDialog = true }
                         }
-                    )
-                    DrawerActionRow(
-                        icon = Icons.Outlined.Layers,
-                        iconTint = Color(0xFF14B8A6),
-                        boxBg = Color(0xFF0E2926),
-                        label = "Merge PDFs",
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            onNavigateToTools("MERGE")
-                        }
-                    )
-                    DrawerActionRow(
-                        icon = Icons.Outlined.Build,
-                        iconTint = Color(0xFFF59E0B),
-                        boxBg = Color(0xFF2C200B),
-                        label = "All PDF Tools",
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            onNavigateToTools(null)
-                        }
-                    )
 
-                    Spacer(Modifier.weight(1f))
+                        DrawerCategoryLabel("ORGANIZE PDF")
+                        DrawerActionRow(Icons.Outlined.GridView, Color(0xFF3B82F6), Color(0xFF132238), "Organize Pages") {
+                            closeDrawerAnd { onNavigateToTools("ORGANIZE", null) }
+                        }
+                        DrawerActionRow(Icons.Outlined.Layers, Color(0xFF14B8A6), Color(0xFF0E2926), "Merge PDFs") {
+                            closeDrawerAnd { onNavigateToTools("MERGE", null) }
+                        }
+                        DrawerActionRow(Icons.Outlined.ContentCut, Color(0xFF60A5FA), Color(0xFF12233B), "Split & Extract Pages") {
+                            closeDrawerAnd { onNavigateToTools("SPLIT", null) }
+                        }
+                        DrawerActionRow(Icons.Outlined.FormatListNumbered, Color(0xFF818CF8), Color(0xFF1B1F3A), "Page Numbers & Header/Footer") {
+                            closeDrawerAnd { onNavigateToTools("PAGE_NUMBERS", null) }
+                        }
 
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 10.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant
-                    )
+                        DrawerCategoryLabel("CONVERT & OPTIMIZE")
+                        DrawerActionRow(Icons.Outlined.Image, Color(0xFFF59E0B), Color(0xFF2C200B), "PDF to Images") {
+                            closeDrawerAnd { onNavigateToTools("PDF_TO_IMAGES", null) }
+                        }
+                        DrawerActionRow(Icons.Outlined.Description, Color(0xFFFB923C), Color(0xFF2E1B0E), "PDF to Text (.TXT)") {
+                            closeDrawerAnd { onNavigateToTools("PDF_TO_TEXT", null) }
+                        }
+                        DrawerActionRow(Icons.Outlined.Compress, Color(0xFF10B981), Color(0xFF0D281E), "Compress / Optimize PDF") {
+                            closeDrawerAnd { onNavigateToTools("COMPRESS", null) }
+                        }
 
+                        DrawerCategoryLabel("SECURITY & SIGNATURES")
+                        DrawerActionRow(Icons.Outlined.VerifiedUser, Color(0xFF22C55E), Color(0xFF102819), "Verify Digital Signature") {
+                            closeDrawerAnd { onNavigateToTools("VERIFY_SIGNATURE", null) }
+                        }
+                        DrawerActionRow(Icons.Outlined.Lock, Color(0xFFEF4444), Color(0xFF2D1215), "Protect PDF (AES-256)") {
+                            closeDrawerAnd { onNavigateToTools("PROTECT", null) }
+                        }
+                        DrawerActionRow(Icons.Outlined.LockOpen, Color(0xFFF87171), Color(0xFF2D1618), "Unlock PDF") {
+                            closeDrawerAnd { onNavigateToTools("UNLOCK", null) }
+                        }
+                        DrawerActionRow(Icons.Outlined.BrandingWatermark, Color(0xFFEC4899), Color(0xFF2F1224), "Add Watermark") {
+                            closeDrawerAnd { onNavigateToTools("WATERMARK", null) }
+                        }
+                        DrawerActionRow(Icons.Outlined.Info, Color(0xFF94A3B8), Color(0xFF1E242E), "Edit / Remove Metadata") {
+                            closeDrawerAnd { onNavigateToTools("METADATA", null) }
+                        }
+
+                        DrawerCategoryLabel("OCR & TOOLKIT")
+                        DrawerActionRow(Icons.Outlined.TextFields, Color(0xFFA855F7), Color(0xFF251438), "Offline OCR & Searchable PDF") {
+                            closeDrawerAnd { onNavigateToTools("OCR_PDF", null) }
+                        }
+                        DrawerActionRow(Icons.Outlined.Build, Color(0xFFF59E0B), Color(0xFF2C200B), "All PDF Tools Grid") {
+                            closeDrawerAnd { onNavigateToTools(null, null) }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // Bottom Theme Switcher + Settings Gear
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -315,21 +335,21 @@ fun HomeScreen(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable { viewModel.cycleThemeMode() }
-                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = Color(0xFF231942),
-                                modifier = Modifier.size(38.dp)
+                                modifier = Modifier.size(36.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         Icons.Outlined.DarkMode,
                                         contentDescription = null,
                                         tint = Color(0xFFA78BFA),
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
                             }
@@ -341,10 +361,7 @@ fun HomeScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        IconButton(onClick = {
-                            scope.launch { drawerState.close() }
-                            onNavigateToSettings()
-                        }) {
+                        IconButton(onClick = { closeDrawerAnd { onNavigateToSettings() } }) {
                             Icon(
                                 Icons.Outlined.Settings,
                                 contentDescription = "Settings",
@@ -366,12 +383,12 @@ fun HomeScreen(
                         .padding(innerPadding)
                         .statusBarsPadding()
                 ) {
-                    // Header: [☰] | [Aura PDF Editz OR Inline Expanded Search] | [🔍] [⋮ Non-Duplicate Tools]
+                    // Simple Mandatory Home Header: [☰] | [Aura PDF Editz OR Inline Search] | [🔍] (No right-side 3-dot menu)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(56.dp)
-                            .padding(horizontal = 6.dp),
+                            .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = {
@@ -390,7 +407,6 @@ fun HomeScreen(
                         }
 
                         if (searchExpanded) {
-                            // Professional inline search bar expanding ONLY inside the header
                             Surface(
                                 shape = RoundedCornerShape(22.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -398,7 +414,7 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(40.dp)
-                                    .padding(horizontal = 4.dp)
+                                    .padding(end = 6.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
@@ -414,7 +430,7 @@ fun HomeScreen(
                                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                                         if (searchQuery.isEmpty()) {
                                             Text(
-                                                "Search PDFs...",
+                                                "Search recent PDFs...",
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 fontSize = 14.sp,
                                                 maxLines = 1
@@ -460,69 +476,8 @@ fun HomeScreen(
                             IconButton(onClick = { searchExpanded = true }) {
                                 Icon(
                                     Icons.Outlined.Search,
-                                    contentDescription = "Search PDFs",
+                                    contentDescription = "Search Recent PDFs",
                                     tint = MaterialTheme.colorScheme.onBackground
-                                )
-                            }
-                        }
-
-                        // Three-dot Header Menu: ALL tools NOT already on the floating '+' icon (zero duplicates!)
-                        Box {
-                            IconButton(onClick = { headerToolsMenuExpanded = true }) {
-                                Icon(
-                                    Icons.Outlined.MoreVert,
-                                    contentDescription = "PDF Tools Menu",
-                                    tint = MaterialTheme.colorScheme.onBackground
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = headerToolsMenuExpanded,
-                                onDismissRequest = { headerToolsMenuExpanded = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Merge PDFs") },
-                                    leadingIcon = { Icon(Icons.Outlined.Layers, contentDescription = null) },
-                                    onClick = { headerToolsMenuExpanded = false; onNavigateToTools("MERGE") }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Split & Extract") },
-                                    leadingIcon = { Icon(Icons.Outlined.ContentCut, contentDescription = null) },
-                                    onClick = { headerToolsMenuExpanded = false; onNavigateToTools("SPLIT") }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Page Organizer") },
-                                    leadingIcon = { Icon(Icons.Outlined.GridView, contentDescription = null) },
-                                    onClick = { headerToolsMenuExpanded = false; onNavigateToTools("ORGANIZE") }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Compress PDF") },
-                                    leadingIcon = { Icon(Icons.Outlined.Compress, contentDescription = null) },
-                                    onClick = { headerToolsMenuExpanded = false; onNavigateToTools("COMPRESS") }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Protect PDF") },
-                                    leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
-                                    onClick = { headerToolsMenuExpanded = false; onNavigateToTools("PROTECT") }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Unlock PDF") },
-                                    leadingIcon = { Icon(Icons.Outlined.LockOpen, contentDescription = null) },
-                                    onClick = { headerToolsMenuExpanded = false; onNavigateToTools("UNLOCK") }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Watermark") },
-                                    leadingIcon = { Icon(Icons.Outlined.BrandingWatermark, contentDescription = null) },
-                                    onClick = { headerToolsMenuExpanded = false; onNavigateToTools("WATERMARK") }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("PDF to Images") },
-                                    leadingIcon = { Icon(Icons.Outlined.Image, contentDescription = null) },
-                                    onClick = { headerToolsMenuExpanded = false; onNavigateToTools("PDF_TO_IMAGES") }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Offline OCR (EN + HI)") },
-                                    leadingIcon = { Icon(Icons.Outlined.TextFields, contentDescription = null) },
-                                    onClick = { headerToolsMenuExpanded = false; onNavigateToTools("OCR_PDF") }
                                 )
                             }
                         }
@@ -564,12 +519,16 @@ fun HomeScreen(
                                     modifier = Modifier.size(52.dp)
                                 )
                                 Text(
-                                    text = if (activeTab == LibraryFilterTab.STARRED) "No starred PDFs yet" else "No recent PDFs yet",
+                                    text = when {
+                                        searchQuery.isNotBlank() -> "No recent PDFs found"
+                                        activeTab == LibraryFilterTab.STARRED -> "No starred PDFs yet"
+                                        else -> "No recent PDFs"
+                                    },
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "Tap + to Scan, open Storage, create a Blank page, or convert IMG to pdf.",
+                                    text = "Tap + to scan a document or open a PDF from storage.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -590,6 +549,7 @@ fun HomeScreen(
                                     thumbnail = state.thumbnails[doc.uriString],
                                     onOpen = { onOpenDocument(doc.uriString) },
                                     onEdit = { onOpenEditor(doc.uriString) },
+                                    onVerifySig = { onNavigateToTools("VERIFY_SIGNATURE", doc.uriString) },
                                     onToggleStar = { viewModel.toggleFavorite(doc) },
                                     onRemove = { viewModel.removeFromLibrary(doc) }
                                 )
@@ -600,11 +560,7 @@ fun HomeScreen(
             }
 
             // Scrim when floating '+' speed-dial menu is open
-            AnimatedVisibility(
-                visible = fabMenuExpanded,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
+            AnimatedVisibility(visible = fabMenuExpanded, enter = fadeIn(), exit = fadeOut()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -616,7 +572,7 @@ fun HomeScreen(
                 )
             }
 
-            // Floating '+' Speed-Dial Menu (EXACTLY: Scan, Storage, Blank page, IMG to pdf)
+            // Floating '+' Speed-Dial Menu (EXACTLY: Scan document, From storage, JPG to PDF, Blank PDF)
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -634,46 +590,18 @@ fun HomeScreen(
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        FloatingMenuPill(
-                            label = "Scan",
-                            icon = Icons.Outlined.DocumentScanner,
-                            tint = Color(0xFFEF4444),
-                            boxBg = Color(0xFF2D1215),
-                            onClick = {
-                                fabMenuExpanded = false
-                                onNavigateToScanner()
-                            }
-                        )
-                        FloatingMenuPill(
-                            label = "Storage",
-                            icon = Icons.Outlined.FolderOpen,
-                            tint = Color(0xFF3B82F6),
-                            boxBg = Color(0xFF132238),
-                            onClick = {
-                                fabMenuExpanded = false
-                                openPdfLauncher.launch(arrayOf("application/pdf"))
-                            }
-                        )
-                        FloatingMenuPill(
-                            label = "Blank page",
-                            icon = Icons.Outlined.NoteAdd,
-                            tint = Color(0xFFEC4899),
-                            boxBg = Color(0xFF2F1224),
-                            onClick = {
-                                fabMenuExpanded = false
-                                showBlankPdfDialog = true
-                            }
-                        )
-                        FloatingMenuPill(
-                            label = "IMG to pdf",
-                            icon = Icons.Outlined.Collections,
-                            tint = Color(0xFF22C55E),
-                            boxBg = Color(0xFF102819),
-                            onClick = {
-                                fabMenuExpanded = false
-                                onNavigateToTools("IMAGES_TO_PDF")
-                            }
-                        )
+                        FloatingMenuPill("Scan document", Icons.Outlined.DocumentScanner, Color(0xFFEF4444), Color(0xFF2D1215)) {
+                            fabMenuExpanded = false; onNavigateToScanner()
+                        }
+                        FloatingMenuPill("From storage", Icons.Outlined.FolderOpen, Color(0xFF3B82F6), Color(0xFF132238)) {
+                            fabMenuExpanded = false; openPdfLauncher.launch(arrayOf("application/pdf"))
+                        }
+                        FloatingMenuPill("JPG to PDF", Icons.Outlined.Collections, Color(0xFF22C55E), Color(0xFF102819)) {
+                            fabMenuExpanded = false; onNavigateToTools("IMAGES_TO_PDF", null)
+                        }
+                        FloatingMenuPill("Blank PDF", Icons.Outlined.NoteAdd, Color(0xFFEC4899), Color(0xFF2F1224)) {
+                            fabMenuExpanded = false; showBlankPdfDialog = true
+                        }
                     }
                 }
 
@@ -693,15 +621,33 @@ fun HomeScreen(
         }
     }
 
-    // Create Blank Page PDF Dialog
+    // Blank PDF Setup Dialog (A4/A3/Letter/Legal, Portrait/Landscape, Blank/Ruled/Grid, Pages)
     if (showBlankPdfDialog) {
         AlertDialog(
             onDismissRequest = { showBlankPdfDialog = false },
             title = { Text("Create Blank PDF") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Page Style", style = MaterialTheme.typography.labelLarge)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Page Size", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
+                        BlankPageSize.entries.forEach { sz ->
+                            FilterChip(
+                                selected = blankSize == sz,
+                                onClick = { blankSize = sz },
+                                label = { Text(sz.label, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
+                    Text("Orientation", style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = !blankLandscape, onClick = { blankLandscape = false }, label = { Text("Portrait", maxLines = 1, softWrap = false) })
+                        FilterChip(selected = blankLandscape, onClick = { blankLandscape = true }, label = { Text("Landscape", maxLines = 1, softWrap = false) })
+                    }
+                    Text("Background Style", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         BlankPageStyle.entries.forEach { st ->
                             FilterChip(
                                 selected = blankStyle == st,
@@ -716,7 +662,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("Pages: $blankPages", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(onClick = { blankPages = (blankPages - 1).coerceAtLeast(1) }) { Text("-1") }
                             TextButton(onClick = { blankPages = (blankPages + 1).coerceAtMost(50) }) { Text("+1") }
                             TextButton(onClick = { blankPages = (blankPages + 5).coerceAtMost(50) }) { Text("+5") }
@@ -740,6 +686,18 @@ fun HomeScreen(
             }
         )
     }
+}
+
+@Composable
+private fun DrawerCategoryLabel(title: String) {
+    Text(
+        text = title,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.8.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 6.dp, top = 12.dp, bottom = 4.dp)
+    )
 }
 
 @Composable
@@ -784,11 +742,7 @@ private fun FloatingMenuPill(
 }
 
 @Composable
-private fun FilterTabPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
+private fun FilterTabPill(label: String, selected: Boolean, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(10.dp),
@@ -818,19 +772,19 @@ private fun DrawerActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(11.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 9.dp, horizontal = 4.dp),
+            .padding(vertical = 7.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(9.dp),
             color = boxBg,
-            modifier = Modifier.size(38.dp)
+            modifier = Modifier.size(34.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
+                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
             }
         }
         Text(
@@ -849,6 +803,7 @@ private fun AuraPdfDocumentCard(
     thumbnail: Bitmap?,
     onOpen: () -> Unit,
     onEdit: () -> Unit,
+    onVerifySig: () -> Unit,
     onToggleStar: () -> Unit,
     onRemove: () -> Unit
 ) {
@@ -883,12 +838,7 @@ private fun AuraPdfDocumentCard(
                     )
                 } else {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Outlined.PictureAsPdf,
-                            contentDescription = null,
-                            tint = AuraRed,
-                            modifier = Modifier.size(24.dp)
-                        )
+                        Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, tint = AuraRed, modifier = Modifier.size(24.dp))
                     }
                 }
             }
@@ -932,19 +882,21 @@ private fun AuraPdfDocumentCard(
                         modifier = Modifier.size(20.dp)
                     )
                 }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false }
-                ) {
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                     DropdownMenuItem(
                         text = { Text("Open in Reader") },
                         leadingIcon = { Icon(Icons.Outlined.PictureAsPdf, contentDescription = null) },
                         onClick = { menuExpanded = false; onOpen() }
                     )
                     DropdownMenuItem(
-                        text = { Text("Annotate & Sign") },
+                        text = { Text("Edit & Annotate") },
                         leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                         onClick = { menuExpanded = false; onEdit() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Verify Digital Signature") },
+                        leadingIcon = { Icon(Icons.Outlined.VerifiedUser, contentDescription = null) },
+                        onClick = { menuExpanded = false; onVerifySig() }
                     )
                     DropdownMenuItem(
                         text = { Text("Remove from Recent") },
