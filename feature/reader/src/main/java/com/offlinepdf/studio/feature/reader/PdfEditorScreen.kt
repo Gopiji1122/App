@@ -145,6 +145,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.offlinepdf.studio.core.pdf.PdfAnnotationCoordinateMath
 import com.offlinepdf.studio.core.pdf.PdfAnnotationTool
 import com.offlinepdf.studio.core.pdf.PdfEditAnnotation
 import com.offlinepdf.studio.core.pdf.PdfEditorMode
@@ -842,6 +843,7 @@ fun PdfEditorScreen(
                                 is PdfEditAnnotation.StickyNote -> "Note: ${item.text}"
                                 is PdfEditAnnotation.FreeText -> "Text: ${item.text}"
                                 is PdfEditAnnotation.Shape -> "${item.kind.name.lowercase().replaceFirstChar { it.uppercase() }} shape"
+                                is PdfEditAnnotation.ImageStamp -> "Image stamp"
                             }
                             Surface(
                                 onClick = {
