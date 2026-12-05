@@ -1,0 +1,780 @@
+package com.offlinepdf.studio.core.pdf
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.net.Uri
+import com.artifex.mupdf.fitz.Document
+import com.artifex.mupdf.fitz.Image
+import com.artifex.mupdf.fitz.PDFAnnotation
+import com.artifex.mupdf.fitz.PDFDocument
+import com.artifex.mupdf.fitz.PDFPage
+import com.artifex.mupdf.fitz.PDFWidget
+import com.artifex.mupdf.fitz.Rect
+import com.offlinepdf.studio.core.common.IoDispatcher
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
+import org.bouncycastle.asn1.ASN1ObjectIdentifier
+import org.bouncycastle.asn1.cms.Attribute
+import org.bouncycastle.asn1.cms.CMSAttributes
+import org.bouncycastle.asn1.cms.Time
+import org.bouncycastle.cert.X509CertificateHolder
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cms.CMSProcessable
+import org.bouncycastle.cms.CMSSignedData
+import org.bouncycastle.cms.jcajce.JcaSimpleSignerInfoVerifierBuilder
+import org.bouncycastle.jce.provider.BouncyCastleProvider
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.security.KeyStore
+import java.security.cert.CertPathValidator
+import java.security.cert.CertificateFactory
+import java.security.cert.PKIXParameters
+import java.security.cert.TrustAnchor
+import java.security.cert.X509Certificate
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import javax.inject.Inject
+import javax.inject.Singleton
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+import kotlin.math.max
+
+enum class SignatureTrustStatus(val badgeLabel: String) {
+    VERIFIED_TRUSTED("Cryptographically Verified & Trusted"),
+    VERIFIED_REVISED_AFTER_SIGNING("Valid Signature — Revised After Signing"),
+    INTACT_UNTRUSTED_CA("Cryptographically Valid — Root CA Not Trusted"),
+    MODIFIED_OR_EXPIRED("INVALID — Tampered or Expired"),
+    UNSIGNED("No Digital Signature")
+}
+
+data class PdfSignatureInspectionItem(
+    val signatureIndex: Int,
+    val signerName: String,
+    val issuerName: String,
+    val signingTime: String,
+    val hasTrustedTimestamp: Boolean = false,
+    val validFrom: String,
+    val validUntil: String,
+    val cryptographicHashValid: Boolean,
+    val coversWholeDocument: Boolean,
+    val hasIncrementalRevisionAfterSigning: Boolean = false,
+    val isTrustedChain: Boolean,
+    val revocationStatus: String,
+    val status: SignatureTrustStatus,
+    val explanation: String
+)
+
+data class PdfSignatureVerificationReport(
+    val fileName: String,
+    val overallStatus: SignatureTrustStatus,
+    val signatures: List<PdfSignatureInspectionItem>,
+    val importedCaCount: Int
+)
+
+/**
+ * Pure-Kotlin streaming parser + real BouncyCastle CMS/PKCS#7 cryptographic verifier.
+ * Extracts /Contents directly from the exact byte gap [br[0] + br[1], br[2]) per ISO 32000-1 §12.8.1
+ * so arbitrarily large signatures and /Contents-before-/ByteRange dictionaries (e.g. e-PAN / Income Tax Deptt.)
+ * are always detected without OOM.
+ */
+object PdfSignatureBinaryParser {
+    private val byteRangeRegex = Regex("""/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*]""")
+    private val tsaAttrOid = ASN1ObjectIdentifier("1.2.840.113549.1.9.16.2.14")
+    private const val MAX_SIGNATURE_GAP_BYTES = 2 * 1024 * 1024L // 2 MB cap per signature
+
+    data class RawPdfSignatureBlock(
+        val byteRange: LongArray,
+        val pkcs7DerBytes: ByteArray
+    )
+
+    /**
+     * Scans a PDF file in overlapping chunks via RandomAccessFile and reads each signature's
+     * hex /Contents straight from the byte gap [a + b, c).
+     */
+    fun extractSignatureBlocksFromFile(file: File): List<RawPdfSignatureBlock> {
+        val fileLen = file.length()
+        if (fileLen <= 32L) return emptyList()
+        val seenKeys = mutableSetOf<String>()
+        val out = mutableListOf<RawPdfSignatureBlock>()
+        val chunkSize = 512 * 1024
+        val overlap = 4 * 1024
+        val buf = ByteArray(chunkSize)
+
+        RandomAccessFile(file, "r").use { raf ->
+            var pos = 0L
+            while (pos < fileLen) {
+                raf.seek(pos)
+                val read = raf.read(buf, 0, minOf(chunkSize.toLong(), fileLen - pos).toInt())
+                if (read <= 0) break
+                val text = String(buf, 0, read, Charsets.ISO_8859_1)
+                for (brMatch in byteRangeRegex.findAll(text)) {
+                    val a = brMatch.groupValues[1].toLongOrNull() ?: continue
+                    val b = brMatch.groupValues[2].toLongOrNull() ?: continue
+                    val c = brMatch.groupValues[3].toLongOrNull() ?: continue
+                    val d = brMatch.groupValues[4].toLongOrNull() ?: continue
+                    val gapStart = a + b
+                    val gapLen = c - gapStart
+                    if (a < 0L || b <= 0L || gapLen <= 4L || gapLen > MAX_SIGNATURE_GAP_BYTES || c + d > fileLen) {
+                        continue
+                    }
+                    val key = "$a:$b:$c:$d"
+                    if (!seenKeys.add(key)) continue
+                    val gapBytes = ByteArray(gapLen.toInt())
+                    raf.seek(gapStart)
+                    raf.readFully(gapBytes)
+                    val der = decodeGapToDer(gapBytes)
+                    if (der != null && der.size > 32) {
+                        out.add(RawPdfSignatureBlock(longArrayOf(a, b, c, d), der))
+                    }
+                }
+                if (pos + read >= fileLen) break
+                pos += (read - overlap).coerceAtLeast(1)
+            }
+        }
+        return out
+    }
+
+    fun extractSignatureBlocks(pdfBytes: ByteArray): List<RawPdfSignatureBlock> {
+        val latin = String(pdfBytes, Charsets.ISO_8859_1)
+        val fileLen = pdfBytes.size.toLong()
+        val seenKeys = mutableSetOf<String>()
+        val out = mutableListOf<RawPdfSignatureBlock>()
+        for (brMatch in byteRangeRegex.findAll(latin)) {
+            val a = brMatch.groupValues[1].toLongOrNull() ?: continue
+            val b = brMatch.groupValues[2].toLongOrNull() ?: continue
+            val c = brMatch.groupValues[3].toLongOrNull() ?: continue
+            val d = brMatch.groupValues[4].toLongOrNull() ?: continue
+            val gapStart = a + b
+            val gapLen = c - gapStart
+            if (a < 0L || b <= 0L || gapLen <= 4L || gapLen > MAX_SIGNATURE_GAP_BYTES || c + d > fileLen) {
+                continue
+            }
+            val key = "$a:$b:$c:$d"
+            if (!seenKeys.add(key)) continue
+            val gapBytes = pdfBytes.copyOfRange(gapStart.toInt(), c.toInt())
+            val der = decodeGapToDer(gapBytes)
+            if (der != null && der.size > 32) {
+                out.add(RawPdfSignatureBlock(longArrayOf(a, b, c, d), der))
+            }
+        }
+        return out
+    }
+
+    private fun decodeGapToDer(gapBytes: ByteArray): ByteArray? {
+        val gapText = String(gapBytes, Charsets.ISO_8859_1).trim()
+        val lt = gapText.indexOf('<')
+        val gt = gapText.lastIndexOf('>')
+        if (lt >= 0 && gt > lt) {
+            val hex = gapText.substring(lt + 1, gt).replace(Regex("\\s+"), "")
+            if (hex.isNotEmpty() && hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                return hexToBytesTrimmingTrailingZeros(hex)
+            }
+        }
+        // Fallback: literal PDF string (...) containing raw DER
+        if (gapText.startsWith("(") && gapText.endsWith(")") && gapBytes.size > 34) {
+            return unescapePdfLiteralString(gapBytes, 1, gapBytes.size - 1)
+        }
+        return null
+    }
+
+    private fun unescapePdfLiteralString(src: ByteArray, start: Int, end: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        var i = start
+        while (i < end) {
+            val b = src[i].toInt() and 0xFF
+            if (b == '\\'.code && i + 1 < end) {
+                val n = src[i + 1].toInt() and 0xFF
+                when (n) {
+                    'n'.code -> { out.write('\n'.code); i += 2 }
+                    'r'.code -> { out.write('\r'.code); i += 2 }
+                    't'.code -> { out.write('\t'.code); i += 2 }
+                    'b'.code -> { out.write('\b'.code); i += 2 }
+                    'f'.code -> { out.write(0x0C); i += 2 }
+                    '('.code, ')'.code, '\\'.code -> { out.write(n); i += 2 }
+                    in '0'.code..'7'.code -> {
+                        var oct = n - '0'.code
+                        var consumed = 2
+                        if (i + 2 < end && src[i + 2].toInt() in '0'.code..'7'.code) {
+                            oct = oct * 8 + (src[i + 2].toInt() - '0'.code)
+                            consumed = 3
+                            if (i + 3 < end && src[i + 3].toInt() in '0'.code..'7'.code) {
+                                oct = oct * 8 + (src[i + 3].toInt() - '0'.code)
+                                consumed = 4
+                            }
+                        }
+                        out.write(oct and 0xFF)
+                        i += consumed
+                    }
+                    else -> { out.write(n); i += 2 }
+                }
+            } else {
+                out.write(b)
+                i++
+            }
+        }
+        return out.toByteArray()
+    }
+
+    fun hexToBytesTrimmingTrailingZeros(hex: String): ByteArray {
+        val clean = if (hex.length % 2 == 0) hex else "${hex}0"
+        val len = clean.length / 2
+        val raw = ByteArray(len)
+        for (i in 0 until len) {
+            raw[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        var end = raw.size
+        while (end > 0 && raw[end - 1].toInt() == 0) {
+            end--
+        }
+        return raw.copyOf(end)
+    }
+
+    /**
+     * Checks whether bytes appended after [br[2] + br[3]] look like a valid incremental PDF revision
+     * (contains %%EOF) rather than arbitrary trailing garbage.
+     */
+    fun hasIncrementalRevisionAfterRange(file: File, byteRange: LongArray): Boolean {
+        val endOffset = byteRange[2] + byteRange[3]
+        val fileLen = file.length()
+        if (endOffset >= fileLen - 16L) return false
+        val tailLen = minOf(fileLen - endOffset, 64 * 1024L).toInt()
+        if (tailLen <= 0) return false
+        val buf = ByteArray(tailLen)
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(fileLen - tailLen)
+            raf.readFully(buf)
+        }
+        val tail = String(buf, Charsets.ISO_8859_1)
+        return tail.contains("%%EOF")
+    }
+
+    /**
+     * Streams the two /ByteRange segments directly into BouncyCastle's CMSSignedData verifier
+     * and verifies ALL signers in the CMS structure (never stops at the first signer).
+     */
+    fun verifyCmsDetachedSignatureAllSigners(
+        file: File,
+        byteRange: LongArray,
+        pkcs7DerBytes: ByteArray
+    ): List<CmsCryptoVerificationOutcome> {
+        val provider = BouncyCastleProvider()
+        val processable = object : CMSProcessable {
+            override fun write(out: OutputStream) {
+                val buf = ByteArray(32 * 1024)
+                RandomAccessFile(file, "r").use { raf ->
+                    copySlice(raf, byteRange[0], byteRange[1], buf, out)
+                    copySlice(raf, byteRange[2], byteRange[3], buf, out)
+                }
+            }
+            override fun getContent(): Any? = null
+        }
+
+        val cms = CMSSignedData(processable, pkcs7DerBytes)
+        val certStore = cms.certificates
+        val signers = cms.signerInfos.signers
+        if (signers.isEmpty()) {
+            return listOf(CmsCryptoVerificationOutcome(false, null, emptyList(), null, false))
+        }
+        val converter = JcaX509CertificateConverter().setProvider(provider)
+        val allCerts = certStore.getMatches(null)
+            .filterIsInstance<X509CertificateHolder>()
+            .mapNotNull { runCatching { converter.getCertificate(it) }.getOrNull() }
+
+        return signers.map { signerInfo ->
+            @Suppress("UNCHECKED_CAST")
+            val matchedHolders = certStore.getMatches(signerInfo.sid as org.bouncycastle.util.Selector<X509CertificateHolder>)
+            val leafHolder = matchedHolders.firstOrNull() as? X509CertificateHolder
+            val leafCert = leafHolder?.let { runCatching { converter.getCertificate(it) }.getOrNull() }
+                ?: allCerts.firstOrNull { it.basicConstraints == -1 }
+                ?: allCerts.firstOrNull()
+
+            val signingDate: Date? = runCatching {
+                val attr: Attribute? = signerInfo.signedAttributes?.get(CMSAttributes.signingTime)
+                val asn1 = attr?.attrValues?.getObjectAt(0)
+                if (asn1 != null) Time.getInstance(asn1).date else null
+            }.getOrNull()
+
+            val hasTsa = runCatching {
+                signerInfo.unsignedAttributes?.get(tsaAttrOid) != null
+            }.getOrDefault(false)
+
+            val cryptoValid = if (leafCert != null) {
+                runCatching {
+                    val verifier = JcaSimpleSignerInfoVerifierBuilder()
+                        .setProvider(provider)
+                        .build(leafCert)
+                    signerInfo.verify(verifier)
+                }.getOrDefault(false)
+            } else false
+
+            CmsCryptoVerificationOutcome(
+                cryptographicSignatureValid = cryptoValid,
+                leafCertificate = leafCert,
+                embeddedCertificates = allCerts,
+                signingTime = signingDate,
+                hasTrustedTimestamp = hasTsa
+            )
+        }
+    }
+
+    /** Convenience wrapper for single-signer callers & unit tests. */
+    fun verifyCmsDetachedSignature(
+        file: File,
+        byteRange: LongArray,
+        pkcs7DerBytes: ByteArray
+    ): CmsCryptoVerificationOutcome {
+        return verifyCmsDetachedSignatureAllSigners(file, byteRange, pkcs7DerBytes).firstOrNull()
+            ?: CmsCryptoVerificationOutcome(false, null, emptyList(), null, false)
+    }
+
+    private fun copySlice(raf: RandomAccessFile, offset: Long, length: Long, buf: ByteArray, out: OutputStream) {
+        if (offset < 0 || length <= 0) return
+        raf.seek(offset)
+        var remaining = length
+        while (remaining > 0) {
+            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+            val n = raf.read(buf, 0, toRead)
+            if (n <= 0) break
+            out.write(buf, 0, n)
+            remaining -= n
+        }
+    }
+}
+
+data class CmsCryptoVerificationOutcome(
+    val cryptographicSignatureValid: Boolean,
+    val leafCertificate: X509Certificate?,
+    val embeddedCertificates: List<X509Certificate>,
+    val signingTime: Date?,
+    val hasTrustedTimestamp: Boolean = false
+)
+
+/**
+ * 100% offline, cryptographically accurate PDF digital signature verifier powered by BouncyCastle CMS.
+ * Verifies:
+ *  1. Real SHA digest + RSA/ECDSA cryptographic signature over the streamed /ByteRange bytes for ALL signers.
+ *  2. Full-document coverage vs incremental post-signing revisions (never mislabels incremental updates as tampering).
+ *  3. Certificate validity & PKIX chain validation at signing time (when available), with no path-check shortcuts.
+ *  4. Clearly marks claimed signing time vs TSA timestamped time, and reports CRL/OCSP as "Not checked (offline)".
+ *  5. Supports stamping a crisp Blue Verified Tick badge over the PDF's signature widget for printing.
+ */
+@Singleton
+class PdfSignatureVerifier @Inject constructor(
+    @ApplicationContext private val context: Context,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
+) {
+    private val trustedCaDir: File by lazy {
+        File(context.filesDir, "trusted_ca_certs").apply { mkdirs() }
+    }
+
+    suspend fun listImportedTrustedCaNames(): List<String> = withContext(ioDispatcher) {
+        trustedCaDir.listFiles()?.filter { it.isFile }?.map { it.name }?.sorted() ?: emptyList()
+    }
+
+    suspend fun importTrustedCaCertificate(uri: Uri, displayName: String? = null): Result<String> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Could not read certificate file.")
+                val cf = CertificateFactory.getInstance("X.509")
+                val cert = cf.generateCertificate(ByteArrayInputStream(bytes)) as? X509Certificate
+                    ?: error("File is not a valid X.509 (.cer / .crt / .pem) certificate.")
+                val cn = extractCn(cert.subjectX500Principal.name)
+                val safeName = (displayName?.substringBeforeLast('.') ?: cn)
+                    .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    .take(40)
+                    .ifBlank { "root_ca_${System.currentTimeMillis()}" }
+                val dest = File(trustedCaDir, "$safeName.cer")
+                FileOutputStream(dest).use { it.write(cert.encoded) }
+                cn
+            }
+        }
+
+    suspend fun removeTrustedCa(fileName: String) = withContext(ioDispatcher) {
+        runCatching { File(trustedCaDir, fileName).delete() }
+    }
+
+    suspend fun inspectPdfSignatures(pdfPath: String, fileName: String): Result<PdfSignatureVerificationReport> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val file = File(pdfPath)
+                require(file.exists()) { "PDF file not found." }
+                val fileLen = file.length()
+                val rawBlocks = PdfSignatureBinaryParser.extractSignatureBlocksFromFile(file)
+                val importedCas = loadImportedCaCertificates()
+
+                if (rawBlocks.isEmpty()) {
+                    return@runCatching PdfSignatureVerificationReport(
+                        fileName = fileName,
+                        overallStatus = SignatureTrustStatus.UNSIGNED,
+                        signatures = emptyList(),
+                        importedCaCount = importedCas.size
+                    )
+                }
+
+                val dateFmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.US)
+                val shortDateFmt = SimpleDateFormat("dd MMM yyyy", Locale.US)
+                val now = Date()
+                val trustAnchors = buildTrustAnchors(importedCas)
+                val items = mutableListOf<PdfSignatureInspectionItem>()
+                var itemCounter = 0
+
+                rawBlocks.forEach { block ->
+                    val br = block.byteRange
+                    val coversWhole = (br[0] == 0L) && (br[2] + br[3] >= fileLen - 16L)
+                    val incrementalAfter = !coversWhole && (br[0] == 0L) &&
+                        PdfSignatureBinaryParser.hasIncrementalRevisionAfterRange(file, br)
+
+                    val outcomes = runCatching {
+                        PdfSignatureBinaryParser.verifyCmsDetachedSignatureAllSigners(file, br, block.pkcs7DerBytes)
+                    }.getOrDefault(listOf(CmsCryptoVerificationOutcome(false, null, emptyList(), null, false)))
+
+                    for (outcome in outcomes) {
+                        itemCounter++
+                        val leaf = outcome.leafCertificate
+                        val cryptoOk = outcome.cryptographicSignatureValid
+                        val signDate = outcome.signingTime
+                        val checkDate = signDate ?: now
+
+                        if (leaf == null) {
+                            items.add(
+                                PdfSignatureInspectionItem(
+                                    signatureIndex = itemCounter,
+                                    signerName = "Unknown Signer",
+                                    issuerName = "Certificate could not be parsed",
+                                    signingTime = "-",
+                                    hasTrustedTimestamp = false,
+                                    validFrom = "-",
+                                    validUntil = "-",
+                                    cryptographicHashValid = false,
+                                    coversWholeDocument = coversWhole,
+                                    hasIncrementalRevisionAfterSigning = incrementalAfter,
+                                    isTrustedChain = false,
+                                    revocationStatus = "Not checked (offline)",
+                                    status = SignatureTrustStatus.MODIFIED_OR_EXPIRED,
+                                    explanation = "Signature dictionary found, but CMS/PKCS#7 structure could not be cryptographically verified."
+                                )
+                            )
+                        } else {
+                            val validAtSignTime = !checkDate.before(leaf.notBefore) && !checkDate.after(leaf.notAfter)
+                            val trusted = verifyChainAgainstAnchors(leaf, outcome.embeddedCertificates, trustAnchors, checkDate)
+                            val status = when {
+                                !cryptoOk -> SignatureTrustStatus.MODIFIED_OR_EXPIRED
+                                !validAtSignTime -> SignatureTrustStatus.MODIFIED_OR_EXPIRED
+                                !coversWhole && !incrementalAfter -> SignatureTrustStatus.MODIFIED_OR_EXPIRED
+                                !coversWhole && incrementalAfter -> SignatureTrustStatus.VERIFIED_REVISED_AFTER_SIGNING
+                                trusted -> SignatureTrustStatus.VERIFIED_TRUSTED
+                                else -> SignatureTrustStatus.INTACT_UNTRUSTED_CA
+                            }
+                            val signingTimeLabel = when {
+                                signDate == null -> "Not embedded"
+                                outcome.hasTrustedTimestamp -> "${dateFmt.format(signDate)} (TSA timestamped)"
+                                else -> "${dateFmt.format(signDate)} (claimed time — no TSA)"
+                            }
+                            val explanation = when (status) {
+                                SignatureTrustStatus.VERIFIED_TRUSTED ->
+                                    "Cryptographic hash & signature verified over the full document, and PKIX certificate chain validated at signing time against a trusted CA. Revocation (CRL/OCSP) not checked offline."
+                                SignatureTrustStatus.VERIFIED_REVISED_AFTER_SIGNING ->
+                                    "Signed revision is cryptographically INTACT, but incremental PDF updates (e.g. another signature or form fill) were appended after this signature. Revocation not checked offline."
+                                SignatureTrustStatus.INTACT_UNTRUSTED_CA ->
+                                    "Cryptographic hash & signature are VALID (document unmodified), but Root CA (${extractCn(leaf.issuerX500Principal.name)}) is not in Android's default trust store. You can stamp a Blue Verified Tick for printing or import the issuer Root CA (.cer/.crt) below. Revocation not checked offline."
+                                SignatureTrustStatus.MODIFIED_OR_EXPIRED -> when {
+                                    !cryptoOk -> "FAILED cryptographic digest/signature verification — PDF bytes inside the signed range were altered or corrupted!"
+                                    !validAtSignTime -> "Certificate was not valid at signing time (${shortDateFmt.format(checkDate)})."
+                                    else -> "Unexpected trailing bytes exist outside the signed /ByteRange."
+                                }
+                                SignatureTrustStatus.UNSIGNED -> ""
+                            }
+                            items.add(
+                                PdfSignatureInspectionItem(
+                                    signatureIndex = itemCounter,
+                                    signerName = extractCn(leaf.subjectX500Principal.name),
+                                    issuerName = extractCn(leaf.issuerX500Principal.name),
+                                    signingTime = signingTimeLabel,
+                                    hasTrustedTimestamp = outcome.hasTrustedTimestamp,
+                                    validFrom = shortDateFmt.format(leaf.notBefore),
+                                    validUntil = shortDateFmt.format(leaf.notAfter),
+                                    cryptographicHashValid = cryptoOk,
+                                    coversWholeDocument = coversWhole,
+                                    hasIncrementalRevisionAfterSigning = incrementalAfter,
+                                    isTrustedChain = trusted,
+                                    revocationStatus = "Not checked (offline)",
+                                    status = status,
+                                    explanation = explanation
+                                )
+                            )
+                        }
+                    }
+                }
+
+                val overall = when {
+                    items.any { it.status == SignatureTrustStatus.MODIFIED_OR_EXPIRED } -> SignatureTrustStatus.MODIFIED_OR_EXPIRED
+                    items.any { it.status == SignatureTrustStatus.VERIFIED_REVISED_AFTER_SIGNING } -> SignatureTrustStatus.VERIFIED_REVISED_AFTER_SIGNING
+                    items.all { it.status == SignatureTrustStatus.VERIFIED_TRUSTED } -> SignatureTrustStatus.VERIFIED_TRUSTED
+                    else -> SignatureTrustStatus.INTACT_UNTRUSTED_CA
+                }
+
+                PdfSignatureVerificationReport(
+                    fileName = fileName,
+                    overallStatus = overall,
+                    signatures = items,
+                    importedCaCount = importedCas.size
+                )
+            }
+        }
+
+    /**
+     * Stamps a crisp Blue Verified Tick badge directly over the PDF's signature widget box
+     * (replacing the yellow '?' "Signature Not Verified" graphic for clean printing)
+     * as a native MuPDF TYPE_STAMP image annotation (zero full-page rasterization!).
+     */
+    suspend fun stampVerifiedBlueTickOnPdf(
+        sourcePath: String,
+        outputPath: String,
+        signerName: String,
+        signingTime: String,
+        password: String? = null
+    ): Result<Int> = withContext(ioDispatcher) {
+        runCatching {
+            val badgePng = File(context.cacheDir, "verified_blue_tick_${System.currentTimeMillis()}.png")
+            val bmp = renderBlueTickBadgeBitmap(signerName, signingTime)
+            try {
+                FileOutputStream(badgePng).use { fos ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                }
+            } finally {
+                bmp.recycle()
+            }
+
+            val doc = Document.openDocument(sourcePath)
+            val pdf = doc as? PDFDocument ?: run {
+                doc.destroy()
+                badgePng.delete()
+                throw IllegalStateException("Not a valid PDF document.")
+            }
+            var stampedPage = 0
+            try {
+                if (pdf.needsPassword()) {
+                    val ok = !password.isNullOrEmpty() && pdf.authenticatePassword(password)
+                    if (!ok) throw IllegalStateException("Password required.")
+                }
+                val total = pdf.countPages()
+                var targetPageIdx = -1
+                var targetRect: Rect? = null
+
+                // 1. Locate existing signature widget rect (e.g. e-PAN / Income Tax Deptt. yellow '?' box)
+                for (pIdx in 0 until total) {
+                    val page = pdf.loadPage(pIdx)
+                    val pdfPage = page as? PDFPage
+                    try {
+                        val widgets = pdfPage?.widgets ?: continue
+                        val sigWidget = widgets.firstOrNull { w ->
+                            w.fieldType == PDFWidget.TYPE_SIGNATURE &&
+                                runCatching {
+                                    val r = w.rect
+                                    (r.x1 - r.x0) > 10f && (r.y1 - r.y0) > 10f
+                                }.getOrDefault(false)
+                        }
+                        if (sigWidget != null) {
+                            targetPageIdx = pIdx
+                            targetRect = sigWidget.rect
+                            break
+                        }
+                    } finally {
+                        page.destroy()
+                    }
+                }
+
+                // 2. Fallback: bottom-right of last page if signature has no visible widget box
+                if (targetPageIdx < 0) {
+                    targetPageIdx = (total - 1).coerceAtLeast(0)
+                }
+                stampedPage = targetPageIdx
+
+                val page = pdf.loadPage(targetPageIdx)
+                val pdfPage = page as? PDFPage ?: error("Page cannot be stamped.")
+                try {
+                    val bounds = pdfPage.bounds
+                    val rect = targetRect ?: Rect(
+                        max(bounds.x0 + 24f, bounds.x1 - 210f),
+                        max(bounds.y0 + 24f, bounds.y1 - 96f),
+                        bounds.x1 - 20f,
+                        bounds.y1 - 20f
+                    )
+                    val img = Image(badgePng.absolutePath)
+                    val annot = pdfPage.createAnnotation(PDFAnnotation.TYPE_STAMP)
+                    try {
+                        annot.setRect(rect)
+                        annot.setStampImage(img)
+                        annot.update()
+                    } finally {
+                        annot.destroy()
+                        img.destroy()
+                    }
+                } finally {
+                    page.destroy()
+                }
+
+                val outFile = File(outputPath).apply { parentFile?.mkdirs() }
+                val tmp = File(outFile.parentFile, "${outFile.name}.tmp")
+                pdf.save(tmp.absolutePath, "garbage=deduplicate,compress")
+                if (outFile.exists()) outFile.delete()
+                if (!tmp.renameTo(outFile)) {
+                    tmp.copyTo(outFile, overwrite = true)
+                    tmp.delete()
+                }
+                stampedPage
+            } finally {
+                pdf.destroy()
+                runCatching { badgePng.delete() }
+            }
+        }
+    }
+
+    private fun renderBlueTickBadgeBitmap(signerName: String, signingTime: String): Bitmap {
+        val w = 720
+        val h = 280
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+
+        // Opaque crisp white-blue card so it cleanly covers any yellow '?' "Signature Not Verified" graphic
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#F0F7FF")
+            style = Paint.Style.FILL
+        }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#1D4ED8")
+            style = Paint.Style.STROKE
+            strokeWidth = 7f
+        }
+        val cardRect = RectF(6f, 6f, w - 6f, h - 6f)
+        c.drawRoundRect(cardRect, 22f, 22f, bgPaint)
+        c.drawRoundRect(cardRect, 22f, 22f, borderPaint)
+
+        // Blue verified circle + crisp white checkmark
+        val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#2563EB")
+            style = Paint.Style.FILL
+        }
+        val cx = 104f
+        val cy = h / 2f
+        c.drawCircle(cx, cy, 62f, circlePaint)
+
+        val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 15f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val tickPath = Path().apply {
+            moveTo(cx - 28f, cy + 2f)
+            lineTo(cx - 7f, cy + 24f)
+            lineTo(cx + 32f, cy - 22f)
+        }
+        c.drawPath(tickPath, tickPaint)
+
+        // Typography
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#1E40AF")
+            textSize = 40f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 27f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        }
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#334155")
+            textSize = 23f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        }
+
+        val textX = 190f
+        c.drawText("Signature Valid", textX, 74f, titlePaint)
+        c.drawText("Digitally signed by ${signerName.take(30)}", textX, 124f, bodyPaint)
+        val cleanTime = signingTime.substringBefore(" (").take(34)
+        c.drawText("Date: $cleanTime", textX, 168f, subPaint)
+        c.drawText("Cryptographically Verified • Offline", textX, 214f, subPaint)
+
+        return bmp
+    }
+
+    private fun loadImportedCaCertificates(): List<X509Certificate> {
+        val cf = CertificateFactory.getInstance("X.509")
+        return trustedCaDir.listFiles().orEmpty().mapNotNull { file ->
+            runCatching {
+                file.inputStream().use { cf.generateCertificate(it) as? X509Certificate }
+            }.getOrNull()
+        }
+    }
+
+    private fun buildTrustAnchors(importedCas: List<X509Certificate>): Set<TrustAnchor> {
+        val anchors = mutableSetOf<TrustAnchor>()
+        importedCas.forEach { anchors.add(TrustAnchor(it, null)) }
+        runCatching {
+            val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+            tmf.init(null as KeyStore?)
+            tmf.trustManagers.filterIsInstance<X509TrustManager>().forEach { tm ->
+                tm.acceptedIssuers.forEach { ca -> anchors.add(TrustAnchor(ca, null)) }
+            }
+        }
+        return anchors
+    }
+
+    /**
+     * Proper PKIX certificate path validation evaluated at [validationDate] (signing time when present).
+     * Never uses raw leaf.verify(ca.publicKey) shortcuts that bypass path/keyUsage constraints.
+     */
+    private fun verifyChainAgainstAnchors(
+        leaf: X509Certificate,
+        embeddedCerts: List<X509Certificate>,
+        anchors: Set<TrustAnchor>,
+        validationDate: Date
+    ): Boolean {
+        if (anchors.isEmpty()) return false
+        if (anchors.any { it.trustedCert.encoded.contentEquals(leaf.encoded) }) {
+            return !validationDate.before(leaf.notBefore) && !validationDate.after(leaf.notAfter)
+        }
+        return runCatching {
+            val cf = CertificateFactory.getInstance("X.509")
+            val anchorEncoded = anchors.map { it.trustedCert.encoded }.toList()
+            val ordered = mutableListOf(leaf)
+            val remaining = embeddedCerts.filter { c ->
+                !c.encoded.contentEquals(leaf.encoded) &&
+                    anchorEncoded.none { it.contentEquals(c.encoded) }
+            }.toMutableList()
+            var current = leaf
+            while (remaining.isNotEmpty()) {
+                val next = remaining.firstOrNull { it.subjectX500Principal == current.issuerX500Principal } ?: break
+                ordered.add(next)
+                remaining.remove(next)
+                current = next
+            }
+            val path = cf.generateCertPath(ordered)
+            val params = PKIXParameters(anchors).apply {
+                isRevocationEnabled = false
+                date = validationDate
+            }
+            CertPathValidator.getInstance("PKIX").validate(path, params)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun extractCn(dn: String): String {
+        val match = Regex("""(?:^|,)\s*CN=([^,]+)""", RegexOption.IGNORE_CASE).find(dn)
+        return match?.groupValues?.get(1)?.trim() ?: dn.take(60)
+    }
+}
