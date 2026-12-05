@@ -284,7 +284,11 @@ class MuPdfAcroFormAndRedactionEngine @Inject constructor(
                 val totalPages = pdf.countPages()
                 for (pIdx in 0 until totalPages) {
                     val page = pdf.loadPage(pIdx)
-                    val pdfPage = page as? PDFPage ?: run { page.destroy(); continue }
+                    val pdfPage = page as? PDFPage
+                    if (pdfPage == null) {
+                        page.destroy()
+                        continue
+                    }
                     try {
                         val termsToRedact: Set<String> = if (regex != null) {
                             val st = pdfPage.toStructuredText()

@@ -27,6 +27,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.offlinepdf.studio.core.pdf.AcroFieldKind
