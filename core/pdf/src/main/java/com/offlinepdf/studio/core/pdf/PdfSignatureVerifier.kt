@@ -140,9 +140,20 @@ object PdfSignatureBinaryParser {
                     raf.readFully(gapBytes)
                     val der = decodeGapToDer(gapBytes)
                     if (der != null && der.size > 32) {
-                        val ctxStart = (brMatch.range.first - 1024).coerceAtLeast(0)
-                        val ctxEnd = (brMatch.range.last + 1024).coerceAtMost(text.length)
-                        val dictContext = text.substring(ctxStart, ctxEnd)
+                        val preStart = (gapStart - 1536L).coerceAtLeast(0L)
+                        val preLen = (gapStart - preStart).toInt()
+                        val preBytes = ByteArray(preLen)
+                        if (preLen > 0) {
+                            raf.seek(preStart)
+                            raf.readFully(preBytes)
+                        }
+                        val postLen = minOf(1536L, fileLen - c).coerceAtLeast(0L).toInt()
+                        val postBytes = ByteArray(postLen)
+                        if (postLen > 0) {
+                            raf.seek(c)
+                            raf.readFully(postBytes)
+                        }
+                        val dictContext = String(preBytes, Charsets.ISO_8859_1) + " " + String(postBytes, Charsets.ISO_8859_1)
                         val subFilter = subFilterRegex.find(dictContext)?.groupValues?.getOrNull(1)
                         val pdfMDate = parsePdfDate(dictContext)
                         out.add(RawPdfSignatureBlock(longArrayOf(a, b, c, d), der, subFilter, pdfMDate))
@@ -175,9 +186,11 @@ object PdfSignatureBinaryParser {
             val gapBytes = pdfBytes.copyOfRange(gapStart.toInt(), c.toInt())
             val der = decodeGapToDer(gapBytes)
             if (der != null && der.size > 32) {
-                val ctxStart = (brMatch.range.first - 1024).coerceAtLeast(0)
-                val ctxEnd = (brMatch.range.last + 1024).coerceAtMost(latin.length)
-                val dictContext = latin.substring(ctxStart, ctxEnd)
+                val preStart = (gapStart - 1536L).coerceAtLeast(0L).toInt()
+                val preStr = latin.substring(preStart, gapStart.toInt())
+                val postEnd = minOf(latin.length.toLong(), c + 1536L).toInt()
+                val postStr = latin.substring(c.toInt(), postEnd)
+                val dictContext = "$preStr $postStr"
                 val subFilter = subFilterRegex.find(dictContext)?.groupValues?.getOrNull(1)
                 val pdfMDate = parsePdfDate(dictContext)
                 out.add(RawPdfSignatureBlock(longArrayOf(a, b, c, d), der, subFilter, pdfMDate))
