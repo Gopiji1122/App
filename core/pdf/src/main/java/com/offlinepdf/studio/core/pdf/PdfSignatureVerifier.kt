@@ -87,6 +87,14 @@ data class PdfSignatureVerificationReport(
     val importedCaCount: Int
 )
 
+data class DetectedSignatureWidget(
+    val pageIndex: Int,
+    val leftNorm: Float,
+    val topNorm: Float,
+    val rightNorm: Float,
+    val bottomNorm: Float
+)
+
 data class VerifiedSignatureWidgetPlacement(
     val pageIndex: Int,
     val leftNorm: Float,
@@ -94,7 +102,8 @@ data class VerifiedSignatureWidgetPlacement(
     val rightNorm: Float,
     val bottomNorm: Float,
     val signerName: String,
-    val signingTime: String
+    val signingTime: String,
+    val status: SignatureTrustStatus = SignatureTrustStatus.VERIFIED_TRUSTED
 )
 
 /**
@@ -601,6 +610,7 @@ class PdfSignatureVerifier @Inject constructor(
                         } else {
                             val validAtSignTime = !checkDate.before(leaf.notBefore) && !checkDate.after(leaf.notAfter)
                             val trusted = verifyChainAgainstAnchors(leaf, outcome.embeddedCertificates, trustAnchors, checkDate)
+                            val revocationText = checkOnlineCrlRevocation(leaf)
                             val status = when {
                                 !cryptoOk -> SignatureTrustStatus.MODIFIED_OR_EXPIRED
                                 !validAtSignTime -> SignatureTrustStatus.MODIFIED_OR_EXPIRED
@@ -646,7 +656,7 @@ class PdfSignatureVerifier @Inject constructor(
                                     coversWholeDocument = coversWhole,
                                     hasIncrementalRevisionAfterSigning = incrementalAfter,
                                     isTrustedChain = trusted,
-                                    revocationStatus = "Not checked (offline)",
+                                    revocationStatus = revocationText,
                                     status = status,
                                     explanation = explanation
                                 )
@@ -676,6 +686,99 @@ class PdfSignatureVerifier @Inject constructor(
      * can display the official verified checkmark ONLY after cryptographic verification passes,
      * without modifying a single byte of the original signed PDF.
      */
+    suspend fun findAllSignatureWidgets(pdfPath: String, password: String? = null): List<DetectedSignatureWidget> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val doc = Document.openDocument(pdfPath)
+                val pdf = doc as? PDFDocument ?: run { doc.destroy(); return@runCatching emptyList() }
+                val out = mutableListOf<DetectedSignatureWidget>()
+                try {
+                    if (pdf.needsPassword()) {
+                        val ok = !password.isNullOrEmpty() && pdf.authenticatePassword(password)
+                        if (!ok) return@runCatching emptyList()
+                    }
+                    val total = pdf.countPages()
+                    for (pIdx in 0 until total) {
+                        val page = pdf.loadPage(pIdx)
+                        val pdfPage = page as? PDFPage
+                        try {
+                            val b = pdfPage?.bounds ?: continue
+                            val pw = max(1f, b.x1 - b.x0)
+                            val ph = max(1f, b.y1 - b.y0)
+                            val widgets = pdfPage.widgets ?: continue
+                            for (w in widgets) {
+                                if (w.fieldType == PDFWidget.TYPE_SIGNATURE) {
+                                    val r = runCatching { w.rect }.getOrNull() ?: continue
+                                    if ((r.x1 - r.x0) > 10f && (r.y1 - r.y0) > 10f) {
+                                        out.add(
+                                            DetectedSignatureWidget(
+                                                pageIndex = pIdx,
+                                                leftNorm = ((r.x0 - b.x0) / pw).coerceIn(0f, 1f),
+                                                topNorm = ((r.y0 - b.y0) / ph).coerceIn(0f, 1f),
+                                                rightNorm = ((r.x1 - b.x0) / pw).coerceIn(0f, 1f),
+                                                bottomNorm = ((r.y1 - b.y0) / ph).coerceIn(0f, 1f)
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        } finally {
+                            page.destroy()
+                        }
+                    }
+                } finally {
+                    pdf.destroy()
+                }
+                out
+            }.getOrDefault(emptyList())
+        }
+
+    suspend fun trustEmbeddedIssuerCa(pdfPath: String): Result<String> = withContext(ioDispatcher) {
+        runCatching {
+            val file = File(pdfPath)
+            val blocks = PdfSignatureBinaryParser.extractSignatureBlocksFromFile(file)
+            val block = blocks.firstOrNull() ?: error("No signature found in PDF.")
+            val outcomes = PdfSignatureBinaryParser.verifyCmsDetachedSignatureAllSigners(
+                file, block.byteRange, block.pkcs7DerBytes, block.subFilter
+            )
+            val outcome = outcomes.firstOrNull() ?: error("Could not read certificate chain.")
+            val embedded = outcome.embeddedCertificates
+            val targetCert = embedded.firstOrNull { it.subjectX500Principal == it.issuerX500Principal }
+                ?: embedded.firstOrNull { it.basicConstraints >= 0 }
+                ?: outcome.leafCertificate
+                ?: error("No certificate found in signature.")
+            val cn = extractCn(targetCert.subjectX500Principal.name)
+            val safeName = cn.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40).ifBlank { "issuer_ca" }
+            val dest = File(trustedCaDir, "$safeName.cer")
+            FileOutputStream(dest).use { it.write(targetCert.encoded) }
+            cn
+        }
+    }
+
+    private fun checkOnlineCrlRevocation(leaf: X509Certificate): String {
+        return runCatching {
+            val crlExt = leaf.getExtensionValue("2.5.29.31") ?: return "Not checked (no CRL URL)"
+            val text = String(crlExt, Charsets.ISO_8859_1)
+            val urlMatch = Regex("https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+").find(text)
+                ?: return "Not checked (no HTTP CRL)"
+            val conn = java.net.URL(urlMatch.value).openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 2500
+            conn.readTimeout = 2500
+            conn.requestMethod = "GET"
+            try {
+                if (conn.responseCode in 200..299) {
+                    val cf = CertificateFactory.getInstance("X.509")
+                    val crl = conn.inputStream.use { cf.generateCRL(it) as? java.security.cert.X509CRL }
+                    if (crl != null) {
+                        if (crl.isRevoked(leaf)) "REVOKED (CRL checked online)" else "Good (CRL checked online)"
+                    } else "Not checked (offline)"
+                } else "Not checked (CA unreachable)"
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault("Not checked (offline)")
+    }
+
     suspend fun findSignatureWidgetPlacement(
         pdfPath: String,
         signerName: String,
@@ -843,20 +946,28 @@ class PdfSignatureVerifier @Inject constructor(
         // Subtle matching light tint to cleanly mask only the unverified yellow '?' inside the widget rect
         c.drawColor(Color.parseColor("#E6EEF8"))
 
-        // Official-style green/blue checkmark watermark centered behind the signature text (just like Adobe Reader)
-        val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#6622C55E")
-            style = Paint.Style.STROKE
-            strokeWidth = 38f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
+        // Official Adobe/Foxit green checkmark with crisp black outline & subtle shadow
         val tickPath = Path().apply {
-            moveTo(210f, 190f)
-            lineTo(315f, 295f)
-            lineTo(525f, 70f)
+            moveTo(225f, 185f)
+            lineTo(315f, 285f)
+            lineTo(510f, 68f)
         }
-        c.drawPath(tickPath, tickPaint)
+        val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CC111827")
+            style = Paint.Style.STROKE
+            strokeWidth = 44f
+            strokeCap = Paint.Cap.SQUARE
+            strokeJoin = Paint.Join.MITER
+        }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#22C55E")
+            style = Paint.Style.STROKE
+            strokeWidth = 32f
+            strokeCap = Paint.Cap.SQUARE
+            strokeJoin = Paint.Join.MITER
+        }
+        c.drawPath(tickPath, outlinePaint)
+        c.drawPath(tickPath, fillPaint)
 
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#0F172A")

@@ -33,6 +33,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.offlinepdf.studio.core.pdf.AcroFieldKind
 import com.offlinepdf.studio.core.pdf.SignatureTrustStatus
 import com.offlinepdf.studio.core.pdf.VerifiedSignatureWidgetPlacement
+import com.offlinepdf.studio.core.pdf.DetectedSignatureWidget
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.ui.graphics.PathEffect
+import androidx.core.content.FileProvider
+import android.content.Intent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -170,6 +178,7 @@ private val EditorBarBg = Color(0xFF0E0F12)
 fun PdfEditorScreen(
     uriString: String,
     initialAction: String? = null,
+    startInReadMode: Boolean = false,
     onBackToViewer: () -> Unit,
     viewModel: PdfEditorViewModel = hiltViewModel()
 ) {
@@ -227,6 +236,28 @@ fun PdfEditorScreen(
     LaunchedEffect(state.pendingReadAloudText) {
         val txt = state.pendingReadAloudText ?: return@LaunchedEffect
         if (txt.isEmpty()) ttsHelper.stop() else ttsHelper.speak(txt)
+    }
+
+    LaunchedEffect(uriString, startInReadMode) {
+        viewModel.setReadMode(startInReadMode)
+    }
+
+    LaunchedEffect(state.pendingShareFilePath) {
+        val path = state.pendingShareFilePath ?: return@LaunchedEffect
+        runCatching {
+            val file = java.io.File(path)
+            if (file.exists()) {
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/pdf"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri("PDF", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(shareIntent, "Share PDF"))
+            }
+        }
+        viewModel.consumePendingShareFile()
     }
 
     LaunchedEffect(state.pendingPrintFilePath) {
@@ -322,25 +353,43 @@ fun PdfEditorScreen(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    IconButton(onClick = { viewModel.undo() }, enabled = state.canUndo, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = "Undo", tint = if (state.canUndo) Color.White else Color.DarkGray, modifier = Modifier.size(19.dp))
-                    }
-                    IconButton(onClick = { viewModel.redo() }, enabled = state.canRedo, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.AutoMirrored.Outlined.Redo, contentDescription = "Redo", tint = if (state.canRedo) Color.White else Color.DarkGray, modifier = Modifier.size(19.dp))
-                    }
-                    Surface(
-                        onClick = { savePdfLauncher.launch(viewModel.suggestedSaveFileName()) },
-                        shape = RoundedCornerShape(16.dp),
-                        color = EditorAccent,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    if (state.isReadMode) {
+                        Surface(
+                            onClick = { viewModel.setReadMode(false) },
+                            shape = RoundedCornerShape(16.dp),
+                            color = EditorAccent,
+                            modifier = Modifier.padding(horizontal = 4.dp)
                         ) {
-                            Icon(Icons.Outlined.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                            Text("Save", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Outlined.Edit, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                Text("Edit", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    } else {
+                        IconButton(onClick = { viewModel.undo() }, enabled = state.canUndo, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = "Undo", tint = if (state.canUndo) Color.White else Color.DarkGray, modifier = Modifier.size(19.dp))
+                        }
+                        IconButton(onClick = { viewModel.redo() }, enabled = state.canRedo, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.AutoMirrored.Outlined.Redo, contentDescription = "Redo", tint = if (state.canRedo) Color.White else Color.DarkGray, modifier = Modifier.size(19.dp))
+                        }
+                        Surface(
+                            onClick = { savePdfLauncher.launch(viewModel.suggestedSaveFileName()) },
+                            shape = RoundedCornerShape(16.dp),
+                            color = EditorAccent,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Outlined.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                Text("Save", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                     Box {
@@ -351,6 +400,38 @@ fun PdfEditorScreen(
                             expanded = editorToolsMenuExpanded,
                             onDismissRequest = { editorToolsMenuExpanded = false }
                         ) {
+                            if (state.isReadMode) {
+                                DropdownMenuItem(
+                                    text = { Text("Save to file") },
+                                    leadingIcon = { Icon(Icons.Outlined.Save, null) },
+                                    onClick = { editorToolsMenuExpanded = false; savePdfLauncher.launch(viewModel.suggestedSaveFileName()) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (state.invertPdfColors) "Theme: Night On" else "Theme") },
+                                    leadingIcon = { Icon(Icons.Outlined.DarkMode, null) },
+                                    onClick = { editorToolsMenuExpanded = false; viewModel.toggleInvertPdfTheme() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Bookmark") },
+                                    leadingIcon = { Icon(Icons.Outlined.BookmarkBorder, null) },
+                                    onClick = { editorToolsMenuExpanded = false; viewModel.openBookmarksSheet(true) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Verify Digital Sign") },
+                                    leadingIcon = { Icon(Icons.Outlined.VerifiedUser, null) },
+                                    onClick = { editorToolsMenuExpanded = false; viewModel.openSignatureVerifySheet() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Share") },
+                                    leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                                    onClick = { editorToolsMenuExpanded = false; viewModel.prepareShareCurrentPdf() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Info") },
+                                    leadingIcon = { Icon(Icons.Outlined.Info, null) },
+                                    onClick = { editorToolsMenuExpanded = false; viewModel.showInfoDialog(true) }
+                                )
+                            } else {
                             DropdownMenuItem(
                                 text = { Text("Organize Pages (In-Place)") },
                                 leadingIcon = { Icon(Icons.Outlined.GridView, null) },
@@ -436,6 +517,7 @@ fun PdfEditorScreen(
                                 leadingIcon = { Icon(Icons.Outlined.Image, null) },
                                 onClick = { editorToolsMenuExpanded = false; viewModel.showExportImagesDialog(true) }
                             )
+                            }
                         }
                     }
                 }
@@ -488,6 +570,7 @@ fun PdfEditorScreen(
                             selectedAnnotationId = state.selectedAnnotationId,
                             imageBitmaps = state.imageBitmaps,
                         verifiedWidgets = state.verifiedSignatureWidgets.filter { it.pageIndex == state.currentPage },
+                        detectedSigWidgets = state.detectedSignatureWidgets.filter { it.pageIndex == state.currentPage },
                             activeTool = state.activeTool,
                             activeColorArgb = state.activeColorArgb,
                             strokeWidthPt = state.strokeWidthPt,
@@ -502,6 +585,27 @@ fun PdfEditorScreen(
                         )
                     }
                     else -> Text(state.errorMessage ?: "Unable to render PDF", color = Color.LightGray)
+                }
+
+                // Foxit-style floating "Validate Signature" pill when user taps dotted signature widget
+                if (state.activeValidateWidget != null) {
+                    Surface(
+                        onClick = { viewModel.openSignatureVerifySheet() },
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xFF1F242D),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 18.dp)
+                    ) {
+                        Text(
+                            text = "Validate Signature",
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                        )
+                    }
                 }
 
                 // Floating Page Switcher Pill (< Page X / N >)
@@ -598,6 +702,7 @@ fun PdfEditorScreen(
                 }
             }
 
+            if (!state.isReadMode) {
             // 3. Contextual Property Strip (Colors + Stroke/Font Size + Re-draw Signature)
             val showColorBar = state.activeTool != PdfAnnotationTool.PAN && state.activeTool != PdfAnnotationTool.ERASER
             if (showColorBar) {
@@ -740,6 +845,7 @@ fun PdfEditorScreen(
                         EditorToolChip(Icons.Outlined.Layers, "+ Merge PDF", false) { mergePdfLauncher.launch(arrayOf("application/pdf")) }
                     }
                 }
+            }
             }
         }
 
@@ -1262,6 +1368,13 @@ fun PdfEditorScreen(
                         }
                     }
                 }
+                if (rep?.overallStatus == SignatureTrustStatus.INTACT_UNTRUSTED_CA) {
+                    Button(
+                        onClick = { viewModel.trustEmbeddedIssuerCaAndReverify() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("✓ Trust Issuer CA Offline (Official Green Tick)", maxLines = 1, softWrap = false) }
+                }
                 Button(
                     onClick = { pickCaCertLauncher.launch(arrayOf("*/*")) },
                     colors = ButtonDefaults.buttonColors(containerColor = EditorAccent),
@@ -1612,6 +1725,67 @@ fun PdfEditorScreen(
         )
     }
 
+    // v11.0: Bookmarks / Table of Contents Sheet
+    if (state.showBookmarksSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { viewModel.openBookmarksSheet(false) },
+            containerColor = EditorBarBg
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Bookmarks & Outline", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                if (state.outlineEntries.isEmpty()) {
+                    Text("This PDF has no embedded bookmarks.", color = Color.Gray, fontSize = 13.sp)
+                } else {
+                    LazyColumn(modifier = Modifier.height(280.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(state.outlineEntries) { entry ->
+                            Surface(
+                                onClick = {
+                                    viewModel.goToPage(entry.pageIndex)
+                                    viewModel.openBookmarksSheet(false)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFF1C1E24),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(entry.title, color = Color.White, fontSize = 13.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                                    Text("p.${entry.pageIndex + 1}", color = EditorAccent, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // v11.0: Clean Document Info Dialog
+    if (state.showInfoDialog) {
+        val sizeKb = (state.fileSizeBytes / 1024L).coerceAtLeast(1L)
+        val sizeLabel = if (sizeKb >= 1024L) String.format("%.2f MB", sizeKb / 1024.0) else "$sizeKb KB"
+        AlertDialog(
+            onDismissRequest = { viewModel.showInfoDialog(false) },
+            title = { Text("Document Info") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("File: ${state.documentTitle}", fontSize = 13.sp)
+                    Text("Pages: ${state.pageCount}", fontSize = 13.sp)
+                    Text("Size: $sizeLabel", fontSize = 13.sp)
+                    if (state.metadataInfo.title.isNotBlank()) Text("Title: ${state.metadataInfo.title}", fontSize = 12.5.sp)
+                    if (state.metadataInfo.author.isNotBlank()) Text("Author: ${state.metadataInfo.author}", fontSize = 12.5.sp)
+                    if (state.metadataInfo.creator.isNotBlank()) Text("Creator: ${state.metadataInfo.creator}", fontSize = 12.5.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick = { viewModel.showInfoDialog(false) }) { Text("Close") } }
+        )
+    }
+
     // Confirm Drawn Redaction Box Dialog
     if (state.pendingRedactBox != null) {
         var stripMetaBox by remember { mutableStateOf(true) }
@@ -1691,6 +1865,7 @@ private fun InteractivePdfAnnotationCanvas(
     selectedAnnotationId: String?,
     imageBitmaps: Map<String, android.graphics.Bitmap>,
     verifiedWidgets: List<VerifiedSignatureWidgetPlacement> = emptyList(),
+    detectedSigWidgets: List<DetectedSignatureWidget> = emptyList(),
     activeTool: PdfAnnotationTool,
     activeColorArgb: Int,
     strokeWidthPt: Float,
@@ -1861,23 +2036,47 @@ private fun InteractivePdfAnnotationCanvas(
             fun px(nx: Float) = imgRect.left + nx * imgRect.width
             fun py(ny: Float) = imgRect.top + ny * imgRect.height
 
-            // Official verified signature widget appearance (rendered automatically ONLY when cryptographically valid)
+            // Foxit-style subtle 1px dotted border around auto-detected signature widgets
+            detectedSigWidgets.forEach { sw ->
+                val sl = px(sw.leftNorm)
+                val st = py(sw.topNorm)
+                val swW = max(16f, (sw.rightNorm - sw.leftNorm) * imgRect.width)
+                val swH = max(12f, (sw.bottomNorm - sw.topNorm) * imgRect.height)
+                drawRect(
+                    color = Color(0xAA475569),
+                    topLeft = Offset(sl, st),
+                    size = Size(swW, swH),
+                    style = Stroke(
+                        width = 1.4.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                    )
+                )
+            }
+
+            // Official 4-state verified/invalid signature widget appearance (matches Adobe/Foxit green ✓ & red ✕)
             verifiedWidgets.forEach { w ->
                 val wl = px(w.leftNorm)
                 val wt = py(w.topNorm)
                 val ww = max(20f, (w.rightNorm - w.leftNorm) * imgRect.width)
                 val wh = max(14f, (w.bottomNorm - w.topNorm) * imgRect.height)
                 drawRect(Color(0xFFE6EEF8), Offset(wl, wt), Size(ww, wh))
-                val tickPath = Path().apply {
-                    moveTo(wl + ww * 0.28f, wt + wh * 0.52f)
-                    lineTo(wl + ww * 0.43f, wt + wh * 0.78f)
-                    lineTo(wl + ww * 0.74f, wt + wh * 0.20f)
+                val isInvalid = w.status == SignatureTrustStatus.MODIFIED_OR_EXPIRED
+                if (isInvalid) {
+                    val x1 = wl + ww * 0.32f; val x2 = wl + ww * 0.68f
+                    val y1 = wt + wh * 0.22f; val y2 = wt + wh * 0.78f
+                    drawLine(Color(0xCC111827), Offset(x1, y1), Offset(x2, y2), strokeWidth = max(6f, wh * 0.14f), cap = StrokeCap.Square)
+                    drawLine(Color(0xCC111827), Offset(x2, y1), Offset(x1, y2), strokeWidth = max(6f, wh * 0.14f), cap = StrokeCap.Square)
+                    drawLine(Color(0xFFEF4444), Offset(x1, y1), Offset(x2, y2), strokeWidth = max(4f, wh * 0.095f), cap = StrokeCap.Square)
+                    drawLine(Color(0xFFEF4444), Offset(x2, y1), Offset(x1, y2), strokeWidth = max(4f, wh * 0.095f), cap = StrokeCap.Square)
+                } else {
+                    val tickPath = Path().apply {
+                        moveTo(wl + ww * 0.30f, wt + wh * 0.52f)
+                        lineTo(wl + ww * 0.44f, wt + wh * 0.78f)
+                        lineTo(wl + ww * 0.72f, wt + wh * 0.20f)
+                    }
+                    drawPath(tickPath, Color(0xCC111827), style = Stroke(width = max(6f, wh * 0.135f), cap = StrokeCap.Square, join = StrokeJoin.Miter))
+                    drawPath(tickPath, Color(0xFF22C55E), style = Stroke(width = max(4f, wh * 0.095f), cap = StrokeCap.Square, join = StrokeJoin.Miter))
                 }
-                drawPath(
-                    path = tickPath,
-                    color = Color(0x6622C55E),
-                    style = Stroke(width = max(4f, wh * 0.11f), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
                 drawContext.canvas.nativeCanvas.apply {
                     val tp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                         color = android.graphics.Color.parseColor("#0F172A")
@@ -1887,7 +2086,7 @@ private fun InteractivePdfAnnotationCanvas(
                         color = android.graphics.Color.parseColor("#111827")
                         textSize = (wh * 0.095f).coerceIn(8f, 22f)
                     }
-                    drawText("Signature Valid", wl + ww * 0.04f, wt + wh * 0.26f, tp)
+                    drawText(if (isInvalid) "Signature invalid" else "Signature valid", wl + ww * 0.04f, wt + wh * 0.26f, tp)
                     drawText("Digitally signed by", wl + ww * 0.04f, wt + wh * 0.48f, bp)
                     drawText(w.signerName.take(34), wl + ww * 0.04f, wt + wh * 0.62f, bp)
                     val cleanDate = w.signingTime.substringBefore(" (").take(32)

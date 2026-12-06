@@ -19,6 +19,10 @@ import com.offlinepdf.studio.core.ocr.TesseractOcrEngine
 import com.offlinepdf.studio.core.pdf.PdfMetadataInfo
 import com.offlinepdf.studio.core.pdf.PdfSignatureInspectionItem
 import com.offlinepdf.studio.core.pdf.PdfSignatureVerificationReport
+import kotlinx.coroutines.Job
+import com.offlinepdf.studio.core.pdf.SignatureTrustStatus
+import com.offlinepdf.studio.core.pdf.PdfOutlineEntry
+import com.offlinepdf.studio.core.pdf.DetectedSignatureWidget
 import com.offlinepdf.studio.core.pdf.VerifiedSignatureWidgetPlacement
 import com.offlinepdf.studio.core.pdf.PdfSignatureVerifier
 import com.offlinepdf.studio.core.ocr.OcrLanguageStatus
@@ -132,6 +136,15 @@ data class PdfEditorUiState(
     val pendingReadAloudText: String? = null,
     val pageTextBlocks: List<ExistingPdfTextBlock> = emptyList(),
     val editingExistingBlock: ExistingPdfTextBlock? = null,
+    val isReadMode: Boolean = false,
+    val invertPdfColors: Boolean = false,
+    val showBookmarksSheet: Boolean = false,
+    val outlineEntries: List<PdfOutlineEntry> = emptyList(),
+    val showInfoDialog: Boolean = false,
+    val fileSizeBytes: Long = 0L,
+    val detectedSignatureWidgets: List<DetectedSignatureWidget> = emptyList(),
+    val activeValidateWidget: DetectedSignatureWidget? = null,
+    val pendingShareFilePath: String? = null,
     val ocrLangStatus: OcrLanguageStatus = OcrLanguageStatus(engAvailable = false, hinAvailable = false),
     val selectedAnnotationId: String? = null,
     val editingTextId: String? = null,
@@ -170,6 +183,7 @@ class PdfEditorViewModel @Inject constructor(
     private var workingDraftFile: File? = null
     private var activePassword: String? = null
     private var loadedUri: String? = null
+    private var renderJob: Job? = null
     private val pageBitmapCache = object : LinkedHashMap<Int, Pair<Float, Bitmap>>(6, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Pair<Float, Bitmap>>?): Boolean = size > 5
     }
@@ -322,44 +336,72 @@ class PdfEditorViewModel @Inject constructor(
     private fun renderPage(pageIndex: Int) {
         val handle = activeHandle ?: return
         if (pageIndex !in 0 until handle.pageCount) return
-        viewModelScope.launch {
-            val cached = synchronized(pageBitmapCache) { pageBitmapCache[pageIndex] }
-            val (ratio, bmp) = if (cached != null) {
-                cached
+        val invert = _uiState.value.invertPdfColors
+        renderJob?.cancel()
+        renderJob = viewModelScope.launch {
+            val cacheKey = if (invert) -(pageIndex + 1) else pageIndex
+            val cached = synchronized(pageBitmapCache) { pageBitmapCache[cacheKey] }
+            if (cached != null) {
+                _uiState.update {
+                    it.copy(
+                        currentPage = pageIndex,
+                        currentPageAspectRatio = cached.first,
+                        currentPageBitmap = cached.second,
+                        activeValidateWidget = null
+                    )
+                }
             } else {
-                withContext(ioDispatcher) {
+                // Stage 1: ultra-fast 540px preview (~8ms) for lag-free scrolling
+                val (ratio, fastBmp) = withContext(ioDispatcher) {
                     val sz = handle.getPageSize(pageIndex)
                     val r = (sz.widthPt / sz.heightPt.coerceAtLeast(1f)).coerceIn(0.45f, 2.2f)
-                    val b = handle.renderPage(pageIndex, targetWidthPx = 1440, rotationDegrees = 0, invertColors = false)
-                    synchronized(pageBitmapCache) { pageBitmapCache[pageIndex] = r to b }
+                    val b = handle.renderPage(pageIndex, targetWidthPx = 540, rotationDegrees = 0, invertColors = invert)
                     r to b
                 }
+                _uiState.update {
+                    it.copy(
+                        currentPage = pageIndex,
+                        currentPageAspectRatio = ratio,
+                        currentPageBitmap = fastBmp,
+                        activeValidateWidget = null
+                    )
+                }
+                // Stage 2: crisp 1440px upgrade
+                val crispBmp = withContext(ioDispatcher) {
+                    handle.renderPage(pageIndex, targetWidthPx = 1440, rotationDegrees = 0, invertColors = invert)
+                }
+                synchronized(pageBitmapCache) { pageBitmapCache[cacheKey] = ratio to crispBmp }
+                _uiState.update {
+                    if (it.currentPage == pageIndex) it.copy(currentPageBitmap = crispBmp) else it
+                }
             }
-            _uiState.update {
-                it.copy(
-                    currentPage = pageIndex,
-                    currentPageAspectRatio = ratio,
-                    currentPageBitmap = bmp
-                )
-            }
-            // Background prefetch adjacent pages for 0ms page flip on 90Hz display
+            // Prefetch adjacent pages in background
             listOf(pageIndex + 1, pageIndex - 1).forEach { adj ->
-                if (adj in 0 until handle.pageCount && synchronized(pageBitmapCache) { !pageBitmapCache.containsKey(adj) }) {
+                val adjKey = if (invert) -(adj + 1) else adj
+                if (adj in 0 until handle.pageCount && synchronized(pageBitmapCache) { !pageBitmapCache.containsKey(adjKey) }) {
                     viewModelScope.launch(ioDispatcher) {
                         runCatching {
                             val sz = handle.getPageSize(adj)
                             val r = (sz.widthPt / sz.heightPt.coerceAtLeast(1f)).coerceIn(0.45f, 2.2f)
-                            val b = handle.renderPage(adj, targetWidthPx = 1440, rotationDegrees = 0, invertColors = false)
-                            synchronized(pageBitmapCache) { pageBitmapCache[adj] = r to b }
+                            val b = handle.renderPage(adj, targetWidthPx = 1440, rotationDegrees = 0, invertColors = invert)
+                            synchronized(pageBitmapCache) { pageBitmapCache[adjKey] = r to b }
                         }
                     }
                 }
             }
-            // Extract selectable existing text blocks for Adobe-style tap-to-edit existing paragraphs
+            // Load existing text blocks only when in Edit Mode + Text tool, and detect signature widgets once
             val draftPath = workingDraftFile?.absolutePath
             if (draftPath != null) {
-                val blocks = existingTextEngine.extractTextBlocks(draftPath, pageIndex, activePassword).getOrDefault(emptyList())
-                _uiState.update { if (it.currentPage == pageIndex) it.copy(pageTextBlocks = blocks) else it }
+                if (_uiState.value.detectedSignatureWidgets.isEmpty()) {
+                    val sigs = signatureVerifier.findAllSignatureWidgets(draftPath, activePassword)
+                    if (sigs.isNotEmpty()) {
+                        _uiState.update { it.copy(detectedSignatureWidgets = sigs) }
+                    }
+                }
+                if (!_uiState.value.isReadMode) {
+                    val blocks = existingTextEngine.extractTextBlocks(draftPath, pageIndex, activePassword).getOrDefault(emptyList())
+                    _uiState.update { if (it.currentPage == pageIndex) it.copy(pageTextBlocks = blocks) else it }
+                }
             }
         }
     }
@@ -519,6 +561,22 @@ class PdfEditorViewModel @Inject constructor(
 
     fun onCanvasTap(point: PdfNormPoint) {
         val s = _uiState.value
+        // Foxit-style tap on auto-detected dotted signature widget -> show floating "Validate Signature" pill
+        val hitSig = s.detectedSignatureWidgets.firstOrNull { w ->
+            w.pageIndex == s.currentPage &&
+                point.x in w.leftNorm..w.rightNorm &&
+                point.y in w.topNorm..w.bottomNorm
+        }
+        if (hitSig != null) {
+            _uiState.update { it.copy(activeValidateWidget = hitSig, isFocusMode = false) }
+            return
+        } else if (s.activeValidateWidget != null) {
+            _uiState.update { it.copy(activeValidateWidget = null) }
+        }
+        if (s.isReadMode) {
+            _uiState.update { it.copy(isFocusMode = !it.isFocusMode) }
+            return
+        }
         when (s.activeTool) {
             PdfAnnotationTool.ERASER -> {
                 val hit = s.currentPageAnnotations.lastOrNull { PdfAnnotationCoordinateMath.hitTest(it, point.x, point.y) }
@@ -1312,15 +1370,15 @@ class PdfEditorViewModel @Inject constructor(
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Inspecting digital signatures...") }
             val cas = signatureVerifier.listImportedTrustedCaNames()
             val report = signatureVerifier.inspectPdfSignatures(draft.absolutePath, _uiState.value.documentTitle).getOrNull()
-            val validSig = report?.signatures?.firstOrNull { it.cryptographicHashValid }
-            val placements = if (validSig != null) {
+            val primarySig = report?.signatures?.firstOrNull()
+            val placements = if (primarySig != null && (primarySig.status == SignatureTrustStatus.VERIFIED_TRUSTED || primarySig.status == SignatureTrustStatus.VERIFIED_REVISED_AFTER_SIGNING || primarySig.status == SignatureTrustStatus.MODIFIED_OR_EXPIRED)) {
                 listOfNotNull(
                     signatureVerifier.findSignatureWidgetPlacement(
                         pdfPath = draft.absolutePath,
-                        signerName = validSig.signerName,
-                        signingTime = validSig.signingTime,
+                        signerName = primarySig.signerName,
+                        signingTime = primarySig.signingTime,
                         password = activePassword
-                    )
+                    )?.copy(status = primarySig.status)
                 )
             } else emptyList()
             _uiState.update {
@@ -1878,6 +1936,85 @@ class PdfEditorViewModel @Inject constructor(
             } else {
                 runCatching { tmp.delete() }
                 _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Failed to edit paragraph.") }
+            }
+        }
+    }
+
+    // ---- v11.0: 3-Section Unified Workspace (Read Mode <-> Edit Mode), Strict 6-Item Menu & Foxit Validation ----
+    fun setReadMode(readMode: Boolean) {
+        _uiState.update {
+            it.copy(
+                isReadMode = readMode,
+                activeTool = if (readMode) PdfAnnotationTool.PAN else it.activeTool,
+                selectedAnnotationId = if (readMode) null else it.selectedAnnotationId,
+                isFocusMode = false
+            )
+        }
+        if (!readMode) {
+            val draftPath = workingDraftFile?.absolutePath ?: return
+            val pageIdx = _uiState.value.currentPage
+            viewModelScope.launch {
+                val blocks = existingTextEngine.extractTextBlocks(draftPath, pageIdx, activePassword).getOrDefault(emptyList())
+                _uiState.update { if (it.currentPage == pageIdx) it.copy(pageTextBlocks = blocks) else it }
+            }
+        }
+    }
+
+    fun toggleInvertPdfTheme() {
+        _uiState.update { it.copy(invertPdfColors = !it.invertPdfColors) }
+        synchronized(pageBitmapCache) { pageBitmapCache.clear() }
+        renderPage(_uiState.value.currentPage)
+    }
+
+    fun openBookmarksSheet(show: Boolean) {
+        if (!show) {
+            _uiState.update { it.copy(showBookmarksSheet = false) }
+            return
+        }
+        val handle = activeHandle
+        viewModelScope.launch {
+            val entries = withContext(ioDispatcher) { runCatching { handle?.getOutline().orEmpty() }.getOrDefault(emptyList()) }
+            _uiState.update { it.copy(outlineEntries = entries, showBookmarksSheet = true) }
+        }
+    }
+
+    fun showInfoDialog(show: Boolean) {
+        val draft = workingDraftFile
+        if (show && draft != null) {
+            viewModelScope.launch {
+                val meta = toolsEngine.readMetadata(draft.absolutePath, activePassword).getOrDefault(PdfMetadataInfo())
+                _uiState.update { it.copy(metadataInfo = meta, fileSizeBytes = draft.length(), showInfoDialog = true) }
+            }
+        } else {
+            _uiState.update { it.copy(showInfoDialog = false) }
+        }
+    }
+
+    fun prepareShareCurrentPdf() {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            flushPendingAnnotationsIntoDraft()
+            val shareDir = File(context.cacheDir, "shared_pdfs").apply { mkdirs() }
+            val safeName = _uiState.value.documentTitle.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Document.pdf" }
+            val finalName = if (safeName.endsWith(".pdf", ignoreCase = true)) safeName else "$safeName.pdf"
+            val dest = File(shareDir, finalName)
+            withContext(ioDispatcher) { draft.copyTo(dest, overwrite = true) }
+            _uiState.update { it.copy(pendingShareFilePath = dest.absolutePath) }
+        }
+    }
+
+    fun consumePendingShareFile() = _uiState.update { it.copy(pendingShareFilePath = null) }
+
+    fun trustEmbeddedIssuerCaAndReverify() {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Trusting issuer CA offline...") }
+            val res = signatureVerifier.trustEmbeddedIssuerCa(draft.absolutePath)
+            res.onSuccess { cn ->
+                _uiState.update { it.copy(statusMessage = "Trusted CA: $cn") }
+                openSignatureVerifySheet()
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = err.localizedMessage ?: "Could not trust issuer CA.") }
             }
         }
     }

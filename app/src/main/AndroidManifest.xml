@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Camera permission only for offline document scanning. Still zero internet & zero broad storage permissions. -->
+    <!-- Camera for document scanning; INTERNET strictly for read-only PKI (OCSP/CRL/AIA) digital signature verification & optional OCR packs. Zero ads, zero analytics, zero file uploads. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
