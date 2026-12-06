@@ -160,7 +160,6 @@ class MuPdfAnnotationEngine @Inject constructor(
                     annot.setRect(Rect(px - 10f, py - 10f, px + 14f, py + 14f))
                     annot.setColor(rgb)
                     annot.setIcon("Comment")
-                    runCatching { annot.javaClass.getMethod("setQuadding", Int::class.javaPrimitiveType).invoke(annot, item.alignment.coerceIn(0, 2)) }
                     annot.setContents(item.text)
                     annot.setAuthor("Aura PDF Editz")
                     annot.update()
@@ -183,6 +182,7 @@ class MuPdfAnnotationEngine @Inject constructor(
                         annot.setColor(PdfAnnotationCoordinateMath.argbToRgbFloats(item.bgColorArgb))
                     }
                     annot.setOpacity(item.opacity.coerceIn(0.1f, 1.0f))
+                    runCatching { annot.javaClass.getMethod("setQuadding", Int::class.javaPrimitiveType).invoke(annot, item.alignment.coerceIn(0, 2)) }
                     annot.setContents(item.text)
                     annot.setAuthor("Aura PDF Editz")
                     annot.update()

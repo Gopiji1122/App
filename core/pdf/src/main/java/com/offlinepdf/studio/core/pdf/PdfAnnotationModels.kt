@@ -99,12 +99,12 @@ sealed interface PdfEditAnnotation {
         val fontSizePt: Float = 14f,
         val isBold: Boolean = false,
         val isItalic: Boolean = false,
-        val isUnderline: Boolean = false,
-        val fontFamily: String = "Sans",
-        val alignment: Int = 0,
         val bgColorArgb: Int = 0,
         val rotationDeg: Float = 0f,
-        val opacity: Float = 1.0f
+        val opacity: Float = 1.0f,
+        val isUnderline: Boolean = false,
+        val fontFamily: String = "Sans",
+        val alignment: Int = 0
     ) : PdfEditAnnotation
 
     data class ImageStamp(

@@ -759,7 +759,7 @@ class PdfSignatureVerifier @Inject constructor(
         return runCatching {
             val crlExt = leaf.getExtensionValue("2.5.29.31") ?: return "Not checked (no CRL URL)"
             val text = String(crlExt, Charsets.ISO_8859_1)
-            val urlMatch = Regex("https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+").find(text)
+            val urlMatch = Regex("""https?://[^\s\x00-\x1F"<>]+""").find(text)
                 ?: return "Not checked (no HTTP CRL)"
             val conn = java.net.URL(urlMatch.value).openConnection() as java.net.HttpURLConnection
             conn.connectTimeout = 2500
