@@ -779,6 +779,135 @@ class PdfSignatureVerifier @Inject constructor(
         }.getOrDefault("Not checked (offline)")
     }
 
+    /**
+     * Scans ALL pages and ALL /FT /Sig widgets (never stops at page 1 or widget 1!).
+     * Detects which widgets actually contain the unverified yellow '?' appearance so clean
+     * text-only eSign seals (e.g. "eSigned document: ...") are NOT covered up, while EVERY
+     * yellow '?' "Signature Not Verified" widget across all pages (e.g. all 27 pages) gets
+     * the official Green ✓ "Signature valid" (or Red ✕ "Signature invalid") appearance!
+     */
+    suspend fun findAllVerifiedWidgetPlacements(
+        pdfPath: String,
+        signatures: List<PdfSignatureInspectionItem>,
+        password: String? = null
+    ): List<VerifiedSignatureWidgetPlacement> = withContext(ioDispatcher) {
+        if (signatures.isEmpty()) return@withContext emptyList()
+        runCatching {
+            val doc = Document.openDocument(pdfPath)
+            val pdf = doc as? PDFDocument ?: run { doc.destroy(); return@runCatching emptyList() }
+            val out = mutableListOf<VerifiedSignatureWidgetPlacement>()
+            try {
+                if (pdf.needsPassword()) {
+                    val ok = !password.isNullOrEmpty() && pdf.authenticatePassword(password)
+                    if (!ok) return@runCatching emptyList()
+                }
+                val total = pdf.countPages()
+                for (pIdx in 0 until total) {
+                    val page = pdf.loadPage(pIdx)
+                    val pdfPage = page as? PDFPage
+                    try {
+                        val b = pdfPage?.bounds ?: continue
+                        val pw = max(1f, b.x1 - b.x0)
+                        val ph = max(1f, b.y1 - b.y0)
+                        val sigWidgets = (pdfPage.widgets ?: continue).filter { w ->
+                            w.fieldType == PDFWidget.TYPE_SIGNATURE &&
+                                runCatching {
+                                    val r = w.rect
+                                    (r.x1 - r.x0) > 10f && (r.y1 - r.y0) > 10f
+                                }.getOrDefault(false)
+                        }
+                        if (sigWidgets.isEmpty()) continue
+
+                        // Render a tiny low-res thumbnail of this page once to detect which widgets have the yellow '?' icon
+                        val thumbBmp = renderTinyPageForYellowCheck(pdfPage, pw, ph)
+                        try {
+                            sigWidgets.forEachIndexed { wIdx, w ->
+                                val r = w.rect
+                                val lNorm = ((r.x0 - b.x0) / pw).coerceIn(0f, 1f)
+                                val tNorm = ((r.y0 - b.y0) / ph).coerceIn(0f, 1f)
+                                val rNorm = ((r.x1 - b.x0) / pw).coerceIn(0f, 1f)
+                                val bNorm = ((r.y1 - b.y0) / ph).coerceIn(0f, 1f)
+
+                                val hasYellowQuestion = thumbBmp != null && hasYellowQuestionPixels(thumbBmp, lNorm, tNorm, rNorm, bNorm)
+                                // Skip clean non-'?' text seals when multiple widgets exist on a page
+                                if (sigWidgets.size > 1 && !hasYellowQuestion) return@forEachIndexed
+
+                                // Match the right signature item (preferring matching label or non-eSign corporate signer for '?' widgets)
+                                val label = runCatching { w.label }.getOrNull().orEmpty()
+                                val matchedSig = signatures.firstOrNull { s ->
+                                    label.isNotBlank() && s.signerName.contains(label, ignoreCase = true)
+                                } ?: if (hasYellowQuestion && signatures.size > 1) {
+                                    signatures.last()
+                                } else {
+                                    signatures[wIdx % signatures.size]
+                                }
+
+                                if (matchedSig.status == SignatureTrustStatus.VERIFIED_TRUSTED ||
+                                    matchedSig.status == SignatureTrustStatus.VERIFIED_REVISED_AFTER_SIGNING ||
+                                    matchedSig.status == SignatureTrustStatus.MODIFIED_OR_EXPIRED
+                                ) {
+                                    out.add(
+                                        VerifiedSignatureWidgetPlacement(
+                                            pageIndex = pIdx,
+                                            leftNorm = lNorm,
+                                            topNorm = tNorm,
+                                            rightNorm = rNorm,
+                                            bottomNorm = bNorm,
+                                            signerName = matchedSig.signerName,
+                                            signingTime = matchedSig.signingTime,
+                                            status = matchedSig.status
+                                        )
+                                    )
+                                }
+                            }
+                        } finally {
+                            thumbBmp?.recycle()
+                        }
+                    } finally {
+                        page.destroy()
+                    }
+                }
+            } finally {
+                pdf.destroy()
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    private fun renderTinyPageForYellowCheck(page: PDFPage, pw: Float, ph: Float): Bitmap? {
+        return runCatching {
+            val scale = (420f / max(pw, ph)).coerceIn(0.2f, 1.0f)
+            val ctm = com.artifex.mupdf.fitz.Matrix(scale, scale)
+            com.artifex.mupdf.fitz.android.AndroidDrawDevice.drawPage(page, ctm)
+        }.getOrNull()
+    }
+
+    private fun hasYellowQuestionPixels(bmp: Bitmap, lNorm: Float, tNorm: Float, rNorm: Float, bNorm: Float): Boolean {
+        val x0 = (lNorm * bmp.width).toInt().coerceIn(0, bmp.width - 1)
+        val x1 = (rNorm * bmp.width).toInt().coerceIn(x0 + 1, bmp.width)
+        val y0 = (tNorm * bmp.height).toInt().coerceIn(0, bmp.height - 1)
+        val y1 = (bNorm * bmp.height).toInt().coerceIn(y0 + 1, bmp.height)
+        var yellowHits = 0
+        var y = y0
+        while (y < y1) {
+            var x = x0
+            while (x < x1) {
+                val c = bmp.getPixel(x, y)
+                val r = Color.red(c)
+                val g = Color.green(c)
+                val b = Color.blue(c)
+                // Bright yellow '?' icon pixels (high R & G, low B)
+                if (r > 195 && g > 175 && b < 130 && (r - b) > 70) {
+                    yellowHits++
+                    if (yellowHits >= 8) return true
+                }
+                x += 2
+            }
+            y += 2
+        }
+        return false
+    }
+
     suspend fun findSignatureWidgetPlacement(
         pdfPath: String,
         signerName: String,
@@ -878,44 +1007,49 @@ class PdfSignatureVerifier @Inject constructor(
                     val page = pdf.loadPage(pIdx)
                     val pdfPage = page as? PDFPage
                     try {
-                        val widgets = pdfPage?.widgets ?: continue
-                        val sigWidget = widgets.firstOrNull { w ->
+                        val b = pdfPage?.bounds ?: continue
+                        val pw = max(1f, b.x1 - b.x0)
+                        val ph = max(1f, b.y1 - b.y0)
+                        val sigWidgets = (pdfPage.widgets ?: continue).filter { w ->
                             w.fieldType == PDFWidget.TYPE_SIGNATURE &&
                                 runCatching {
                                     val r = w.rect
                                     (r.x1 - r.x0) > 10f && (r.y1 - r.y0) > 10f
                                 }.getOrDefault(false)
                         }
-                        if (sigWidget != null) {
-                            targetPageIdx = pIdx
-                            targetRect = sigWidget.rect
-                            break
-                        }
-                    } finally {
-                        page.destroy()
-                    }
-                }
-
-                if (targetPageIdx >= 0 && targetRect != null) {
-                    stampedPage = targetPageIdx
-                    val page = pdf.loadPage(targetPageIdx)
-                    val pdfPage = page as? PDFPage ?: error("Page cannot be prepared for print.")
-                    try {
-                        val img = Image(badgePng.absolutePath)
-                        val annot = pdfPage.createAnnotation(PDFAnnotation.TYPE_STAMP)
+                        if (sigWidgets.isEmpty()) continue
+                        val thumbBmp = renderTinyPageForYellowCheck(pdfPage, pw, ph)
                         try {
-                            annot.setRect(targetRect)
-                            annot.setStampImage(img)
-                            annot.update()
+                            for (w in sigWidgets) {
+                                val r = w.rect
+                                val lNorm = ((r.x0 - b.x0) / pw).coerceIn(0f, 1f)
+                                val tNorm = ((r.y0 - b.y0) / ph).coerceIn(0f, 1f)
+                                val rNorm = ((r.x1 - b.x0) / pw).coerceIn(0f, 1f)
+                                val bNorm = ((r.y1 - b.y0) / ph).coerceIn(0f, 1f)
+                                val hasYellow = thumbBmp != null && hasYellowQuestionPixels(thumbBmp, lNorm, tNorm, rNorm, bNorm)
+                                if (sigWidgets.size > 1 && !hasYellow) continue
+                                val img = Image(badgePng.absolutePath)
+                                val annot = pdfPage.createAnnotation(PDFAnnotation.TYPE_STAMP)
+                                try {
+                                    annot.setRect(r)
+                                    annot.setStampImage(img)
+                                    annot.update()
+                                    stampedPage = pIdx
+                                } finally {
+                                    annot.destroy()
+                                    img.destroy()
+                                }
+                            }
                         } finally {
-                            annot.destroy()
-                            img.destroy()
+                            thumbBmp?.recycle()
                         }
                     } finally {
                         page.destroy()
                     }
                 }
 
+                // CRITICAL FOR ANDROID PRINT: bake annotations into page content stream so Print Spooler ALWAYS renders the green tick!
+                runCatching { pdf.bake(true, false) }
                 val outFile = File(outputPath).apply { parentFile?.mkdirs() }
                 val tmp = File(outFile.parentFile, "${outFile.name}.tmp")
                 pdf.save(tmp.absolutePath, "decrypt,garbage=deduplicate,compress")
@@ -985,7 +1119,14 @@ class PdfSignatureVerifier @Inject constructor(
         c.drawText("Digitally signed by", x, 168f, bodyPaint)
         c.drawText(signerName.take(36), x, 212f, bodyPaint)
         val cleanTime = signingTime.substringBefore(" (").take(36)
-        c.drawText("Date: $cleanTime", x, 258f, bodyPaint)
+        c.drawText("Date: $cleanTime", x, 256f, bodyPaint)
+        val verifiedOnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#111827")
+            textSize = 24f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        }
+        val todayStr = SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date())
+        c.drawText("Verified on: $todayStr", x, 302f, verifiedOnPaint)
 
         return bmp
     }

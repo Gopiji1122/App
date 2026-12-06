@@ -1377,15 +1377,11 @@ class PdfEditorViewModel @Inject constructor(
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Inspecting digital signatures...") }
             val cas = signatureVerifier.listImportedTrustedCaNames()
             val report = signatureVerifier.inspectPdfSignatures(draft.absolutePath, _uiState.value.documentTitle).getOrNull()
-            val primarySig = report?.signatures?.firstOrNull()
-            val placements = if (primarySig != null && (primarySig.status == SignatureTrustStatus.VERIFIED_TRUSTED || primarySig.status == SignatureTrustStatus.VERIFIED_REVISED_AFTER_SIGNING || primarySig.status == SignatureTrustStatus.MODIFIED_OR_EXPIRED)) {
-                listOfNotNull(
-                    signatureVerifier.findSignatureWidgetPlacement(
-                        pdfPath = draft.absolutePath,
-                        signerName = primarySig.signerName,
-                        signingTime = primarySig.signingTime,
-                        password = activePassword
-                    )?.copy(status = primarySig.status)
+            val placements = if (report != null && report.signatures.isNotEmpty()) {
+                signatureVerifier.findAllVerifiedWidgetPlacements(
+                    pdfPath = draft.absolutePath,
+                    signatures = report.signatures,
+                    password = activePassword
                 )
             } else emptyList()
             _uiState.update {
