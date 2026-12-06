@@ -131,7 +131,6 @@ data class PdfEditorUiState(
     val pendingPrintFilePath: String? = null,
     val showOpenPasswordDialog: Boolean = false,
     val openPasswordError: String? = null,
-    val isFocusMode: Boolean = false,
     val isReadingAloud: Boolean = false,
     val pendingReadAloudText: String? = null,
     val pageTextBlocks: List<ExistingPdfTextBlock> = emptyList(),
@@ -575,13 +574,13 @@ class PdfEditorViewModel @Inject constructor(
                 point.y in w.topNorm..w.bottomNorm
         }
         if (hitSig != null) {
-            _uiState.update { it.copy(activeValidateWidget = hitSig, isFocusMode = false) }
+            _uiState.update { it.copy(activeValidateWidget = hitSig) }
             return
         } else if (s.activeValidateWidget != null) {
             _uiState.update { it.copy(activeValidateWidget = null) }
         }
         if (s.isReadMode) {
-            _uiState.update { it.copy(isFocusMode = !it.isFocusMode) }
+            /* clean tap */
             return
         }
         when (s.activeTool) {
@@ -1399,7 +1398,14 @@ class PdfEditorViewModel @Inject constructor(
     fun closeSignatureVerifySheet() = _uiState.update { it.copy(showSignatureVerifySheet = false) }
 
     fun printVerifiedPdfCopy(sig: PdfSignatureInspectionItem) {
-        if (!sig.cryptographicHashValid) return
+        val isTrusted = sig.status == SignatureTrustStatus.VERIFIED_TRUSTED ||
+            sig.status == SignatureTrustStatus.VERIFIED_REVISED_AFTER_SIGNING
+        if (!isTrusted) {
+            _uiState.update {
+                it.copy(errorMessage = "Trust or import the Root CA certificate first to unlock the Green Verified Tick.")
+            }
+            return
+        }
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             _uiState.update {
@@ -1410,11 +1416,16 @@ class PdfEditorViewModel @Inject constructor(
                 )
             }
             val printCopy = File(context.cacheDir, "verified_print_${System.currentTimeMillis()}.pdf")
+            val allTrusted = _uiState.value.signatureReport?.signatures?.filter {
+                it.status == SignatureTrustStatus.VERIFIED_TRUSTED ||
+                    it.status == SignatureTrustStatus.VERIFIED_REVISED_AFTER_SIGNING
+            }.orEmpty()
+            val effectiveSig = if (allTrusted.size > 1) allTrusted.last() else sig
             val res = signatureVerifier.createVerifiedPrintOnlyPdf(
                 sourcePath = draft.absolutePath,
                 outputPath = printCopy.absolutePath,
-                signerName = sig.signerName,
-                signingTime = sig.signingTime,
+                signerName = effectiveSig.signerName,
+                signingTime = effectiveSig.signingTime,
                 password = activePassword
             )
             if (res.isSuccess && printCopy.exists()) {
@@ -1950,7 +1961,6 @@ class PdfEditorViewModel @Inject constructor(
                 isReadMode = readMode,
                 activeTool = if (readMode) PdfAnnotationTool.PAN else it.activeTool,
                 selectedAnnotationId = if (readMode) null else it.selectedAnnotationId,
-                isFocusMode = false
             )
         }
         if (!readMode) {

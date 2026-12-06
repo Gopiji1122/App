@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 44
-        versionName = "11.1.2-pro-complete"
+        versionCode = 47
+        versionName = "11.1.5-pro-complete"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")
@@ -90,10 +90,8 @@ dependencies {
     implementation(project(":core:ocr"))
 
     implementation(project(":feature:home"))
-    implementation(project(":feature:files"))
     implementation(project(":feature:reader"))
     implementation(project(":feature:scanner"))
-    implementation(project(":feature:tools"))
     implementation(project(":feature:settings"))
 
     implementation(libs.androidx.core.ktx)

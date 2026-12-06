@@ -2305,9 +2305,10 @@ private fun PagePreviewImage(
     val bmp by produceState<Bitmap?>(initialValue = null, path, revision) {
         value = withContext(Dispatchers.IO) { decodeForUi(path, 1600) }
     }
-    if (bmp != null) {
+    val loadedBmp = bmp
+    if (loadedBmp != null) {
         Image(
-            bitmap = bmp!!.asImageBitmap(),
+            bitmap = loadedBmp.asImageBitmap(),
             contentDescription = "Scanned Page",
             contentScale = ContentScale.Fit,
             colorFilter = colorFilter,
@@ -2325,9 +2326,10 @@ private fun PageThumbnailImage(path: String, revision: Int, modifier: Modifier =
     val bmp by produceState<Bitmap?>(initialValue = null, path, revision) {
         value = withContext(Dispatchers.IO) { decodeForUi(path, 320) }
     }
-    if (bmp != null) {
+    val loadedBmp = bmp
+    if (loadedBmp != null) {
         Image(
-            bitmap = bmp!!.asImageBitmap(),
+            bitmap = loadedBmp.asImageBitmap(),
             contentDescription = "Thumbnail",
             contentScale = ContentScale.Crop,
             modifier = modifier

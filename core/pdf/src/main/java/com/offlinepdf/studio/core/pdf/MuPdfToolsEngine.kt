@@ -2,11 +2,9 @@ package com.offlinepdf.studio.core.pdf
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
-import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import com.artifex.mupdf.fitz.Document
 import com.artifex.mupdf.fitz.Matrix

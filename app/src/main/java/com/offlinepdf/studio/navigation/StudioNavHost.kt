@@ -68,8 +68,7 @@ fun StudioNavHost(
             PdfReaderScreen(
                 uriString = initialDocumentUri.orEmpty(),
                 onBack = onExitExternalViewer,
-                onOpenEditor = { uri -> openEditor(uri, null) },
-                onOpenTool = { action, uri -> openEditor(uri, action) }
+                onOpenEditor = { uri -> openEditor(uri, null) }
             )
         }
         composable(HOME_ROUTE) {
@@ -100,8 +99,7 @@ fun StudioNavHost(
             PdfReaderScreen(
                 uriString = decodedUri,
                 onBack = { navController.popBackStack() },
-                onOpenEditor = { uri -> openEditor(uri, null) },
-                onOpenTool = { action, uri -> openEditor(uri, action) }
+                onOpenEditor = { uri -> openEditor(uri, null) }
             )
         }
         composable(
@@ -127,7 +125,6 @@ fun StudioNavHost(
             PdfEditorScreen(
                 uriString = decodedUri,
                 initialAction = actionArg,
-                startInReadMode = false,
                 onBackToViewer = { navController.popBackStack() }
             )
         }

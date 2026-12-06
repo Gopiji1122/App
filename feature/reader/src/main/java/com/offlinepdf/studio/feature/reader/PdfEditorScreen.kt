@@ -42,7 +42,6 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.core.content.FileProvider
 import android.content.Intent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -55,7 +54,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -105,6 +103,7 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -121,7 +120,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -180,7 +178,6 @@ private val EditorBarBg = Color(0xFF0E0F12)
 fun PdfEditorScreen(
     uriString: String,
     initialAction: String? = null,
-    startInReadMode: Boolean = false,
     onBackToViewer: () -> Unit,
     viewModel: PdfEditorViewModel = hiltViewModel()
 ) {
@@ -238,10 +235,6 @@ fun PdfEditorScreen(
     LaunchedEffect(state.pendingReadAloudText) {
         val txt = state.pendingReadAloudText ?: return@LaunchedEffect
         if (txt.isEmpty()) ttsHelper.stop() else ttsHelper.speak(txt)
-    }
-
-    LaunchedEffect(uriString, startInReadMode) {
-        viewModel.setReadMode(startInReadMode)
     }
 
     LaunchedEffect(state.pendingShareFilePath) {
@@ -490,6 +483,11 @@ fun PdfEditorScreen(
                                 onClick = { editorToolsMenuExpanded = false; viewModel.openSignatureVerifySheet() }
                             )
                             DropdownMenuItem(
+                                text = { Text("Print PDF") },
+                                leadingIcon = { Icon(Icons.Outlined.Print, null) },
+                                onClick = { editorToolsMenuExpanded = false; viewModel.requestPrintCurrentPdf() }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Protect PDF (AES-256)") },
                                 leadingIcon = { Icon(Icons.Outlined.Lock, null) },
                                 onClick = { editorToolsMenuExpanded = false; viewModel.showProtectDialog(true) }
@@ -566,8 +564,9 @@ fun PdfEditorScreen(
                 when {
                     state.isLoading -> CircularProgressIndicator(color = EditorAccent)
                     state.currentPageBitmap != null -> {
-                        InteractivePdfAnnotationCanvas(
-                            bitmap = state.currentPageBitmap!!,
+                        val pageBmp = state.currentPageBitmap
+                        if (pageBmp != null) InteractivePdfAnnotationCanvas(
+                            bitmap = pageBmp,
                             annotations = state.currentPageAnnotations,
                             selectedAnnotationId = state.selectedAnnotationId,
                             imageBitmaps = state.imageBitmaps,
@@ -1303,87 +1302,17 @@ fun PdfEditorScreen(
         )
     }
 
-    // In-Place Universal Digital Signature Verification Sheet
+    // In-Place Universal Digital Signature Verification Sheet (shared composable)
     if (state.showSignatureVerifySheet) {
-        ModalBottomSheet(
-            onDismissRequest = { viewModel.closeSignatureVerifySheet() },
-            containerColor = EditorBarBg
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("Digital Signature Verification", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                val rep = state.signatureReport
-                if (rep != null) {
-                    val col = when (rep.overallStatus) {
-                        SignatureTrustStatus.VERIFIED_TRUSTED -> Color(0xFF38BDF8)
-                        SignatureTrustStatus.VERIFIED_REVISED_AFTER_SIGNING -> Color(0xFF60A5FA)
-                        SignatureTrustStatus.INTACT_UNTRUSTED_CA -> Color(0xFF38BDF8)
-                        SignatureTrustStatus.MODIFIED_OR_EXPIRED -> Color(0xFFFF5252)
-                        SignatureTrustStatus.UNSIGNED -> Color(0xFF94A3B8)
-                    }
-                    val firstValidSig = rep.signatures.firstOrNull { it.cryptographicHashValid }
-                    Surface(shape = RoundedCornerShape(12.dp), color = col.copy(alpha = 0.14f), modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = if (firstValidSig != null) "✓ ${rep.overallStatus.badgeLabel}" else rep.overallStatus.badgeLabel,
-                                color = col,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                            Text(
-                                if (rep.signatures.isEmpty()) "No cryptographic PKCS#7 digital signature found in this PDF."
-                                else "${rep.signatures.size} signature(s) inspected offline via BouncyCastle CMS.",
-                                color = Color.LightGray, fontSize = 12.sp
-                            )
-                        }
-                    }
-                    if (firstValidSig != null) {
-                        Button(
-                            onClick = { viewModel.printVerifiedPdfCopy(firstValidSig) },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("✓ Print Verified PDF", maxLines = 1, softWrap = false) }
-                        Text(
-                            "Signature verified cryptographically — official verified checkmark is active in viewer & print without altering your original signed PDF.",
-                            color = Color(0xFF86EFAC),
-                            fontSize = 11.sp
-                        )
-                    }
-                    rep.signatures.forEach { sig ->
-                        Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFF20222A), modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Signer #${sig.signatureIndex}: ${sig.signerName}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                Text("Issuer CA: ${sig.issuerName}", color = Color.LightGray, fontSize = 12.sp)
-                                Text("Signed On: ${sig.signingTime}", color = Color.LightGray, fontSize = 11.5.sp)
-                                Text("Cert Validity: ${sig.validFrom} → ${sig.validUntil}", color = Color.LightGray, fontSize = 11.5.sp)
-                                Text(
-                                    "Crypto Hash & Signature: ${if (sig.cryptographicHashValid) "✓ VALID (Unmodified)" else "✕ FAILED (Tampered)"}",
-                                    color = if (sig.cryptographicHashValid) Color(0xFF38BDF8) else Color(0xFFFF5252),
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp
-                                )
-                                Text("Revocation (CRL/OCSP): ${sig.revocationStatus}", color = Color(0xFF94A3B8), fontSize = 11.sp)
-                                Text(sig.explanation, color = Color(0xFFB8BCC6), fontSize = 11.5.sp)
-                            }
-                        }
-                    }
-                }
-                if (rep?.overallStatus == SignatureTrustStatus.INTACT_UNTRUSTED_CA) {
-                    Button(
-                        onClick = { viewModel.trustEmbeddedIssuerCaAndReverify() },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("✓ Trust Issuer CA Offline (Official Green Tick)", maxLines = 1, softWrap = false) }
-                }
-                Button(
-                    onClick = { pickCaCertLauncher.launch(arrayOf("*/*")) },
-                    colors = ButtonDefaults.buttonColors(containerColor = EditorAccent),
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Import Root CA Certificate (.cer / .crt)", maxLines = 1, softWrap = false) }
-            }
-        }
+        DigitalSignatureVerifyBottomSheet(
+            report = state.signatureReport,
+            containerColor = EditorBarBg,
+            accentColor = EditorAccent,
+            onDismiss = { viewModel.closeSignatureVerifySheet() },
+            onPrintVerified = { sig -> viewModel.printVerifiedPdfCopy(sig) },
+            onTrustEmbeddedCa = { viewModel.trustEmbeddedIssuerCaAndReverify() },
+            onImportRootCa = { pickCaCertLauncher.launch(arrayOf("*/*")) }
+        )
     }
 
     // In-Place PDF to Text & Offline OCR (EN + HI) Sheet
@@ -1647,8 +1576,8 @@ fun PdfEditorScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (!state.openPasswordError.isNullOrBlank()) {
-                        Text(state.openPasswordError!!, color = Color(0xFFFF5252), fontSize = 12.sp)
+                    state.openPasswordError?.takeIf { it.isNotBlank() }?.let { pwdErr ->
+                        Text(pwdErr, color = Color(0xFFFF5252), fontSize = 12.sp)
                     }
                 }
             },
@@ -1992,9 +1921,9 @@ private fun InteractivePdfAnnotationCanvas(
                                 latestOnInk(liveInkPoints)
                             } else if (dragStart != null && dragCurrent != null) {
                                 if (tool in setOf(PdfAnnotationTool.HIGHLIGHT, PdfAnnotationTool.UNDERLINE, PdfAnnotationTool.STRIKETHROUGH)) {
-                                    latestOnMarkup(dragStart!!, dragCurrent!!)
+                                    dragStart?.let { ds -> dragCurrent?.let { dc -> latestOnMarkup(ds, dc) } }
                                 } else {
-                                    latestOnShape(dragStart!!, dragCurrent!!)
+                                    dragStart?.let { ds -> dragCurrent?.let { dc -> latestOnShape(ds, dc) } }
                                 }
                             }
                             liveInkPoints = emptyList()
@@ -2230,9 +2159,11 @@ private fun InteractivePdfAnnotationCanvas(
                 }
                 drawPath(path, previewColor, style = Stroke((strokeWidthPt * (imgRect.width / 595f)).coerceAtLeast(2.5f), cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
-            if (dragStart != null && dragCurrent != null) {
-                val sx = px(dragStart!!.x); val sy = py(dragStart!!.y)
-                val ex = px(dragCurrent!!.x); val ey = py(dragCurrent!!.y)
+            val dsPreview = dragStart
+            val dcPreview = dragCurrent
+            if (dsPreview != null && dcPreview != null) {
+                val sx = px(dsPreview.x); val sy = py(dsPreview.y)
+                val ex = px(dcPreview.x); val ey = py(dcPreview.y)
                 when (activeTool) {
                     PdfAnnotationTool.HIGHLIGHT -> drawRect(previewColor.copy(alpha = 0.36f), Offset(min(sx, ex), min(sy, ey)), Size(max(4f, kotlin.math.abs(ex - sx)), max(16f, kotlin.math.abs(ey - sy))))
                     PdfAnnotationTool.UNDERLINE, PdfAnnotationTool.STRIKETHROUGH, PdfAnnotationTool.LINE, PdfAnnotationTool.ARROW -> drawLine(previewColor, Offset(sx, sy), Offset(ex, ey), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)

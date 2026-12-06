@@ -70,15 +70,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.BrandingWatermark
-import androidx.compose.material.icons.outlined.Compress
-import androidx.compose.material.icons.outlined.ContentCut
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
@@ -114,6 +106,16 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import com.offlinepdf.studio.core.pdf.DetectedSignatureWidget
+import com.offlinepdf.studio.core.pdf.SignatureTrustStatus
+import com.offlinepdf.studio.core.pdf.VerifiedSignatureWidgetPlacement
+import kotlin.math.max
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -148,7 +150,6 @@ fun PdfReaderScreen(
     uriString: String,
     onBack: () -> Unit,
     onOpenEditor: (String) -> Unit,
-    onOpenTool: (toolName: String, pdfUri: String) -> Unit = { _, _ -> },
     viewModel: PdfReaderViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -157,6 +158,12 @@ fun PdfReaderScreen(
     val listState = rememberLazyListState()
 
     var isSearchMode by remember { mutableStateOf(false) }
+    val latestActiveValidateWidget by rememberUpdatedState(state.activeValidateWidget)
+    val latestIsSearchMode by rememberUpdatedState(isSearchMode)
+
+    LaunchedEffect(state.currentPage) {
+        viewModel.dismissValidatePill()
+    }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showThumbnailsSheet by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
@@ -182,6 +189,20 @@ fun PdfReaderScreen(
         if (destUri != null) {
             viewModel.exportToDestination(destUri)
         }
+    }
+
+    val pickCaCertLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importTrustedCaCert(uri)
+        }
+    }
+
+    LaunchedEffect(state.pendingPrintFilePath) {
+        val printPath = state.pendingPrintFilePath ?: return@LaunchedEffect
+        viewModel.consumePendingPrintFile()
+        PdfPrintHelper.printPdfFile(context, File(printPath), state.documentTitle.ifBlank { "Verified_Document.pdf" })
     }
 
     LaunchedEffect(state.statusToast) {
@@ -259,7 +280,9 @@ fun PdfReaderScreen(
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = {
-                            if (!isSearchMode) {
+                            if (latestActiveValidateWidget != null) {
+                                viewModel.dismissValidatePill()
+                            } else if (!latestIsSearchMode) {
                                 viewModel.toggleControlsVisibility()
                             }
                         },
@@ -376,6 +399,9 @@ fun PdfReaderScreen(
                                 isActivelyMoving = activeMotion,
                                 canvasTheme = state.canvasTheme,
                                 highlightBoxes = state.searchBoxesByPage[pageIndex].orEmpty(),
+                                detectedSigWidgets = state.detectedSignatureWidgets.filter { it.pageIndex == pageIndex },
+                                verifiedWidgets = state.verifiedSignatureWidgets.filter { it.pageIndex == pageIndex },
+                                onSignatureWidgetTapped = { viewModel.onSignatureWidgetTapped(it) },
                                 aspectRatioProvider = { viewModel.getPageAspectRatio(pageIndex) },
                                 renderProvider = { width -> viewModel.renderPage(pageIndex, width) },
                                 tileProvider = { l, t, r, b, fullW ->
@@ -594,7 +620,7 @@ fun PdfReaderScreen(
                                     DropdownMenuItem(
                                         text = { Text("Verify Digital Sign") },
                                         leadingIcon = { Icon(Icons.Outlined.VerifiedUser, null) },
-                                        onClick = { showOverflowMenu = false; onOpenTool("VERIFY_SIGNATURE", uriString) }
+                                        onClick = { showOverflowMenu = false; viewModel.openSignatureVerifySheet() }
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Share") },
@@ -617,6 +643,46 @@ fun PdfReaderScreen(
                         }
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = Color(0x26FFFFFF))
+                }
+            }
+        }
+
+        // Foxit-style floating "Validate Signature" pill when user taps dotted signature widget in Reader
+        if (state.activeValidateWidget != null) {
+            Surface(
+                onClick = { viewModel.openSignatureVerifySheet() },
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFF1F242D),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 66.dp)
+            ) {
+                Text(
+                    text = "Validate Signature",
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                )
+            }
+        }
+
+        if (state.isBusySignature) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xE614161A),
+                shadowElevation = 8.dp,
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.2.dp, color = Color(0xFF22C55E))
+                    Text("Verifying signature...", color = Color.White, fontSize = 13.sp)
                 }
             }
         }
@@ -747,6 +813,19 @@ fun PdfReaderScreen(
             confirmButton = {
                 TextButton(onClick = { showInfoDialog = false }) { Text("Close") }
             }
+        )
+    }
+
+    // In-Place Digital Signature Verification Bottom Sheet (shared composable — direct inside Reader)
+    if (state.showSignatureVerifySheet) {
+        DigitalSignatureVerifyBottomSheet(
+            report = state.signatureReport,
+            containerColor = Color(0xFF14161A),
+            accentColor = Color(0xFF2563EB),
+            onDismiss = { viewModel.closeSignatureVerifySheet() },
+            onPrintVerified = { sig -> viewModel.printVerifiedPdfCopy(sig) },
+            onTrustEmbeddedCa = { viewModel.trustEmbeddedIssuerCaAndReverify() },
+            onImportRootCa = { pickCaCertLauncher.launch(arrayOf("*/*")) }
         )
     }
 
@@ -916,6 +995,9 @@ private fun SmoothPdfPageItem(
     isActivelyMoving: Boolean,
     canvasTheme: ReadingCanvasTheme,
     highlightBoxes: List<PdfSearchBox>,
+    detectedSigWidgets: List<DetectedSignatureWidget> = emptyList(),
+    verifiedWidgets: List<VerifiedSignatureWidgetPlacement> = emptyList(),
+    onSignatureWidgetTapped: (DetectedSignatureWidget) -> Unit = {},
     aspectRatioProvider: suspend () -> Float,
     renderProvider: suspend (Int) -> Bitmap?,
     tileProvider: suspend (Float, Float, Float, Float, Int) -> Bitmap?
@@ -958,12 +1040,14 @@ private fun SmoothPdfPageItem(
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(aspectRatio)
             .background(if (canvasTheme == ReadingCanvasTheme.NIGHT_INVERTED) Color(0xFF14161A) else Color.White)
     ) {
+        val pageWidthDp = maxWidth
+        val pageHeightDp = maxHeight
         val displayBmp = zoomedTile ?: bitmap
         if (displayBmp != null && !displayBmp.isRecycled) {
             Image(
@@ -972,7 +1056,7 @@ private fun SmoothPdfPageItem(
                 contentScale = ContentScale.FillBounds,
                 modifier = Modifier.fillMaxSize()
             )
-            if (highlightBoxes.isNotEmpty()) {
+            if (highlightBoxes.isNotEmpty() || detectedSigWidgets.isNotEmpty() || verifiedWidgets.isNotEmpty()) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     highlightBoxes.forEach { box ->
                         val left = box.leftNorm * size.width
@@ -985,7 +1069,73 @@ private fun SmoothPdfPageItem(
                             size = Size(width, height)
                         )
                     }
+                    // Foxit-style dotted boxes around detected signature widgets
+                    detectedSigWidgets.forEach { dw ->
+                        val wl = dw.leftNorm * size.width
+                        val wt = dw.topNorm * size.height
+                        val ww = max(20f, (dw.rightNorm - dw.leftNorm) * size.width)
+                        val wh = max(14f, (dw.bottomNorm - dw.topNorm) * size.height)
+                        drawRect(
+                            color = Color(0xFF64748B),
+                            topLeft = Offset(wl, wt),
+                            size = Size(ww, wh),
+                            style = Stroke(
+                                width = 2.2f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 7f), 0f)
+                            )
+                        )
+                    }
+                    // Official Adobe/Foxit Green ✓ ("Signature valid") or Red ✕ ("Signature invalid") overlays
+                    verifiedWidgets.forEach { w ->
+                        val wl = w.leftNorm * size.width
+                        val wt = w.topNorm * size.height
+                        val ww = max(20f, (w.rightNorm - w.leftNorm) * size.width)
+                        val wh = max(14f, (w.bottomNorm - w.topNorm) * size.height)
+                        drawRect(Color(0xFFE6EEF8), Offset(wl, wt), Size(ww, wh))
+                        val isInvalid = w.status == SignatureTrustStatus.MODIFIED_OR_EXPIRED
+                        if (isInvalid) {
+                            val x1 = wl + ww * 0.32f; val x2 = wl + ww * 0.68f
+                            val y1 = wt + wh * 0.22f; val y2 = wt + wh * 0.78f
+                            drawLine(Color(0xCC111827), Offset(x1, y1), Offset(x2, y2), strokeWidth = max(6f, wh * 0.14f), cap = StrokeCap.Square)
+                            drawLine(Color(0xCC111827), Offset(x2, y1), Offset(x1, y2), strokeWidth = max(6f, wh * 0.14f), cap = StrokeCap.Square)
+                            drawLine(Color(0xFFEF4444), Offset(x1, y1), Offset(x2, y2), strokeWidth = max(4f, wh * 0.095f), cap = StrokeCap.Square)
+                            drawLine(Color(0xFFEF4444), Offset(x2, y1), Offset(x1, y2), strokeWidth = max(4f, wh * 0.095f), cap = StrokeCap.Square)
+                        } else {
+                            val tickPath = Path().apply {
+                                moveTo(wl + ww * 0.30f, wt + wh * 0.52f)
+                                lineTo(wl + ww * 0.44f, wt + wh * 0.78f)
+                                lineTo(wl + ww * 0.72f, wt + wh * 0.20f)
+                            }
+                            drawPath(tickPath, Color(0xCC111827), style = Stroke(width = max(6f, wh * 0.135f), cap = StrokeCap.Square, join = StrokeJoin.Miter))
+                            drawPath(tickPath, Color(0xFF22C55E), style = Stroke(width = max(4f, wh * 0.095f), cap = StrokeCap.Square, join = StrokeJoin.Miter))
+                        }
+                        drawContext.canvas.nativeCanvas.apply {
+                            val tp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                color = android.graphics.Color.parseColor("#0F172A")
+                                textSize = (wh * 0.16f).coerceIn(10f, 34f)
+                            }
+                            val bp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                color = android.graphics.Color.parseColor("#111827")
+                                textSize = (wh * 0.095f).coerceIn(8f, 22f)
+                            }
+                            drawText(if (isInvalid) "Signature invalid" else "Signature valid", wl + ww * 0.04f, wt + wh * 0.26f, tp)
+                            drawText("Digitally signed by", wl + ww * 0.04f, wt + wh * 0.48f, bp)
+                            drawText(w.signerName.take(34), wl + ww * 0.04f, wt + wh * 0.62f, bp)
+                            val cleanDate = w.signingTime.substringBefore(" (").take(32)
+                            drawText("Date: $cleanDate", wl + ww * 0.04f, wt + wh * 0.76f, bp)
+                        }
+                    }
                 }
+            }
+            // Transparent tap targets directly over each detected signature widget (Foxit-style)
+            detectedSigWidgets.forEach { dw ->
+                Box(
+                    modifier = Modifier
+                        .offset(x = pageWidthDp * dw.leftNorm, y = pageHeightDp * dw.topNorm)
+                        .width(pageWidthDp * (dw.rightNorm - dw.leftNorm).coerceAtLeast(0.06f))
+                        .height(pageHeightDp * (dw.bottomNorm - dw.topNorm).coerceAtLeast(0.04f))
+                        .clickable { onSignatureWidgetTapped(dw) }
+                )
             }
         }
     }

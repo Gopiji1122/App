@@ -1,7 +1,16 @@
 package com.offlinepdf.studio.feature.reader
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import com.offlinepdf.studio.core.pdf.DetectedSignatureWidget
+import com.offlinepdf.studio.core.pdf.PdfSignatureInspectionItem
+import com.offlinepdf.studio.core.pdf.PdfSignatureVerificationReport
+import com.offlinepdf.studio.core.pdf.PdfSignatureVerifier
+import com.offlinepdf.studio.core.pdf.SignatureTrustStatus
+import com.offlinepdf.studio.core.pdf.VerifiedSignatureWidgetPlacement
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.offlinepdf.studio.core.common.IoDispatcher
@@ -47,7 +56,15 @@ data class ReaderUiState(
     val searchQuery: String = "",
     val searchHits: List<PdfSearchHit> = emptyList(),
     val activeHitIndex: Int = -1,
-    val isSearching: Boolean = false
+    val isSearching: Boolean = false,
+    val detectedSignatureWidgets: List<DetectedSignatureWidget> = emptyList(),
+    val verifiedSignatureWidgets: List<VerifiedSignatureWidgetPlacement> = emptyList(),
+    val activeValidateWidget: DetectedSignatureWidget? = null,
+    val showSignatureVerifySheet: Boolean = false,
+    val isBusySignature: Boolean = false,
+    val signatureReport: PdfSignatureVerificationReport? = null,
+    val importedCaNames: List<String> = emptyList(),
+    val pendingPrintFilePath: String? = null
 ) {
     val bookmarkedPages: Set<Int>
         get() = bookmarks.map { it.pageIndex }.toSet()
@@ -61,9 +78,11 @@ data class ReaderUiState(
 
 @HiltViewModel
 class PdfReaderViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val pdfEngine: PdfEngine,
     private val storageRepository: SafDocumentRepository,
     private val documentDao: DocumentDao,
+    private val signatureVerifier: PdfSignatureVerifier,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher
 ) : ViewModel() {
 
@@ -72,6 +91,8 @@ class PdfReaderViewModel @Inject constructor(
 
     private var activeHandle: PdfDocumentHandle? = null
     private var activeUriString: String? = null
+    private var localPdfPath: String? = null
+    private var activePassword: String? = null
     private var openDocumentJob: Job? = null
     private var bookmarkJob: Job? = null
     private var openRequestId: Long = 0L
@@ -96,6 +117,8 @@ class PdfReaderViewModel @Inject constructor(
                 val entity = storageRepository.importPickedDocument(uri)
                 val localCopy = storageRepository.materializeReadOnlyCopy(uri)
                 if (requestId != openRequestId) return@launch
+                localPdfPath = localCopy.absolutePath
+                activePassword = null
 
                 observeBookmarks(uriString)
 
@@ -123,9 +146,13 @@ class PdfReaderViewModel @Inject constructor(
                                 pageCount = result.metadata.pageCount,
                                 initialResumePage = resumePage,
                                 currentPage = resumePage,
-                                metadata = result.metadata
+                                metadata = result.metadata,
+                                verifiedSignatureWidgets = emptyList(),
+                                activeValidateWidget = null,
+                                signatureReport = null
                             )
                         }
+                        detectSignaturesInBackground(localCopy.absolutePath, null)
                     }
                     is PdfOpenResult.PasswordRequired -> {
                         if (requestId != openRequestId) {
@@ -165,6 +192,7 @@ class PdfReaderViewModel @Inject constructor(
         viewModelScope.launch {
             val ok = withContext(ioDispatcher) { handle.authenticate(password) }
             if (ok) {
+                activePassword = password
                 val meta = withContext(ioDispatcher) { handle.getMetadata() }
                 storageRepository.updatePageCountAndProgress(uri, meta.pageCount, 0)
                 _uiState.update {
@@ -175,6 +203,7 @@ class PdfReaderViewModel @Inject constructor(
                         metadata = meta
                     )
                 }
+                localPdfPath?.let { detectSignaturesInBackground(it, password) }
             } else {
                 _uiState.update { it.copy(passwordError = "Incorrect password. Please try again.") }
             }
@@ -280,12 +309,6 @@ class PdfReaderViewModel @Inject constructor(
 
     fun toggleControlsVisibility() {
         _uiState.update { it.copy(controlsVisible = !it.controlsVisible) }
-    }
-
-    fun setControlsVisible(visible: Boolean) {
-        if (_uiState.value.controlsVisible != visible) {
-            _uiState.update { it.copy(controlsVisible = visible) }
-        }
     }
 
     fun cycleCanvasTheme() {
@@ -401,6 +424,134 @@ class PdfReaderViewModel @Inject constructor(
             }
         }
     }
+
+    private fun detectSignaturesInBackground(path: String, password: String?) {
+        viewModelScope.launch {
+            val detected = signatureVerifier.findAllSignatureWidgets(path, password)
+            _uiState.update { it.copy(detectedSignatureWidgets = detected) }
+        }
+    }
+
+    fun onSignatureWidgetTapped(widget: DetectedSignatureWidget) {
+        _uiState.update { it.copy(activeValidateWidget = widget) }
+    }
+
+    fun dismissValidatePill() {
+        if (_uiState.value.activeValidateWidget != null) {
+            _uiState.update { it.copy(activeValidateWidget = null) }
+        }
+    }
+
+    fun openSignatureVerifySheet() {
+        val path = localPdfPath ?: return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusySignature = true,
+                    activeValidateWidget = null
+                )
+            }
+            val cas = signatureVerifier.listImportedTrustedCaNames()
+            val report = signatureVerifier.inspectPdfSignatures(path, _uiState.value.documentTitle).getOrNull()
+            val placements = if (report != null && report.signatures.isNotEmpty()) {
+                signatureVerifier.findAllVerifiedWidgetPlacements(
+                    pdfPath = path,
+                    signatures = report.signatures,
+                    password = activePassword
+                )
+            } else emptyList()
+            _uiState.update {
+                it.copy(
+                    isBusySignature = false,
+                    importedCaNames = cas,
+                    signatureReport = report,
+                    verifiedSignatureWidgets = placements,
+                    showSignatureVerifySheet = true
+                )
+            }
+        }
+    }
+
+    fun closeSignatureVerifySheet() = _uiState.update { it.copy(showSignatureVerifySheet = false) }
+
+    fun trustEmbeddedIssuerCaAndReverify() {
+        val path = localPdfPath ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusySignature = true) }
+            val res = signatureVerifier.trustEmbeddedIssuerCa(path)
+            res.onSuccess { cn ->
+                _uiState.update { it.copy(statusToast = "Trusted CA: $cn") }
+                openSignatureVerifySheet()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusySignature = false,
+                        statusToast = err.localizedMessage ?: "Could not trust issuer CA."
+                    )
+                }
+            }
+        }
+    }
+
+    fun importTrustedCaCert(uri: Uri) {
+        viewModelScope.launch {
+            val meta = runCatching { storageRepository.queryMetadata(uri) }.getOrNull()
+            val res = signatureVerifier.importTrustedCaCertificate(uri, meta?.displayName)
+            res.onSuccess { cn ->
+                _uiState.update { it.copy(statusToast = "Trusted CA added: $cn") }
+                openSignatureVerifySheet()
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusToast = err.localizedMessage ?: "Invalid certificate file.") }
+            }
+        }
+    }
+
+    fun printVerifiedPdfCopy(sig: PdfSignatureInspectionItem) {
+        val isTrusted = sig.status == SignatureTrustStatus.VERIFIED_TRUSTED ||
+            sig.status == SignatureTrustStatus.VERIFIED_REVISED_AFTER_SIGNING
+        if (!isTrusted) {
+            _uiState.update {
+                it.copy(statusToast = "Trust or import the Root CA certificate first to unlock the Green Verified Tick.")
+            }
+            return
+        }
+        val path = localPdfPath ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusySignature = true, showSignatureVerifySheet = false) }
+            val printCopy = File(context.cacheDir, "verified_print_${System.currentTimeMillis()}.pdf")
+            val allTrusted = _uiState.value.signatureReport?.signatures?.filter {
+                it.status == SignatureTrustStatus.VERIFIED_TRUSTED ||
+                    it.status == SignatureTrustStatus.VERIFIED_REVISED_AFTER_SIGNING
+            }.orEmpty()
+            val effectiveSig = if (allTrusted.size > 1) allTrusted.last() else sig
+            val res = signatureVerifier.createVerifiedPrintOnlyPdf(
+                sourcePath = path,
+                outputPath = printCopy.absolutePath,
+                signerName = effectiveSig.signerName,
+                signingTime = effectiveSig.signingTime,
+                password = activePassword
+            )
+            if (res.isSuccess && printCopy.exists()) {
+                _uiState.update {
+                    it.copy(
+                        isBusySignature = false,
+                        pendingPrintFilePath = printCopy.absolutePath,
+                        statusToast = "Original signed PDF kept intact — printing verified copy"
+                    )
+                }
+            } else {
+                runCatching { printCopy.delete() }
+                _uiState.update {
+                    it.copy(
+                        isBusySignature = false,
+                        statusToast = res.exceptionOrNull()?.localizedMessage ?: "Could not prepare verified print copy."
+                    )
+                }
+            }
+        }
+    }
+
+    fun consumePendingPrintFile() = _uiState.update { it.copy(pendingPrintFilePath = null) }
 
     private fun closeHandle() {
         searchJob?.cancel()
