@@ -278,7 +278,7 @@ internal fun ReaderEditBottomDock(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (selObj is PdfEditAnnotation.FreeText) {
-                            OverlayMiniPill("Edit", true) { viewModel.startEditingSelectedText() }
+                            OverlayMiniPill("Edit", true) { viewModel.startInlineEditOnAnnotation(selObj.id) }
                             OverlayMiniPill("B", selObj.isBold) { viewModel.toggleSelectedTextBold() }
                             OverlayMiniPill("I", selObj.isItalic) { viewModel.toggleSelectedTextItalic() }
                             OverlayMiniPill("U", selObj.isUnderline) { viewModel.toggleSelectedTextUnderline() }
@@ -403,7 +403,7 @@ internal fun ReaderEditBottomDock(
                 }
                 EditorCategory.EDIT -> {
                     OverlayToolChip(Icons.Outlined.OpenWith, "Select", state.activeTool == PdfAnnotationTool.PAN) { viewModel.selectTool(PdfAnnotationTool.PAN) }
-                    OverlayToolChip(Icons.Outlined.Edit, "Edit Text", state.activeTool == PdfAnnotationTool.FILL_TEXT) { viewModel.selectTool(PdfAnnotationTool.FILL_TEXT) }
+                    OverlayToolChip(Icons.Outlined.Edit, "Edit Text", state.isEditExistingTextMode) { viewModel.toggleEditExistingTextMode() }
                     OverlayToolChip(Icons.Outlined.ChatBubbleOutline, "Objects", false) { viewModel.openCommentsSheet(true) }
                     OverlayToolChip(Icons.Outlined.ContentCopy, "Duplicate", false) { viewModel.duplicateSelectedObject() }
                     OverlayToolChip(Icons.Outlined.DeleteOutline, "Delete", false) { viewModel.deleteSelectedObject() }
@@ -551,7 +551,8 @@ private fun OverlayMiniPill(label: String, active: Boolean, isDanger: Boolean = 
 internal fun DrawScope.drawPageAnnotationsOverlay(
     annotations: List<PdfEditAnnotation>,
     imageBitmaps: Map<String, Bitmap>,
-    selectedAnnotationId: String?
+    selectedAnnotationId: String?,
+    inlineEditingTextId: String? = null
 ) {
     fun px(x: Float) = x * size.width
     fun py(y: Float) = y * size.height
@@ -609,6 +610,7 @@ internal fun DrawScope.drawPageAnnotationsOverlay(
                 drawRect(Color(0xFF111827), Offset(cx - sz / 2f, cy - sz / 2f), Size(sz, sz), style = Stroke(1.5.dp.toPx()))
             }
             is PdfEditAnnotation.FreeText -> {
+                if (annot.id == inlineEditingTextId) return@forEach
                 val x = px(annot.xNorm); val y = py(annot.yNorm)
                 val textPx = (annot.fontSizePt * (size.width / 595f)).coerceIn(11f, 64f)
                 if (annot.bgColorArgb != 0) {

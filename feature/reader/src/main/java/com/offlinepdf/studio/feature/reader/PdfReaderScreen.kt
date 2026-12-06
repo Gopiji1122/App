@@ -59,6 +59,13 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import com.offlinepdf.studio.core.pdf.ExistingPdfTextBlock
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -173,10 +180,13 @@ fun PdfReaderScreen(
     val latestActiveValidateWidget by rememberUpdatedState(state.activeValidateWidget)
     val latestIsSearchMode by rememberUpdatedState(isSearchMode)
 
-    LaunchedEffect(state.currentPage) {
+    LaunchedEffect(state.currentPage, editorState.isEditExistingTextMode) {
         viewModel.dismissValidatePill()
         if (isEditOverlayOpen) {
             editorViewModel.syncCurrentPage(state.currentPage)
+            if (editorState.isEditExistingTextMode) {
+                editorViewModel.loadExistingTextBlocksForPage(state.currentPage)
+            }
         }
     }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -197,17 +207,7 @@ fun PdfReaderScreen(
 
     val isScrolling by remember { derivedStateOf { listState.isScrollInProgress } }
 
-    // Continuous 90Hz pixel-level scroll fraction (0f..1f) — eliminates page-by-page stop-and-jump lag!
-    val continuousScrollFraction by remember(state.pageCount) {
-        derivedStateOf {
-            if (state.pageCount <= 1) return@derivedStateOf 0f
-            val info = listState.layoutInfo
-            val firstItem = info.visibleItemsInfo.firstOrNull() ?: return@derivedStateOf 0f
-            val itemHeight = firstItem.size.coerceAtLeast(1).toFloat()
-            val exactPage = firstItem.index.toFloat() + (listState.firstVisibleItemScrollOffset.toFloat() / itemHeight)
-            (exactPage / (state.pageCount - 1).toFloat()).coerceIn(0f, 1f)
-        }
-    }
+
 
     // Editor Overlay Launchers (Save, Insert Image, Merge PDF, Export TXT, Export JPG)
     val saveEditedPdfLauncher = rememberLauncherForActivityResult(
@@ -466,6 +466,7 @@ fun PdfReaderScreen(
 
                     LazyColumn(
                         state = listState,
+                        userScrollEnabled = !isEditOverlayOpen,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer(
@@ -491,13 +492,30 @@ fun PdfReaderScreen(
                                 verifiedWidgets = state.verifiedSignatureWidgets.filter { it.pageIndex == pageIndex },
                                 onSignatureWidgetTapped = { viewModel.onSignatureWidgetTapped(it) },
                                 draftRenderVersion = state.draftRenderVersion,
+                                isEditMode = isEditOverlayOpen,
                                 pageAnnotations = editorState.annotations.filter { it.pageIndex == pageIndex },
                                 imageBitmaps = editorState.imageBitmaps,
                                 selectedAnnotationId = editorState.selectedAnnotationId,
+                                inlineEditingTextId = editorState.inlineEditingTextId,
+                                existingTextBlocks = if (isEditOverlayOpen && editorState.isEditExistingTextMode) editorState.pageTextBlocksByPage[pageIndex].orEmpty() else emptyList(),
                                 activeEditTool = if (isEditOverlayOpen) editorState.activeTool else PdfAnnotationTool.PAN,
                                 activeEditColorArgb = editorState.activeColorArgb,
                                 activeEditStrokePt = editorState.strokeWidthPt,
-                                onEditTap = { pt -> editorViewModel.onCanvasTapOnPage(pageIndex, pt) },
+                                onEditTap = { pt ->
+                                    if (editorState.activeTool == PdfAnnotationTool.TEXT || editorState.activeTool == PdfAnnotationTool.FILL_TEXT) {
+                                        editorViewModel.startInlineTextAt(pageIndex, pt)
+                                    } else {
+                                        editorViewModel.onCanvasTapOnPage(pageIndex, pt)
+                                    }
+                                },
+                                onSelectLayer = { id -> editorViewModel.selectObjectById(id) },
+                                onDoubleTapTextLayer = { id -> editorViewModel.startInlineEditOnAnnotation(id) },
+                                onInlineTextChange = { id, txt -> editorViewModel.updateInlineTextLive(id, txt) },
+                                onFinishInlineText = { editorViewModel.finishInlineTextEdit() },
+                                onBeginLayerDrag = { editorViewModel.beginObjectDragUndoSnapshot() },
+                                onMoveLayer = { dx, dy -> editorViewModel.moveSelectedObjectLive(dx, dy) },
+                                onResizeLayer = { dx, dy -> editorViewModel.resizeSelectedObjectLive(dx, dy) },
+                                onTapExistingTextBlock = { blk -> editorViewModel.convertExistingTextBlockToInlineLayer(blk) },
                                 onEditMarkupDrag = { s, e -> editorViewModel.addMarkupDragOnPage(pageIndex, s, e) },
                                 onEditShapeDrag = { s, e -> editorViewModel.addShapeDragOnPage(pageIndex, s, e) },
                                 onEditInkStroke = { pts -> editorViewModel.addInkStrokeOnPage(pageIndex, pts) },
@@ -807,8 +825,8 @@ fun PdfReaderScreen(
         // 3. Continuous 90Hz Right-Side Vertical Scrubber (zero page-by-page stutter!)
         if (state.pageCount > 1) {
             GoogleDriveVerticalScrubber(
-                visible = scrollbarVisible || isDraggingScrollbar,
-                scrollFraction = continuousScrollFraction,
+                visible = isEditOverlayOpen || scrollbarVisible || isDraggingScrollbar,
+                listState = listState,
                 currentPage = state.currentPage,
                 pageCount = state.pageCount,
                 isDragging = isDraggingScrollbar,
@@ -1037,7 +1055,7 @@ fun PdfReaderScreen(
 @Composable
 private fun GoogleDriveVerticalScrubber(
     visible: Boolean,
-    scrollFraction: Float,
+    listState: LazyListState,
     currentPage: Int,
     pageCount: Int,
     isDragging: Boolean,
@@ -1048,7 +1066,7 @@ private fun GoogleDriveVerticalScrubber(
     androidx.compose.animation.AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(140)),
-        exit = fadeOut(tween(280)),
+        exit = fadeOut(tween(260)),
         modifier = modifier
     ) {
         BoxWithConstraints(
@@ -1062,28 +1080,40 @@ private fun GoogleDriveVerticalScrubber(
             val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
             val trackHeightPx = (constraints.maxHeight.toFloat() - thumbHeightPx).coerceAtLeast(1f)
 
-            val clampedFraction = scrollFraction.coerceIn(0f, 1f)
-            val latestFraction by rememberUpdatedState(clampedFraction)
             val latestOnScrub by rememberUpdatedState(onScrubFraction)
             val latestOnDragState by rememberUpdatedState(onDragStateChanged)
+            var dragFraction by remember { mutableFloatStateOf(0f) }
 
-            var dragFraction by remember { mutableFloatStateOf(clampedFraction) }
-            LaunchedEffect(clampedFraction, isDragging) {
-                if (!isDragging) dragFraction = clampedFraction
+            // Single non-overlapping coroutine collector while dragging — zero scroll queue lag!
+            LaunchedEffect(isDragging) {
+                if (isDragging) {
+                    snapshotFlow { dragFraction }.collect { frac ->
+                        latestOnScrub(frac)
+                    }
+                }
             }
 
-            val effectiveFraction = if (isDragging) dragFraction else clampedFraction
+            fun computeLiveScrollFraction(): Float {
+                if (pageCount <= 1) return 0f
+                val info = listState.layoutInfo
+                val firstItem = info.visibleItemsInfo.firstOrNull() ?: return (currentPage.toFloat() / (pageCount - 1).toFloat()).coerceIn(0f, 1f)
+                val itemH = firstItem.size.coerceAtLeast(1).toFloat()
+                val exactIdx = firstItem.index.toFloat() + (listState.firstVisibleItemScrollOffset.toFloat() / itemH)
+                return (exactIdx / (pageCount - 1).toFloat()).coerceIn(0f, 1f)
+            }
+
             val displayedPage = if (isDragging) {
                 (dragFraction * (pageCount - 1).coerceAtLeast(1)).roundToInt().coerceIn(0, (pageCount - 1).coerceAtLeast(0))
             } else {
                 currentPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
             }
 
-            // GPU-composited translationY — continuous 90Hz motion with zero relayout stutter!
+            // ZERO Compose recomposition per scroll pixel — reads listState strictly inside GPU graphicsLayer!
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.graphicsLayer {
-                    translationY = effectiveFraction * trackHeightPx
+                    val frac = if (isDragging) dragFraction else computeLiveScrollFraction()
+                    translationY = frac * trackHeightPx
                 }
             ) {
                 Surface(
@@ -1109,23 +1139,21 @@ private fun GoogleDriveVerticalScrubber(
                     color = Color(0xF522252E),
                     contentColor = Color(0xFFF3F4F6),
                     modifier = Modifier
-                        .width(26.dp)
+                        .width(28.dp)
                         .height(thumbHeightDp)
                         .shadow(5.dp, thumbShape)
                         .border(0.8.dp, Color(0x38FFFFFF), thumbShape)
                         .pointerInput(pageCount, trackHeightPx) {
                             detectVerticalDragGestures(
                                 onDragStart = {
-                                    dragFraction = latestFraction
+                                    dragFraction = computeLiveScrollFraction()
                                     latestOnDragState(true)
                                 },
                                 onDragEnd = { latestOnDragState(false) },
                                 onDragCancel = { latestOnDragState(false) },
                                 onVerticalDrag = { change, dragAmount ->
                                     change.consume()
-                                    val next = (dragFraction + (dragAmount / trackHeightPx)).coerceIn(0f, 1f)
-                                    dragFraction = next
-                                    latestOnScrub(next)
+                                    dragFraction = (dragFraction + (dragAmount / trackHeightPx)).coerceIn(0f, 1f)
                                 }
                             )
                         }
@@ -1170,13 +1198,24 @@ private fun SmoothPdfPageItem(
     verifiedWidgets: List<VerifiedSignatureWidgetPlacement> = emptyList(),
     onSignatureWidgetTapped: (DetectedSignatureWidget) -> Unit = {},
     draftRenderVersion: Int = 0,
+    isEditMode: Boolean = false,
     pageAnnotations: List<PdfEditAnnotation> = emptyList(),
     imageBitmaps: Map<String, Bitmap> = emptyMap(),
     selectedAnnotationId: String? = null,
+    inlineEditingTextId: String? = null,
+    existingTextBlocks: List<ExistingPdfTextBlock> = emptyList(),
     activeEditTool: PdfAnnotationTool = PdfAnnotationTool.PAN,
     activeEditColorArgb: Int = android.graphics.Color.YELLOW,
     activeEditStrokePt: Float = 2.6f,
     onEditTap: (PdfNormPoint) -> Unit = {},
+    onSelectLayer: (String?) -> Unit = {},
+    onDoubleTapTextLayer: (String) -> Unit = {},
+    onInlineTextChange: (String, String) -> Unit = { _, _ -> },
+    onFinishInlineText: () -> Unit = {},
+    onBeginLayerDrag: () -> Unit = {},
+    onMoveLayer: (Float, Float) -> Unit = { _, _ -> },
+    onResizeLayer: (Float, Float) -> Unit = { _, _ -> },
+    onTapExistingTextBlock: (ExistingPdfTextBlock) -> Unit = {},
     onEditMarkupDrag: (PdfNormPoint, PdfNormPoint) -> Unit = { _, _ -> },
     onEditShapeDrag: (PdfNormPoint, PdfNormPoint) -> Unit = { _, _ -> },
     onEditInkStroke: (List<PdfNormPoint>) -> Unit = {},
@@ -1312,7 +1351,7 @@ private fun SmoothPdfPageItem(
                     }
                     // Render all in-place editor annotations directly on this continuous-scroll page
                     if (pageAnnotations.isNotEmpty()) {
-                        drawPageAnnotationsOverlay(pageAnnotations, imageBitmaps, selectedAnnotationId)
+                        drawPageAnnotationsOverlay(pageAnnotations, imageBitmaps, selectedAnnotationId, inlineEditingTextId)
                     }
                     // Live preview while drawing/marking on this page
                     val ds = liveDragStart
@@ -1402,6 +1441,206 @@ private fun SmoothPdfPageItem(
                         }
                 )
             }
+            // Adobe/Foxit-style editable PDF text boxes (shown when Edit -> Edit Text is active)
+            if (isEditMode && existingTextBlocks.isNotEmpty()) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    existingTextBlocks.forEach { blk ->
+                        val l = blk.leftNorm * size.width
+                        val t = blk.topNorm * size.height
+                        val w = max(16f, (blk.rightNorm - blk.leftNorm) * size.width)
+                        val h = max(12f, (blk.bottomNorm - blk.topNorm) * size.height)
+                        drawRect(
+                            color = Color(0x1838BDF8),
+                            topLeft = Offset(l, t),
+                            size = Size(w, h)
+                        )
+                        drawRect(
+                            color = Color(0xFF38BDF8),
+                            topLeft = Offset(l, t),
+                            size = Size(w, h),
+                            style = Stroke(
+                                width = 1.6f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f), 0f)
+                            )
+                        )
+                    }
+                }
+                existingTextBlocks.forEach { blk ->
+                    Box(
+                        modifier = Modifier
+                            .offset(x = pageWidthDp * blk.leftNorm, y = pageHeightDp * blk.topNorm)
+                            .width(pageWidthDp * (blk.rightNorm - blk.leftNorm).coerceAtLeast(0.06f))
+                            .height(pageHeightDp * (blk.bottomNorm - blk.topNorm).coerceAtLeast(0.03f))
+                            .clickable { onTapExistingTextBlock(blk) }
+                    )
+                }
+            }
+
+            // Interactive Movable, Resizable & Double-Tap-Editable Layers (FreeText & ImageStamp) in Edit Mode
+            if (isEditMode && activeEditTool == PdfAnnotationTool.PAN) {
+                val pageWpx = with(LocalDensity.current) { pageWidthDp.toPx().coerceAtLeast(1f) }
+                val pageHpx = with(LocalDensity.current) { pageHeightDp.toPx().coerceAtLeast(1f) }
+                pageAnnotations.forEach { annot ->
+                    when (annot) {
+                        is PdfEditAnnotation.FreeText -> {
+                            val isSelected = annot.id == selectedAnnotationId
+                            val isInlineEditing = annot.id == inlineEditingTextId
+                            val boxLeftDp = pageWidthDp * annot.xNorm.coerceIn(0f, 0.92f)
+                            val boxTopDp = pageHeightDp * (annot.yNorm - 0.025f).coerceIn(0f, 0.92f)
+                            val boxWidthDp = (pageWidthDp * annot.widthNorm.coerceIn(0.20f, 0.94f)).coerceAtLeast(110.dp)
+                            val boxHeightDp = (pageHeightDp * annot.heightNorm.coerceIn(0.05f, 0.50f)).coerceAtLeast(36.dp)
+
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = boxLeftDp, y = boxTopDp)
+                                    .width(boxWidthDp)
+                                    .height(if (isInlineEditing) boxHeightDp.coerceAtLeast(52.dp) else boxHeightDp)
+                                    .border(
+                                        width = if (isSelected || isInlineEditing) 1.5.dp else 0.7.dp,
+                                        color = if (isSelected || isInlineEditing) Color(0xFF2B84F6) else Color(0x552B84F6),
+                                        shape = RoundedCornerShape(4.dp)
+                                    )
+                                    .background(if (isInlineEditing) Color(0xF2FFFFFF) else Color.Transparent, RoundedCornerShape(4.dp))
+                                    .pointerInput(annot.id, isInlineEditing) {
+                                        if (!isInlineEditing) {
+                                            detectTapGestures(
+                                                onTap = { onSelectLayer(annot.id) },
+                                                onDoubleTap = { onDoubleTapTextLayer(annot.id) }
+                                            )
+                                        }
+                                    }
+                                    .pointerInput(annot.id, isInlineEditing, pageWpx, pageHpx) {
+                                        if (!isInlineEditing) {
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    onSelectLayer(annot.id)
+                                                    onBeginLayerDrag()
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    onMoveLayer(dragAmount.x / pageWpx, dragAmount.y / pageHpx)
+                                                }
+                                            )
+                                        }
+                                    }
+                            ) {
+                                if (isInlineEditing) {
+                                    val focusRequester = remember(annot.id) { FocusRequester() }
+                                    LaunchedEffect(annot.id) {
+                                        runCatching { focusRequester.requestFocus() }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        BasicTextField(
+                                            value = annot.text,
+                                            onValueChange = { onInlineTextChange(annot.id, it) },
+                                            textStyle = TextStyle(
+                                                color = Color(annot.colorArgb),
+                                                fontSize = annot.fontSizePt.coerceIn(10f, 32f).sp,
+                                                fontWeight = if (annot.isBold) FontWeight.Bold else FontWeight.Normal
+                                            ),
+                                            cursorBrush = SolidColor(Color(0xFF2B84F6)),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .focusRequester(focusRequester)
+                                        )
+                                        Surface(
+                                            onClick = onFinishInlineText,
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = Color(0xFF2B84F6)
+                                        ) {
+                                            Text(
+                                                text = "✓",
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                } else if (isSelected) {
+                                    // Bottom-right resize handle
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF2B84F6))
+                                            .border(2.dp, Color.White, CircleShape)
+                                            .pointerInput(annot.id, pageWpx, pageHpx) {
+                                                detectDragGestures(
+                                                    onDragStart = { onBeginLayerDrag() },
+                                                    onDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        onResizeLayer(dragAmount.x / pageWpx, dragAmount.y / pageHpx)
+                                                    }
+                                                )
+                                            }
+                                    )
+                                }
+                            }
+                        }
+                        is PdfEditAnnotation.ImageStamp -> {
+                            val isSelected = annot.id == selectedAnnotationId
+                            val boxLeftDp = pageWidthDp * annot.leftNorm.coerceIn(0f, 0.95f)
+                            val boxTopDp = pageHeightDp * annot.topNorm.coerceIn(0f, 0.95f)
+                            val boxWidthDp = (pageWidthDp * (annot.rightNorm - annot.leftNorm).coerceAtLeast(0.08f)).coerceAtLeast(44.dp)
+                            val boxHeightDp = (pageHeightDp * (annot.bottomNorm - annot.topNorm).coerceAtLeast(0.06f)).coerceAtLeast(44.dp)
+
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = boxLeftDp, y = boxTopDp)
+                                    .width(boxWidthDp)
+                                    .height(boxHeightDp)
+                                    .border(
+                                        width = if (isSelected) 2.dp else 0.8.dp,
+                                        color = if (isSelected) Color(0xFF2B84F6) else Color(0x552B84F6),
+                                        shape = RoundedCornerShape(4.dp)
+                                    )
+                                    .pointerInput(annot.id) {
+                                        detectTapGestures(onTap = { onSelectLayer(annot.id) })
+                                    }
+                                    .pointerInput(annot.id, pageWpx, pageHpx) {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                onSelectLayer(annot.id)
+                                                onBeginLayerDrag()
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                onMoveLayer(dragAmount.x / pageWpx, dragAmount.y / pageHpx)
+                                            }
+                                        )
+                                    }
+                            ) {
+                                if (isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF2B84F6))
+                                            .border(2.dp, Color.White, CircleShape)
+                                            .pointerInput(annot.id, pageWpx, pageHpx) {
+                                                detectDragGestures(
+                                                    onDragStart = { onBeginLayerDrag() },
+                                                    onDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        onResizeLayer(dragAmount.x / pageWpx, dragAmount.y / pageHpx)
+                                                    }
+                                                )
+                                            }
+                                    )
+                                }
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+
             // Transparent tap targets directly over each detected signature widget (Foxit-style)
             detectedSigWidgets.forEach { dw ->
                 Box(

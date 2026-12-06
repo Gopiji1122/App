@@ -142,6 +142,9 @@ data class PdfEditorUiState(
     val activeValidateWidget: DetectedSignatureWidget? = null,
     val draftRevision: Int = 0,
     val workingDraftPath: String? = null,
+    val inlineEditingTextId: String? = null,
+    val isEditExistingTextMode: Boolean = false,
+    val pageTextBlocksByPage: Map<Int, List<ExistingPdfTextBlock>> = emptyMap(),
     val pendingShareFilePath: String? = null,
     val ocrLangStatus: OcrLanguageStatus = OcrLanguageStatus(engAvailable = false, hinAvailable = false),
     val selectedAnnotationId: String? = null,
@@ -452,7 +455,7 @@ class PdfEditorViewModel @Inject constructor(
             PdfAnnotationTool.FILL_TEXT, PdfAnnotationTool.SIGNATURE -> Color.parseColor("#111827")
             else -> _uiState.value.activeColorArgb
         }
-        _uiState.update { it.copy(activeTool = tool, activeColorArgb = suggestedColor) }
+        _uiState.update { it.copy(activeTool = tool, activeColorArgb = suggestedColor, isEditExistingTextMode = false, inlineEditingTextId = null) }
     }
 
     fun selectColor(argb: Int) {
@@ -2053,6 +2056,161 @@ class PdfEditorViewModel @Inject constructor(
     fun addShapeDragOnPage(pageIndex: Int, start: PdfNormPoint, end: PdfNormPoint) {
         syncCurrentPage(pageIndex)
         addShapeDrag(start, end)
+    }
+
+    fun startInlineTextAt(pageIndex: Int, point: PdfNormPoint) {
+        syncCurrentPage(pageIndex)
+        val newAnnot = PdfEditAnnotation.FreeText(
+            pageIndex = pageIndex,
+            xNorm = point.x.coerceIn(0.03f, 0.85f),
+            yNorm = point.y.coerceIn(0.04f, 0.92f),
+            widthNorm = 0.42f,
+            heightNorm = 0.06f,
+            text = "",
+            fontSizePt = _uiState.value.fontSizePt,
+            colorArgb = _uiState.value.activeColorArgb
+        )
+        commitAnnotationList(_uiState.value.annotations + newAnnot)
+        _uiState.update {
+            it.copy(
+                selectedAnnotationId = newAnnot.id,
+                inlineEditingTextId = newAnnot.id,
+                activeTool = PdfAnnotationTool.PAN,
+                isEditExistingTextMode = false
+            )
+        }
+    }
+
+    fun startInlineEditOnAnnotation(id: String) {
+        val target = _uiState.value.annotations.firstOrNull { it.id == id } as? PdfEditAnnotation.FreeText ?: return
+        _uiState.update {
+            it.copy(
+                selectedAnnotationId = target.id,
+                inlineEditingTextId = target.id,
+                activeTool = PdfAnnotationTool.PAN
+            )
+        }
+    }
+
+    fun updateInlineTextLive(id: String, newText: String) {
+        val list = _uiState.value.annotations.map { annot ->
+            if (annot.id == id && annot is PdfEditAnnotation.FreeText) {
+                annot.copy(text = newText)
+            } else annot
+        }
+        _uiState.update { it.copy(annotations = list, hasUnsavedChanges = true) }
+    }
+
+    fun finishInlineTextEdit() {
+        val activeId = _uiState.value.inlineEditingTextId ?: return
+        val target = _uiState.value.annotations.firstOrNull { it.id == activeId } as? PdfEditAnnotation.FreeText
+        if (target != null && target.text.isBlank()) {
+            val cleaned = _uiState.value.annotations.filterNot { it.id == activeId }
+            _uiState.update {
+                it.copy(
+                    annotations = cleaned,
+                    selectedAnnotationId = if (it.selectedAnnotationId == activeId) null else it.selectedAnnotationId,
+                    inlineEditingTextId = null
+                )
+            }
+        } else {
+            _uiState.update { it.copy(inlineEditingTextId = null) }
+        }
+    }
+
+    fun toggleEditExistingTextMode() {
+        val next = !_uiState.value.isEditExistingTextMode
+        _uiState.update {
+            it.copy(
+                isEditExistingTextMode = next,
+                activeTool = PdfAnnotationTool.PAN,
+                selectedAnnotationId = if (next) null else it.selectedAnnotationId,
+                inlineEditingTextId = null,
+                statusMessage = if (next) "Tap any PDF text box to edit it directly" else null
+            )
+        }
+        if (next) {
+            loadExistingTextBlocksForPage(_uiState.value.currentPage)
+        }
+    }
+
+    fun loadExistingTextBlocksForPage(pageIndex: Int) {
+        val draftPath = workingDraftFile?.absolutePath ?: return
+        viewModelScope.launch {
+            val blocks = existingTextEngine.extractTextBlocks(draftPath, pageIndex, activePassword).getOrDefault(emptyList())
+            _uiState.update { st ->
+                st.copy(
+                    pageTextBlocks = if (st.currentPage == pageIndex) blocks else st.pageTextBlocks,
+                    pageTextBlocksByPage = st.pageTextBlocksByPage + (pageIndex to blocks)
+                )
+            }
+        }
+    }
+
+    /**
+     * Adobe/Foxit-style direct existing PDF text editing:
+     * White-redacts the original PDF paragraph in the working draft and immediately spawns
+     * an editable, movable, resizable FreeText layer at the exact same coordinates with inline typing!
+     */
+    fun convertExistingTextBlockToInlineLayer(block: ExistingPdfTextBlock) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Preparing PDF text for editing...") }
+            val tmp = File(context.cacheDir, "editblk_${System.currentTimeMillis()}.pdf")
+            val res = existingTextEngine.replaceExistingTextBlock(
+                sourcePath = draft.absolutePath,
+                outputPath = tmp.absolutePath,
+                originalBlock = block,
+                newText = "",
+                targetLeftNorm = block.leftNorm,
+                targetTopNorm = block.topNorm,
+                targetRightNorm = block.rightNorm,
+                targetBottomNorm = block.bottomNorm,
+                fontFamily = "Sans",
+                fontSizePt = block.estimatedFontPt.coerceIn(9f, 36f),
+                isBold = false,
+                isItalic = false,
+                colorArgb = Color.parseColor("#111827"),
+                alignment = 0,
+                password = activePassword
+            )
+            if (res.isSuccess && tmp.exists()) {
+                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                val layer = PdfEditAnnotation.FreeText(
+                    pageIndex = block.pageIndex,
+                    xNorm = block.leftNorm.coerceIn(0.01f, 0.90f),
+                    yNorm = (block.topNorm + 0.02f).coerceIn(0.03f, 0.94f),
+                    widthNorm = (block.rightNorm - block.leftNorm).coerceIn(0.18f, 0.92f),
+                    heightNorm = (block.bottomNorm - block.topNorm).coerceIn(0.04f, 0.45f),
+                    text = block.text,
+                    fontSizePt = block.estimatedFontPt.coerceIn(9f, 36f),
+                    colorArgb = Color.parseColor("#111827")
+                )
+                commitAnnotationList(_uiState.value.annotations + layer)
+                val updatedBlocks = existingTextEngine.extractTextBlocks(draft.absolutePath, block.pageIndex, activePassword).getOrDefault(emptyList())
+                _uiState.update { st ->
+                    st.copy(
+                        isBusyTool = false,
+                        selectedAnnotationId = layer.id,
+                        inlineEditingTextId = layer.id,
+                        isEditExistingTextMode = false,
+                        activeTool = PdfAnnotationTool.PAN,
+                        draftRevision = st.draftRevision + 1,
+                        workingDraftPath = draft.absolutePath,
+                        pageTextBlocksByPage = st.pageTextBlocksByPage + (block.pageIndex to updatedBlocks),
+                        statusMessage = "Editing PDF text directly — drag to move or type inline"
+                    )
+                }
+            } else {
+                runCatching { tmp.delete() }
+                _uiState.update {
+                    it.copy(
+                        isBusyTool = false,
+                        errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Could not open text block for editing."
+                    )
+                }
+            }
+        }
     }
 
     override fun onCleared() {
