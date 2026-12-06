@@ -406,6 +406,13 @@ class PdfEditorViewModel @Inject constructor(
         }
     }
 
+    fun goToPage(pageIndex: Int) {
+        val maxPage = (_uiState.value.pageCount - 1).coerceAtLeast(0)
+        renderPage(pageIndex.coerceIn(0, maxPage))
+    }
+
+    fun previousPage() = goToPage(_uiState.value.currentPage - 1)
+
     fun nextPage() = goToPage(_uiState.value.currentPage + 1)
 
     // ---- Mode & Tool Controls ----

@@ -76,6 +76,8 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.AutoFixOff
 import androidx.compose.material.icons.outlined.BorderColor
 import androidx.compose.material.icons.outlined.Check
@@ -347,7 +349,7 @@ fun PdfEditorScreen(
                     }
                     IconButton(onClick = { viewModel.toggleReadAloud() }, modifier = Modifier.size(34.dp)) {
                         Icon(
-                            if (state.isReadingAloud) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                            if (state.isReadingAloud) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
                             contentDescription = "Read Aloud",
                             tint = if (state.isReadingAloud) Color(0xFF38BDF8) else Color.White,
                             modifier = Modifier.size(20.dp)
