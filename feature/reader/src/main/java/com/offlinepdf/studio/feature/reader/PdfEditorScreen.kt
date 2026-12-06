@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.offlinepdf.studio.core.pdf.AcroFieldKind
 import com.offlinepdf.studio.core.pdf.SignatureTrustStatus
+import com.offlinepdf.studio.core.pdf.VerifiedSignatureWidgetPlacement
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -116,6 +117,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -216,6 +218,17 @@ fun PdfEditorScreen(
         ActivityResultContracts.CreateDocument("image/jpeg")
     ) { uri -> if (uri != null) viewModel.exportDraftImagesToUri(uri) }
 
+    val ttsHelper = remember {
+        PdfReadAloudHelper(context) { reading -> viewModel.setReadingAloudState(reading) }
+    }
+    DisposableEffect(Unit) {
+        onDispose { ttsHelper.shutdown() }
+    }
+    LaunchedEffect(state.pendingReadAloudText) {
+        val txt = state.pendingReadAloudText ?: return@LaunchedEffect
+        if (txt.isEmpty()) ttsHelper.stop() else ttsHelper.speak(txt)
+    }
+
     LaunchedEffect(state.pendingPrintFilePath) {
         val path = state.pendingPrintFilePath ?: return@LaunchedEffect
         PdfPrintHelper.printPdfFile(context, java.io.File(path), state.documentTitle)
@@ -299,6 +312,14 @@ fun PdfEditorScreen(
                             color = if (state.hasUnsavedChanges || state.hasDraftEdits) Color(0xFF4ADE80) else Color(0xFF9CA3AF),
                             fontSize = 11.sp,
                             maxLines = 1
+                        )
+                    }
+                    IconButton(onClick = { viewModel.toggleReadAloud() }, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            if (state.isReadingAloud) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                            contentDescription = "Read Aloud",
+                            tint = if (state.isReadingAloud) Color(0xFF38BDF8) else Color.White,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     IconButton(onClick = { viewModel.undo() }, enabled = state.canUndo, modifier = Modifier.size(34.dp)) {
@@ -466,6 +487,7 @@ fun PdfEditorScreen(
                             annotations = state.currentPageAnnotations,
                             selectedAnnotationId = state.selectedAnnotationId,
                             imageBitmaps = state.imageBitmaps,
+                        verifiedWidgets = state.verifiedSignatureWidgets.filter { it.pageIndex == state.currentPage },
                             activeTool = state.activeTool,
                             activeColorArgb = state.activeColorArgb,
                             strokeWidthPt = state.strokeWidthPt,
@@ -529,35 +551,50 @@ fun PdfEditorScreen(
                 }
             }
 
-            // 2.5 Selected Object Pro Control Bar (Edit, Bold, Italic, BG, Size, Rotate, Opacity, Duplicate, Delete)
+            // 2.5 Adobe-Style Selected Object 2-Row Formatting Bar (Text: B|I|U|TT|Ag|Align|BG; Image: ↺|↻|Opacity|Copy|Delete)
             val selObj = state.selectedAnnotation
+            var showAlignRow by remember { mutableStateOf(false) }
             if (selObj is PdfEditAnnotation.FreeText || selObj is PdfEditAnnotation.ImageStamp) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF1A2233))
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (selObj is PdfEditAnnotation.FreeText) {
-                        ProMiniPill("Edit", true) { viewModel.startEditingSelectedText() }
-                        ProMiniPill("B", selObj.isBold) { viewModel.toggleSelectedTextBold() }
-                        ProMiniPill("I", selObj.isItalic) { viewModel.toggleSelectedTextItalic() }
-                        ProMiniPill(if (selObj.bgColorArgb == 0) "BG: Off" else "BG: On", selObj.bgColorArgb != 0) { viewModel.cycleSelectedTextBg() }
-                        ProMiniPill("A-", false) { viewModel.adjustSelectedTextFontSize(-2f) }
-                        ProMiniPill("${selObj.fontSizePt.toInt()}pt", false) { viewModel.adjustSelectedTextFontSize(2f) }
-                        ProMiniPill("A+", false) { viewModel.adjustSelectedTextFontSize(2f) }
-                        ProMiniPill("↻ 15°", selObj.rotationDeg != 0f) { viewModel.rotateSelectedObject(15f) }
-                    } else if (selObj is PdfEditAnnotation.ImageStamp) {
-                        ProMiniPill("↻ 90°", selObj.rotationDeg != 0f) { viewModel.rotateSelectedObject(90f) }
-                        ProMiniPill("100%", selObj.opacity >= 0.95f) { viewModel.setSelectedObjectOpacity(1.0f) }
-                        ProMiniPill("70%", selObj.opacity in 0.6f..0.85f) { viewModel.setSelectedObjectOpacity(0.70f) }
-                        ProMiniPill("40%", selObj.opacity < 0.6f) { viewModel.setSelectedObjectOpacity(0.40f) }
+                Column(modifier = Modifier.fillMaxWidth().background(Color(0xFF141820))) {
+                    if (selObj is PdfEditAnnotation.FreeText && showAlignRow) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+                        ) {
+                            ProMiniPill("Left", selObj.alignment == 0) { viewModel.setSelectedTextAlignment(0) }
+                            ProMiniPill("Center", selObj.alignment == 1) { viewModel.setSelectedTextAlignment(1) }
+                            ProMiniPill("Right", selObj.alignment == 2) { viewModel.setSelectedTextAlignment(2) }
+                        }
                     }
-                    ProMiniPill("Copy", false) { viewModel.duplicateSelectedObject() }
-                    ProMiniPill("Delete", false, isDanger = true) { viewModel.deleteSelectedObject() }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (selObj is PdfEditAnnotation.FreeText) {
+                            ProMiniPill("Edit", true) { viewModel.startEditingSelectedText() }
+                            ProMiniPill("B", selObj.isBold) { viewModel.toggleSelectedTextBold() }
+                            ProMiniPill("I", selObj.isItalic) { viewModel.toggleSelectedTextItalic() }
+                            ProMiniPill("U", selObj.isUnderline) { viewModel.toggleSelectedTextUnderline() }
+                            ProMiniPill("A-", false) { viewModel.adjustSelectedTextFontSize(-2f) }
+                            ProMiniPill("${selObj.fontSizePt.toInt()}pt", false) { viewModel.adjustSelectedTextFontSize(2f) }
+                            ProMiniPill("A+", false) { viewModel.adjustSelectedTextFontSize(2f) }
+                            ProMiniPill("Ag: ${selObj.fontFamily}", false) { viewModel.cycleSelectedTextFontFamily() }
+                            ProMiniPill("Align", showAlignRow) { showAlignRow = !showAlignRow }
+                            ProMiniPill(if (selObj.bgColorArgb == 0) "BG: Off" else "BG: On", selObj.bgColorArgb != 0) { viewModel.cycleSelectedTextBg() }
+                        } else if (selObj is PdfEditAnnotation.ImageStamp) {
+                            ProMiniPill("↺ -90°", false) { viewModel.rotateSelectedObject(-90f) }
+                            ProMiniPill("↻ +90°", false) { viewModel.rotateSelectedObject(90f) }
+                            ProMiniPill("100%", selObj.opacity >= 0.95f) { viewModel.setSelectedObjectOpacity(1.0f) }
+                            ProMiniPill("70%", selObj.opacity in 0.6f..0.85f) { viewModel.setSelectedObjectOpacity(0.70f) }
+                            ProMiniPill("40%", selObj.opacity < 0.6f) { viewModel.setSelectedObjectOpacity(0.40f) }
+                        }
+                        ProMiniPill("Duplicate", false) { viewModel.duplicateSelectedObject() }
+                        ProMiniPill("Delete", false, isDanger = true) { viewModel.deleteSelectedObject() }
+                    }
                 }
             }
 
@@ -1195,21 +1232,14 @@ fun PdfEditorScreen(
                         }
                     }
                     if (firstValidSig != null) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { viewModel.stampVerifiedBlueTickOnDraft(firstValidSig, autoPrintAfter = false) },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
-                                modifier = Modifier.weight(1f)
-                            ) { Text("✓ Stamp Blue Tick", maxLines = 1, softWrap = false, fontSize = 12.sp) }
-                            Button(
-                                onClick = { viewModel.stampVerifiedBlueTickOnDraft(firstValidSig, autoPrintAfter = true) },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Print w/ Blue Tick", maxLines = 1, softWrap = false, fontSize = 12.sp) }
-                        }
+                        Button(
+                            onClick = { viewModel.printVerifiedPdfCopy(firstValidSig) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("✓ Print Verified PDF", maxLines = 1, softWrap = false) }
                         Text(
-                            "Stamping places a crisp Blue Verified Tick over the yellow '?' box in your printable copy without altering the original file.",
-                            color = Color(0xFF93C5FD),
+                            "Signature verified cryptographically — official verified checkmark is active in viewer & print without altering your original signed PDF.",
+                            color = Color(0xFF86EFAC),
                             fontSize = 11.sp
                         )
                     }
@@ -1518,6 +1548,70 @@ fun PdfEditorScreen(
         )
     }
 
+    // v10.3: Adobe-Style Edit Existing PDF Paragraph Dialog (replaces old text cleanly via MuPDF)
+    val editBlk = state.editingExistingBlock
+    if (editBlk != null) {
+        var editedText by remember(editBlk.id) { mutableStateOf(editBlk.text) }
+        var blkBold by remember(editBlk.id) { mutableStateOf(false) }
+        var blkItalic by remember(editBlk.id) { mutableStateOf(false) }
+        var blkFont by remember(editBlk.id) { mutableStateOf("Sans") }
+        var blkSize by remember(editBlk.id) { mutableStateOf(editBlk.estimatedFontPt) }
+        var blkAlign by remember(editBlk.id) { mutableStateOf(0) }
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissExistingTextEdit() },
+            title = { Text("Edit Existing PDF Text") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = editedText,
+                        onValueChange = { editedText = it },
+                        label = { Text("Paragraph text (leave blank to delete)") },
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(selected = blkBold, onClick = { blkBold = !blkBold }, label = { Text("B") })
+                        FilterChip(selected = blkItalic, onClick = { blkItalic = !blkItalic }, label = { Text("I") })
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                val f = listOf("Sans", "Serif", "Mono")
+                                blkFont = f[(f.indexOf(blkFont) + 1) % f.size]
+                            },
+                            label = { Text("Ag: $blkFont") }
+                        )
+                        FilterChip(selected = blkAlign == 0, onClick = { blkAlign = 0 }, label = { Text("Left") })
+                        FilterChip(selected = blkAlign == 1, onClick = { blkAlign = 1 }, label = { Text("Center") })
+                        FilterChip(selected = blkAlign == 2, onClick = { blkAlign = 2 }, label = { Text("Right") })
+                    }
+                    Text("Font Size: ${blkSize.toInt()} pt", fontSize = 12.sp)
+                    Slider(value = blkSize, onValueChange = { blkSize = it }, valueRange = 8f..36f)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.commitExistingTextEdit(
+                            newText = editedText,
+                            fontFamily = blkFont,
+                            fontSizePt = blkSize,
+                            isBold = blkBold,
+                            isItalic = blkItalic,
+                            colorArgb = state.activeColorArgb,
+                            alignment = blkAlign
+                        )
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EditorAccent)
+                ) { Text("Done") }
+            },
+            dismissButton = { TextButton(onClick = { viewModel.dismissExistingTextEdit() }) { Text("Cancel") } }
+        )
+    }
+
     // Confirm Drawn Redaction Box Dialog
     if (state.pendingRedactBox != null) {
         var stripMetaBox by remember { mutableStateOf(true) }
@@ -1596,6 +1690,7 @@ private fun InteractivePdfAnnotationCanvas(
     annotations: List<PdfEditAnnotation>,
     selectedAnnotationId: String?,
     imageBitmaps: Map<String, android.graphics.Bitmap>,
+    verifiedWidgets: List<VerifiedSignatureWidgetPlacement> = emptyList(),
     activeTool: PdfAnnotationTool,
     activeColorArgb: Int,
     strokeWidthPt: Float,
@@ -1765,6 +1860,40 @@ private fun InteractivePdfAnnotationCanvas(
         ) {
             fun px(nx: Float) = imgRect.left + nx * imgRect.width
             fun py(ny: Float) = imgRect.top + ny * imgRect.height
+
+            // Official verified signature widget appearance (rendered automatically ONLY when cryptographically valid)
+            verifiedWidgets.forEach { w ->
+                val wl = px(w.leftNorm)
+                val wt = py(w.topNorm)
+                val ww = max(20f, (w.rightNorm - w.leftNorm) * imgRect.width)
+                val wh = max(14f, (w.bottomNorm - w.topNorm) * imgRect.height)
+                drawRect(Color(0xFFE6EEF8), Offset(wl, wt), Size(ww, wh))
+                val tickPath = Path().apply {
+                    moveTo(wl + ww * 0.28f, wt + wh * 0.52f)
+                    lineTo(wl + ww * 0.43f, wt + wh * 0.78f)
+                    lineTo(wl + ww * 0.74f, wt + wh * 0.20f)
+                }
+                drawPath(
+                    path = tickPath,
+                    color = Color(0x6622C55E),
+                    style = Stroke(width = max(4f, wh * 0.11f), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawContext.canvas.nativeCanvas.apply {
+                    val tp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.parseColor("#0F172A")
+                        textSize = (wh * 0.16f).coerceIn(10f, 34f)
+                    }
+                    val bp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.parseColor("#111827")
+                        textSize = (wh * 0.095f).coerceIn(8f, 22f)
+                    }
+                    drawText("Signature Valid", wl + ww * 0.04f, wt + wh * 0.26f, tp)
+                    drawText("Digitally signed by", wl + ww * 0.04f, wt + wh * 0.48f, bp)
+                    drawText(w.signerName.take(34), wl + ww * 0.04f, wt + wh * 0.62f, bp)
+                    val cleanDate = w.signingTime.substringBefore(" (").take(32)
+                    drawText("Date: $cleanDate", wl + ww * 0.04f, wt + wh * 0.76f, bp)
+                }
+            }
 
             // Draw committed annotations on this page
             annotations.forEach { annot ->

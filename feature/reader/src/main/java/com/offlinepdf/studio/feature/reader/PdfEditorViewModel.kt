@@ -7,7 +7,9 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.offlinepdf.studio.core.common.IoDispatcher
+import com.offlinepdf.studio.core.pdf.ExistingPdfTextBlock
 import com.offlinepdf.studio.core.pdf.MuPdfAnnotationEngine
+import com.offlinepdf.studio.core.pdf.MuPdfExistingTextEngine
 import com.offlinepdf.studio.core.pdf.BlankPageStyle
 import com.offlinepdf.studio.core.pdf.MuPdfToolsEngine
 import com.offlinepdf.studio.core.pdf.OrganizerPageSpec
@@ -17,6 +19,7 @@ import com.offlinepdf.studio.core.ocr.TesseractOcrEngine
 import com.offlinepdf.studio.core.pdf.PdfMetadataInfo
 import com.offlinepdf.studio.core.pdf.PdfSignatureInspectionItem
 import com.offlinepdf.studio.core.pdf.PdfSignatureVerificationReport
+import com.offlinepdf.studio.core.pdf.VerifiedSignatureWidgetPlacement
 import com.offlinepdf.studio.core.pdf.PdfSignatureVerifier
 import com.offlinepdf.studio.core.ocr.OcrLanguageStatus
 import com.offlinepdf.studio.core.pdf.AcroFormFieldItem
@@ -109,6 +112,7 @@ data class PdfEditorUiState(
     val showUnlockDialog: Boolean = false,
     val showSignatureVerifySheet: Boolean = false,
     val signatureReport: PdfSignatureVerificationReport? = null,
+    val verifiedSignatureWidgets: List<VerifiedSignatureWidgetPlacement> = emptyList(),
     val importedCaNames: List<String> = emptyList(),
     val showTextOcrSheet: Boolean = false,
     val extractedTextOutput: String = "",
@@ -123,6 +127,11 @@ data class PdfEditorUiState(
     val pendingPrintFilePath: String? = null,
     val showOpenPasswordDialog: Boolean = false,
     val openPasswordError: String? = null,
+    val isFocusMode: Boolean = false,
+    val isReadingAloud: Boolean = false,
+    val pendingReadAloudText: String? = null,
+    val pageTextBlocks: List<ExistingPdfTextBlock> = emptyList(),
+    val editingExistingBlock: ExistingPdfTextBlock? = null,
     val ocrLangStatus: OcrLanguageStatus = OcrLanguageStatus(engAvailable = false, hinAvailable = false),
     val selectedAnnotationId: String? = null,
     val editingTextId: String? = null,
@@ -147,6 +156,7 @@ class PdfEditorViewModel @Inject constructor(
     private val signatureVerifier: PdfSignatureVerifier,
     private val ocrEngine: TesseractOcrEngine,
     private val acroFormEngine: MuPdfAcroFormAndRedactionEngine,
+    private val existingTextEngine: MuPdfExistingTextEngine,
     private val checkpointStore: EditSessionCheckpointStore,
     private val storageRepository: SafDocumentRepository,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher
@@ -160,6 +170,9 @@ class PdfEditorViewModel @Inject constructor(
     private var workingDraftFile: File? = null
     private var activePassword: String? = null
     private var loadedUri: String? = null
+    private val pageBitmapCache = object : LinkedHashMap<Int, Pair<Float, Bitmap>>(6, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Pair<Float, Bitmap>>?): Boolean = size > 5
+    }
 
     private val undoStack = mutableListOf<List<PdfEditAnnotation>>()
     private val redoStack = mutableListOf<List<PdfEditAnnotation>>()
@@ -310,11 +323,17 @@ class PdfEditorViewModel @Inject constructor(
         val handle = activeHandle ?: return
         if (pageIndex !in 0 until handle.pageCount) return
         viewModelScope.launch {
-            val (ratio, bmp) = withContext(ioDispatcher) {
-                val sz = handle.getPageSize(pageIndex)
-                val r = (sz.widthPt / sz.heightPt.coerceAtLeast(1f)).coerceIn(0.45f, 2.2f)
-                val b = handle.renderPage(pageIndex, targetWidthPx = 1440, rotationDegrees = 0, invertColors = false)
-                r to b
+            val cached = synchronized(pageBitmapCache) { pageBitmapCache[pageIndex] }
+            val (ratio, bmp) = if (cached != null) {
+                cached
+            } else {
+                withContext(ioDispatcher) {
+                    val sz = handle.getPageSize(pageIndex)
+                    val r = (sz.widthPt / sz.heightPt.coerceAtLeast(1f)).coerceIn(0.45f, 2.2f)
+                    val b = handle.renderPage(pageIndex, targetWidthPx = 1440, rotationDegrees = 0, invertColors = false)
+                    synchronized(pageBitmapCache) { pageBitmapCache[pageIndex] = r to b }
+                    r to b
+                }
             }
             _uiState.update {
                 it.copy(
@@ -323,17 +342,28 @@ class PdfEditorViewModel @Inject constructor(
                     currentPageBitmap = bmp
                 )
             }
+            // Background prefetch adjacent pages for 0ms page flip on 90Hz display
+            listOf(pageIndex + 1, pageIndex - 1).forEach { adj ->
+                if (adj in 0 until handle.pageCount && synchronized(pageBitmapCache) { !pageBitmapCache.containsKey(adj) }) {
+                    viewModelScope.launch(ioDispatcher) {
+                        runCatching {
+                            val sz = handle.getPageSize(adj)
+                            val r = (sz.widthPt / sz.heightPt.coerceAtLeast(1f)).coerceIn(0.45f, 2.2f)
+                            val b = handle.renderPage(adj, targetWidthPx = 1440, rotationDegrees = 0, invertColors = false)
+                            synchronized(pageBitmapCache) { pageBitmapCache[adj] = r to b }
+                        }
+                    }
+                }
+            }
+            // Extract selectable existing text blocks for Adobe-style tap-to-edit existing paragraphs
+            val draftPath = workingDraftFile?.absolutePath
+            if (draftPath != null) {
+                val blocks = existingTextEngine.extractTextBlocks(draftPath, pageIndex, activePassword).getOrDefault(emptyList())
+                _uiState.update { if (it.currentPage == pageIndex) it.copy(pageTextBlocks = blocks) else it }
+            }
         }
     }
 
-    fun goToPage(index: Int) {
-        val maxIdx = (_uiState.value.pageCount - 1).coerceAtLeast(0)
-        val clamped = index.coerceIn(0, maxIdx)
-        if (clamped == _uiState.value.currentPage && _uiState.value.currentPageBitmap != null) return
-        renderPage(clamped)
-    }
-
-    fun previousPage() = goToPage(_uiState.value.currentPage - 1)
     fun nextPage() = goToPage(_uiState.value.currentPage + 1)
 
     // ---- Mode & Tool Controls ----
@@ -513,13 +543,23 @@ class PdfEditorViewModel @Inject constructor(
                 if (hitObj != null) {
                     _uiState.update { it.copy(selectedAnnotationId = hitObj.id) }
                 } else {
-                    _uiState.update {
-                        it.copy(
-                            selectedAnnotationId = null,
-                            editingTextId = null,
-                            editingInitialText = "",
-                            pendingTextTap = point
-                        )
+                    val hitExisting = if (s.activeTool == PdfAnnotationTool.TEXT) {
+                        s.pageTextBlocks.lastOrNull { blk ->
+                            point.x in (blk.leftNorm - 0.015f)..(blk.rightNorm + 0.015f) &&
+                                point.y in (blk.topNorm - 0.015f)..(blk.bottomNorm + 0.015f)
+                        }
+                    } else null
+                    if (hitExisting != null) {
+                        _uiState.update { it.copy(editingExistingBlock = hitExisting, selectedAnnotationId = null) }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                selectedAnnotationId = null,
+                                editingTextId = null,
+                                editingInitialText = "",
+                                pendingTextTap = point
+                            )
+                        }
                     }
                 }
             }
@@ -569,7 +609,7 @@ class PdfEditorViewModel @Inject constructor(
                     if (existing != null) {
                         _uiState.update { it.copy(activeStickyNote = existing, selectedAnnotationId = null) }
                     } else {
-                        _uiState.update { it.copy(selectedAnnotationId = null) }
+                        _uiState.update { if (it.selectedAnnotationId != null) it.copy(selectedAnnotationId = null) else it.copy(isFocusMode = !it.isFocusMode) }
                     }
                 }
             }
@@ -1272,11 +1312,23 @@ class PdfEditorViewModel @Inject constructor(
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Inspecting digital signatures...") }
             val cas = signatureVerifier.listImportedTrustedCaNames()
             val report = signatureVerifier.inspectPdfSignatures(draft.absolutePath, _uiState.value.documentTitle).getOrNull()
+            val validSig = report?.signatures?.firstOrNull { it.cryptographicHashValid }
+            val placements = if (validSig != null) {
+                listOfNotNull(
+                    signatureVerifier.findSignatureWidgetPlacement(
+                        pdfPath = draft.absolutePath,
+                        signerName = validSig.signerName,
+                        signingTime = validSig.signingTime,
+                        password = activePassword
+                    )
+                )
+            } else emptyList()
             _uiState.update {
                 it.copy(
                     isBusyTool = false,
                     importedCaNames = cas,
                     signatureReport = report,
+                    verifiedSignatureWidgets = placements,
                     showSignatureVerifySheet = true
                 )
             }
@@ -1285,42 +1337,39 @@ class PdfEditorViewModel @Inject constructor(
 
     fun closeSignatureVerifySheet() = _uiState.update { it.copy(showSignatureVerifySheet = false) }
 
-    fun stampVerifiedBlueTickOnDraft(sig: PdfSignatureInspectionItem, autoPrintAfter: Boolean = false) {
+    fun printVerifiedPdfCopy(sig: PdfSignatureInspectionItem) {
+        if (!sig.cryptographicHashValid) return
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isBusyTool = true,
-                    busyMessage = if (autoPrintAfter) "Stamping Blue Verified Tick & preparing print..." else "Stamping Blue Verified Tick on PDF...",
+                    busyMessage = "Preparing verified PDF for printing...",
                     showSignatureVerifySheet = false
                 )
             }
-            flushPendingAnnotationsIntoDraft()
-            val tmp = File(context.cacheDir, "bluetick_${System.currentTimeMillis()}.pdf")
-            val res = signatureVerifier.stampVerifiedBlueTickOnPdf(
+            val printCopy = File(context.cacheDir, "verified_print_${System.currentTimeMillis()}.pdf")
+            val res = signatureVerifier.createVerifiedPrintOnlyPdf(
                 sourcePath = draft.absolutePath,
-                outputPath = tmp.absolutePath,
+                outputPath = printCopy.absolutePath,
                 signerName = sig.signerName,
                 signingTime = sig.signingTime,
                 password = activePassword
             )
-            if (res.isSuccess && tmp.exists()) {
-                val stampedPage = res.getOrDefault(_uiState.value.currentPage)
-                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
-                activePassword = null
-                reloadWorkingDraftAndSyncRecent(
-                    stampedPage,
-                    "Blue Verified Tick stamped on page ${stampedPage + 1} (printable copy)"
-                )
-                if (autoPrintAfter) {
-                    _uiState.update { it.copy(pendingPrintFilePath = draft.absolutePath) }
-                }
-            } else {
-                runCatching { tmp.delete() }
+            if (res.isSuccess && printCopy.exists()) {
                 _uiState.update {
                     it.copy(
                         isBusyTool = false,
-                        errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Could not stamp Blue Tick."
+                        pendingPrintFilePath = printCopy.absolutePath,
+                        statusMessage = "Original signed PDF kept intact — printing verified copy"
+                    )
+                }
+            } else {
+                runCatching { printCopy.delete() }
+                _uiState.update {
+                    it.copy(
+                        isBusyTool = false,
+                        errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Could not prepare verified print copy."
                     )
                 }
             }
@@ -1734,8 +1783,103 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     private fun closeHandle() {
-        runCatching { activeHandle?.close() }
+        runCatching { synchronized(pageBitmapCache) { pageBitmapCache.clear() }
+        activeHandle?.close() }
         activeHandle = null
+    }
+
+    // ---- v10.3: Adobe-style Text Formatting (Underline, Font Family, Alignment), Read Aloud & Existing Text Edit ----
+    fun toggleSelectedTextUnderline() {
+        val selId = _uiState.value.selectedAnnotationId ?: return
+        val updated = _uiState.value.annotations.map { item ->
+            if (item.id == selId && item is PdfEditAnnotation.FreeText) item.copy(isUnderline = !item.isUnderline) else item
+        }
+        commitAnnotationList(updated)
+    }
+
+    fun cycleSelectedTextFontFamily() {
+        val selId = _uiState.value.selectedAnnotationId ?: return
+        val order = listOf("Sans", "Serif", "Mono")
+        val updated = _uiState.value.annotations.map { item ->
+            if (item.id == selId && item is PdfEditAnnotation.FreeText) {
+                val next = order[(order.indexOf(item.fontFamily) + 1) % order.size]
+                item.copy(fontFamily = next)
+            } else item
+        }
+        commitAnnotationList(updated)
+    }
+
+    fun setSelectedTextAlignment(alignment: Int) {
+        val selId = _uiState.value.selectedAnnotationId ?: return
+        val updated = _uiState.value.annotations.map { item ->
+            if (item.id == selId && item is PdfEditAnnotation.FreeText) item.copy(alignment = alignment.coerceIn(0, 2)) else item
+        }
+        commitAnnotationList(updated)
+    }
+
+    fun toggleReadAloud() {
+        val st = _uiState.value
+        if (st.isReadingAloud) {
+            _uiState.update { it.copy(isReadingAloud = false, pendingReadAloudText = "") }
+            return
+        }
+        val handle = activeHandle ?: return
+        viewModelScope.launch {
+            val text = withContext(ioDispatcher) { runCatching { handle.extractPageText(st.currentPage) }.getOrDefault("") }
+            if (text.isBlank()) {
+                _uiState.update { it.copy(statusMessage = "No selectable text on Page ${st.currentPage + 1} (run OCR first for scans).") }
+            } else {
+                _uiState.update { it.copy(pendingReadAloudText = text, statusMessage = "Reading Page ${st.currentPage + 1} aloud...") }
+            }
+        }
+    }
+
+    fun setReadingAloudState(reading: Boolean) {
+        _uiState.update { it.copy(isReadingAloud = reading, pendingReadAloudText = null) }
+    }
+
+    fun dismissExistingTextEdit() = _uiState.update { it.copy(editingExistingBlock = null) }
+
+    fun commitExistingTextEdit(
+        newText: String,
+        fontFamily: String,
+        fontSizePt: Float,
+        isBold: Boolean,
+        isItalic: Boolean,
+        colorArgb: Int,
+        alignment: Int
+    ) {
+        val blk = _uiState.value.editingExistingBlock ?: return
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Updating PDF paragraph...", editingExistingBlock = null) }
+            flushPendingAnnotationsIntoDraft()
+            val tmp = File(context.cacheDir, "edittext_${System.currentTimeMillis()}.pdf")
+            val res = existingTextEngine.replaceExistingTextBlock(
+                sourcePath = draft.absolutePath,
+                outputPath = tmp.absolutePath,
+                originalBlock = blk,
+                newText = newText,
+                targetLeftNorm = blk.leftNorm,
+                targetTopNorm = blk.topNorm,
+                targetRightNorm = blk.rightNorm,
+                targetBottomNorm = blk.bottomNorm,
+                fontFamily = fontFamily,
+                fontSizePt = fontSizePt,
+                isBold = isBold,
+                isItalic = isItalic,
+                colorArgb = colorArgb,
+                alignment = alignment,
+                password = activePassword
+            )
+            if (res.isSuccess && tmp.exists()) {
+                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                reloadWorkingDraftAndSyncRecent(blk.pageIndex, "Paragraph updated in PDF")
+            } else {
+                runCatching { tmp.delete() }
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Failed to edit paragraph.") }
+            }
+        }
     }
 
     override fun onCleared() {

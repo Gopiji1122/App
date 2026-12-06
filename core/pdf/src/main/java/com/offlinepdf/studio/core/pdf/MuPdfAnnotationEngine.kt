@@ -160,6 +160,7 @@ class MuPdfAnnotationEngine @Inject constructor(
                     annot.setRect(Rect(px - 10f, py - 10f, px + 14f, py + 14f))
                     annot.setColor(rgb)
                     annot.setIcon("Comment")
+                    runCatching { annot.javaClass.getMethod("setQuadding", Int::class.javaPrimitiveType).invoke(annot, item.alignment.coerceIn(0, 2)) }
                     annot.setContents(item.text)
                     annot.setAuthor("Aura PDF Editz")
                     annot.update()
@@ -173,12 +174,7 @@ class MuPdfAnnotationEngine @Inject constructor(
                 val t = PdfAnnotationCoordinateMath.toPdfY(item.yNorm, y0, h)
                 val r = PdfAnnotationCoordinateMath.toPdfX((item.xNorm + item.widthNorm).coerceAtMost(0.98f), x0, w)
                 val b = PdfAnnotationCoordinateMath.toPdfY((item.yNorm + item.heightNorm).coerceAtMost(0.98f), y0, h)
-                val fontName = when {
-                    item.isBold && item.isItalic -> "HeBI"
-                    item.isBold -> "HeBo"
-                    item.isItalic -> "HeOb"
-                    else -> "Helv"
-                }
+                val fontName = MuPdfExistingTextEngine.resolvePdfBase14Font(item.fontFamily, item.isBold, item.isItalic)
                 val annot = page.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
                 try {
                     annot.setRect(Rect(l, t, max(r, l + 48f), max(b, t + item.fontSizePt * 1.4f)))

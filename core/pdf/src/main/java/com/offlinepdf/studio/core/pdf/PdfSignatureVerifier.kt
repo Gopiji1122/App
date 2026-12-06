@@ -87,6 +87,16 @@ data class PdfSignatureVerificationReport(
     val importedCaCount: Int
 )
 
+data class VerifiedSignatureWidgetPlacement(
+    val pageIndex: Int,
+    val leftNorm: Float,
+    val topNorm: Float,
+    val rightNorm: Float,
+    val bottomNorm: Float,
+    val signerName: String,
+    val signingTime: String
+)
+
 /**
  * Pure-Kotlin streaming parser + real BouncyCastle CMS/PKCS#7 cryptographic verifier.
  * - Extracts /Contents directly from the exact byte gap [br[0] + br[1], br[2]) per ISO 32000-1 §12.8.1.
@@ -661,7 +671,73 @@ class PdfSignatureVerifier @Inject constructor(
             }
         }
 
-    suspend fun stampVerifiedBlueTickOnPdf(
+    /**
+     * Locates the PDF's native /FT /Sig signature widget bounds (normalized 0..1) so the viewer
+     * can display the official verified checkmark ONLY after cryptographic verification passes,
+     * without modifying a single byte of the original signed PDF.
+     */
+    suspend fun findSignatureWidgetPlacement(
+        pdfPath: String,
+        signerName: String,
+        signingTime: String,
+        password: String? = null
+    ): VerifiedSignatureWidgetPlacement? = withContext(ioDispatcher) {
+        runCatching {
+            val doc = Document.openDocument(pdfPath)
+            val pdf = doc as? PDFDocument ?: run {
+                doc.destroy()
+                return@runCatching null
+            }
+            try {
+                if (pdf.needsPassword()) {
+                    val ok = !password.isNullOrEmpty() && pdf.authenticatePassword(password)
+                    if (!ok) return@runCatching null
+                }
+                val total = pdf.countPages()
+                for (pIdx in 0 until total) {
+                    val page = pdf.loadPage(pIdx)
+                    val pdfPage = page as? PDFPage
+                    try {
+                        val b = pdfPage?.bounds ?: continue
+                        val pw = max(1f, b.x1 - b.x0)
+                        val ph = max(1f, b.y1 - b.y0)
+                        val widgets = pdfPage.widgets ?: continue
+                        val sigWidget = widgets.firstOrNull { w ->
+                            w.fieldType == PDFWidget.TYPE_SIGNATURE &&
+                                runCatching {
+                                    val r = w.rect
+                                    (r.x1 - r.x0) > 10f && (r.y1 - r.y0) > 10f
+                                }.getOrDefault(false)
+                        }
+                        if (sigWidget != null) {
+                            val r = sigWidget.rect
+                            return@runCatching VerifiedSignatureWidgetPlacement(
+                                pageIndex = pIdx,
+                                leftNorm = ((r.x0 - b.x0) / pw).coerceIn(0f, 1f),
+                                topNorm = ((r.y0 - b.y0) / ph).coerceIn(0f, 1f),
+                                rightNorm = ((r.x1 - b.x0) / pw).coerceIn(0f, 1f),
+                                bottomNorm = ((r.y1 - b.y0) / ph).coerceIn(0f, 1f),
+                                signerName = signerName,
+                                signingTime = signingTime
+                            )
+                        }
+                    } finally {
+                        page.destroy()
+                    }
+                }
+                null
+            } finally {
+                pdf.destroy()
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Generates a temporary print-only PDF where the verified signature widget's unverified '?'
+     * appearance is replaced with the official-style verified checkmark (matching standard PDF viewers),
+     * leaving the user's original signed PDF 100% untouched.
+     */
+    suspend fun createVerifiedPrintOnlyPdf(
         sourcePath: String,
         outputPath: String,
         signerName: String,
@@ -669,8 +745,8 @@ class PdfSignatureVerifier @Inject constructor(
         password: String? = null
     ): Result<Int> = withContext(ioDispatcher) {
         runCatching {
-            val badgePng = File(context.cacheDir, "verified_blue_tick_${System.currentTimeMillis()}.png")
-            val bmp = renderBlueTickBadgeBitmap(signerName, signingTime)
+            val badgePng = File(context.cacheDir, "official_sig_valid_${System.currentTimeMillis()}.png")
+            val bmp = renderOfficialSignatureAppearanceBitmap(signerName, signingTime)
             try {
                 FileOutputStream(badgePng).use { fos ->
                     bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
@@ -689,7 +765,7 @@ class PdfSignatureVerifier @Inject constructor(
             try {
                 if (pdf.needsPassword()) {
                     val ok = !password.isNullOrEmpty() && pdf.authenticatePassword(password)
-                    if (!ok) throw IllegalStateException("Password required to unlock PDF before stamping.")
+                    if (!ok) throw IllegalStateException("Password required to unlock PDF for printing.")
                 }
                 val total = pdf.countPages()
                 var targetPageIdx = -1
@@ -717,33 +793,24 @@ class PdfSignatureVerifier @Inject constructor(
                     }
                 }
 
-                if (targetPageIdx < 0) {
-                    targetPageIdx = (total - 1).coerceAtLeast(0)
-                }
-                stampedPage = targetPageIdx
-
-                val page = pdf.loadPage(targetPageIdx)
-                val pdfPage = page as? PDFPage ?: error("Page cannot be stamped.")
-                try {
-                    val bounds = pdfPage.bounds
-                    val rect = targetRect ?: Rect(
-                        max(bounds.x0 + 24f, bounds.x1 - 210f),
-                        max(bounds.y0 + 24f, bounds.y1 - 96f),
-                        bounds.x1 - 20f,
-                        bounds.y1 - 20f
-                    )
-                    val img = Image(badgePng.absolutePath)
-                    val annot = pdfPage.createAnnotation(PDFAnnotation.TYPE_STAMP)
+                if (targetPageIdx >= 0 && targetRect != null) {
+                    stampedPage = targetPageIdx
+                    val page = pdf.loadPage(targetPageIdx)
+                    val pdfPage = page as? PDFPage ?: error("Page cannot be prepared for print.")
                     try {
-                        annot.setRect(rect)
-                        annot.setStampImage(img)
-                        annot.update()
+                        val img = Image(badgePng.absolutePath)
+                        val annot = pdfPage.createAnnotation(PDFAnnotation.TYPE_STAMP)
+                        try {
+                            annot.setRect(targetRect)
+                            annot.setStampImage(img)
+                            annot.update()
+                        } finally {
+                            annot.destroy()
+                            img.destroy()
+                        }
                     } finally {
-                        annot.destroy()
-                        img.destroy()
+                        page.destroy()
                     }
-                } finally {
-                    page.destroy()
                 }
 
                 val outFile = File(outputPath).apply { parentFile?.mkdirs() }
@@ -762,69 +829,52 @@ class PdfSignatureVerifier @Inject constructor(
         }
     }
 
-    private fun renderBlueTickBadgeBitmap(signerName: String, signingTime: String): Bitmap {
+    /**
+     * Clean official-style signature widget appearance (matches Acrobat/e-PAN layout:
+     * subtle pale background covering only the '?' widget rect, crisp checkmark behind official
+     * "Signature Valid / Digitally signed by ... / Date: ..." text, with zero app branding or external card border).
+     */
+    private fun renderOfficialSignatureAppearanceBitmap(signerName: String, signingTime: String): Bitmap {
         val w = 720
-        val h = 280
+        val h = 360
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
 
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#F0F7FF")
-            style = Paint.Style.FILL
-        }
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1D4ED8")
-            style = Paint.Style.STROKE
-            strokeWidth = 7f
-        }
-        val cardRect = RectF(6f, 6f, w - 6f, h - 6f)
-        c.drawRoundRect(cardRect, 22f, 22f, bgPaint)
-        c.drawRoundRect(cardRect, 22f, 22f, borderPaint)
+        // Subtle matching light tint to cleanly mask only the unverified yellow '?' inside the widget rect
+        c.drawColor(Color.parseColor("#E6EEF8"))
 
-        val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#2563EB")
-            style = Paint.Style.FILL
-        }
-        val cx = 104f
-        val cy = h / 2f
-        c.drawCircle(cx, cy, 62f, circlePaint)
-
+        // Official-style green/blue checkmark watermark centered behind the signature text (just like Adobe Reader)
         val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = Color.parseColor("#6622C55E")
             style = Paint.Style.STROKE
-            strokeWidth = 15f
+            strokeWidth = 38f
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
         val tickPath = Path().apply {
-            moveTo(cx - 28f, cy + 2f)
-            lineTo(cx - 7f, cy + 24f)
-            lineTo(cx + 32f, cy - 22f)
+            moveTo(210f, 190f)
+            lineTo(315f, 295f)
+            lineTo(525f, 70f)
         }
         c.drawPath(tickPath, tickPaint)
 
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1E40AF")
-            textSize = 40f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
-        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#0F172A")
-            textSize = 27f
+            textSize = 54f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
-        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#334155")
-            textSize = 23f
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#111827")
+            textSize = 31f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
 
-        val textX = 190f
-        c.drawText("Signature Valid", textX, 74f, titlePaint)
-        c.drawText("Digitally signed by ${signerName.take(30)}", textX, 124f, bodyPaint)
-        val cleanTime = signingTime.substringBefore(" (").take(34)
-        c.drawText("Date: $cleanTime", textX, 168f, subPaint)
-        c.drawText("Cryptographically Verified • Offline", textX, 214f, subPaint)
+        val x = 28f
+        c.drawText("Signature Valid", x, 92f, titlePaint)
+        c.drawText("Digitally signed by", x, 168f, bodyPaint)
+        c.drawText(signerName.take(36), x, 212f, bodyPaint)
+        val cleanTime = signingTime.substringBefore(" (").take(36)
+        c.drawText("Date: $cleanTime", x, 258f, bodyPaint)
 
         return bmp
     }
