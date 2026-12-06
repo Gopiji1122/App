@@ -148,4 +148,55 @@ class PdfSignatureCryptoVerificationTest {
             tmpFile.delete()
         }
     }
+
+    @Test
+    fun verifiesAdbePkcs7Sha1AndPdfMDate() {
+        val provider = BouncyCastleProvider()
+        val kpg = KeyPairGenerator.getInstance("RSA")
+        kpg.initialize(2048)
+        val kp = kpg.generateKeyPair()
+        val now = System.currentTimeMillis()
+        val dn = X500Name("CN=DS INCOME TAX DEPARTMENT 3, O=e-Mudhra Test")
+        val certBuilder = JcaX509v3CertificateBuilder(
+            dn, BigInteger.valueOf(777L), Date(now - 60_000L), Date(now + 86_400_000L), dn, kp.public
+        )
+        val signer = JcaContentSignerBuilder("SHA1withRSA").setProvider(provider).build(kp.private)
+        val cert = JcaX509CertificateConverter().setProvider(provider).getCertificate(certBuilder.build(signer))
+
+        val headerPrefix = "%PDF-1.7\n1 0 obj << /Type /Catalog /Text (ePAN) >> endobj\n2 0 obj << /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.sha1 /M (D:20210612021226+05'30') /Contents "
+        val brPlaceholder = "/ByteRange [0 00000000 00000000 00000000]"
+        val footerSuffix = " >> endobj\n%%EOF\n"
+        val sigHexLen = 8192
+        val gapLen = sigHexLen + 2
+        val p1 = headerPrefix.toByteArray(Charsets.ISO_8859_1)
+        val p2Template = " " + brPlaceholder + footerSuffix
+        val p2Len = p2Template.toByteArray(Charsets.ISO_8859_1).size
+        val exactBr = "/ByteRange [0 %08d %08d %08d]".format(p1.size, p1.size + gapLen, p2Len)
+        val p2 = p2Template.replace(brPlaceholder, exactBr).toByteArray(Charsets.ISO_8859_1)
+
+        val sha1 = java.security.MessageDigest.getInstance("SHA-1").digest(p1 + p2)
+        val gen = CMSSignedDataGenerator()
+        gen.addSignerInfoGenerator(
+            JcaSignerInfoGeneratorBuilder(JcaDigestCalculatorProviderBuilder().setProvider(provider).build())
+                .build(signer, cert)
+        )
+        gen.addCertificates(JcaCertStore(listOf(cert)))
+        // Encapsulate the 20-byte SHA-1 digest inside CMS signedContent (true = encapsulated, per adbe.pkcs7.sha1!)
+        val cmsBytes = gen.generate(CMSProcessableByteArray(sha1), true).encoded
+        val hexSig = cmsBytes.joinToString("") { "%02X".format(it) }.padEnd(sigHexLen, '0')
+        val fullBytes = p1 + "<$hexSig>".toByteArray(Charsets.ISO_8859_1) + p2
+
+        val tmpFile = File.createTempFile("epan_sha1_", ".pdf")
+        try {
+            tmpFile.writeBytes(fullBytes)
+            val blocks = PdfSignatureBinaryParser.extractSignatureBlocksFromFile(tmpFile)
+            assertEquals(1, blocks.size)
+            assertEquals("adbe.pkcs7.sha1", blocks[0].subFilter)
+            assertTrue("Must parse PDF /M signing date", blocks[0].pdfMDate != null)
+            val outcome = PdfSignatureBinaryParser.verifyCmsDetachedSignature(tmpFile, blocks[0].byteRange, blocks[0].pkcs7DerBytes, blocks[0].subFilter)
+            assertTrue("adbe.pkcs7.sha1 e-PAN signature must verify cryptographically", outcome.cryptographicSignatureValid)
+        } finally {
+            tmpFile.delete()
+        }
+    }
 }

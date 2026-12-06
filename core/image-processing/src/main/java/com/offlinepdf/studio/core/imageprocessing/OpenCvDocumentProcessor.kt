@@ -154,8 +154,25 @@ class OpenCvDocumentProcessor @Inject constructor(
             val heightLeft = hypot(bl.x - tl.x, bl.y - tl.y)
             val heightRight = hypot(br.x - tr.x, br.y - tr.y)
 
-            val dstW = max(widthTop, widthBottom).roundToInt().coerceIn(360, maxSide)
-            val dstH = max(heightLeft, heightRight).roundToInt().coerceIn(360, maxSide)
+            val rawW = max(widthTop, widthBottom).coerceAtLeast(1.0)
+            val rawH = max(heightLeft, heightRight).coerceAtLeast(1.0)
+            val rawRatio = rawH / rawW
+            val a4Portrait = 297.0 / 210.0
+            val a4Landscape = 210.0 / 297.0
+            // Correct perspective foreshortening so desk-angled A4 sheets & notebooks warp to true A4 proportions
+            val (dstW, dstH) = when {
+                rawRatio in 0.85..1.65 -> {
+                    val h = max(rawH, rawW * a4Portrait).roundToInt().coerceIn(510, maxSide)
+                    val w = (h / a4Portrait).roundToInt().coerceIn(360, maxSide)
+                    w to h
+                }
+                rawRatio in 0.60..0.85 -> {
+                    val w = max(rawW, rawH / a4Landscape).roundToInt().coerceIn(510, maxSide)
+                    val h = (w * a4Landscape).roundToInt().coerceIn(360, maxSide)
+                    w to h
+                }
+                else -> rawW.roundToInt().coerceIn(360, maxSide) to rawH.roundToInt().coerceIn(360, maxSide)
+            }
 
             val srcPts = MatOfPoint2f(tl, tr, br, bl)
             val dstPts = MatOfPoint2f(

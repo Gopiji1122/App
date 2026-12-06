@@ -121,6 +121,8 @@ data class PdfEditorUiState(
     val showPermanentRedactDialog: Boolean = false,
     val pendingRedactBox: List<Float>? = null,
     val pendingPrintFilePath: String? = null,
+    val showOpenPasswordDialog: Boolean = false,
+    val openPasswordError: String? = null,
     val ocrLangStatus: OcrLanguageStatus = OcrLanguageStatus(engAvailable = false, hinAvailable = false),
     val selectedAnnotationId: String? = null,
     val editingTextId: String? = null,
@@ -156,6 +158,7 @@ class PdfEditorViewModel @Inject constructor(
     private var activeHandle: PdfDocumentHandle? = null
     private var sourceLocalPath: String? = null
     private var workingDraftFile: File? = null
+    private var activePassword: String? = null
     private var loadedUri: String? = null
 
     private val undoStack = mutableListOf<List<PdfEditAnnotation>>()
@@ -257,9 +260,14 @@ class PdfEditorViewModel @Inject constructor(
                         }
                     }
                     is PdfOpenResult.PasswordRequired -> {
-                        res.handle.close()
+                        activeHandle = res.handle
                         _uiState.update {
-                            it.copy(isLoading = false, errorMessage = "Password-protected PDF editing is not unlocked yet.")
+                            it.copy(
+                                isLoading = false,
+                                documentTitle = entity.displayName,
+                                showOpenPasswordDialog = true,
+                                openPasswordError = null
+                            )
                         }
                     }
                     is PdfOpenResult.Error -> {
@@ -270,6 +278,32 @@ class PdfEditorViewModel @Inject constructor(
                 _uiState.update { it.copy(isLoading = false, errorMessage = t.localizedMessage ?: "Failed to open PDF") }
             }
         }
+    }
+
+    fun submitOpenPassword(password: String) {
+        val handle = activeHandle ?: return
+        viewModelScope.launch {
+            val ok = withContext(ioDispatcher) { runCatching { handle.authenticate(password) }.getOrDefault(false) }
+            if (ok) {
+                activePassword = password
+                _uiState.update {
+                    it.copy(
+                        showOpenPasswordDialog = false,
+                        openPasswordError = null,
+                        pageCount = handle.pageCount,
+                        currentPage = 0,
+                        statusMessage = "PDF unlocked"
+                    )
+                }
+                renderPage(0)
+            } else {
+                _uiState.update { it.copy(openPasswordError = "Incorrect password. Try again (e.g. DDMMYYYY for e-PAN).") }
+            }
+        }
+    }
+
+    fun dismissOpenPasswordDialog() {
+        _uiState.update { it.copy(showOpenPasswordDialog = false) }
     }
 
     private fun renderPage(pageIndex: Int) {
@@ -1267,11 +1301,13 @@ class PdfEditorViewModel @Inject constructor(
                 sourcePath = draft.absolutePath,
                 outputPath = tmp.absolutePath,
                 signerName = sig.signerName,
-                signingTime = sig.signingTime
+                signingTime = sig.signingTime,
+                password = activePassword
             )
             if (res.isSuccess && tmp.exists()) {
                 val stampedPage = res.getOrDefault(_uiState.value.currentPage)
                 withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                activePassword = null
                 reloadWorkingDraftAndSyncRecent(
                     stampedPage,
                     "Blue Verified Tick stamped on page ${stampedPage + 1} (printable copy)"
@@ -1547,7 +1583,7 @@ class PdfEditorViewModel @Inject constructor(
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Scanning interactive AcroForm fields...") }
-            val res = acroFormEngine.readAcroFormFields(draft.absolutePath)
+            val res = acroFormEngine.readAcroFormFields(draft.absolutePath, password = activePassword)
             val fields = res.getOrDefault(emptyList())
             _uiState.update {
                 it.copy(
@@ -1589,7 +1625,7 @@ class PdfEditorViewModel @Inject constructor(
             _uiState.update { it.copy(isBusyTool = true, busyMessage = if (flattenForms) "Flattening form fields..." else "Saving AcroForm values...", showAcroFormSheet = false) }
             flushPendingAnnotationsIntoDraft()
             val tmp = File(context.cacheDir, "acro_${System.currentTimeMillis()}.pdf")
-            val res = acroFormEngine.saveAcroFormUpdates(draft.absolutePath, tmp.absolutePath, fields, flattenForms = flattenForms)
+            val res = acroFormEngine.saveAcroFormUpdates(draft.absolutePath, tmp.absolutePath, fields, flattenForms = flattenForms, password = activePassword)
             if (res.isSuccess && tmp.exists()) {
                 withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
                 reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, if (flattenForms) "Form fields flattened" else "Saved ${res.getOrDefault(0)} form field(s)")
@@ -1630,7 +1666,8 @@ class PdfEditorViewModel @Inject constructor(
                 topNorm = box[1],
                 rightNorm = box[2],
                 bottomNorm = box[3],
-                stripMetadata = stripMetadata
+                stripMetadata = stripMetadata,
+                password = activePassword
             )
             if (res.isSuccess && tmp.exists()) {
                 val info = res.getOrNull()
@@ -1657,7 +1694,8 @@ class PdfEditorViewModel @Inject constructor(
                 outputPath = tmp.absolutePath,
                 query = query,
                 isRegex = isRegex,
-                stripMetadata = stripMetadata
+                stripMetadata = stripMetadata,
+                password = activePassword
             )
             if (res.isSuccess && tmp.exists()) {
                 val info = res.getOrNull()

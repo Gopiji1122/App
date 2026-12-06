@@ -22,6 +22,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.bouncycastle.asn1.ASN1InputStream
 import org.bouncycastle.asn1.ASN1ObjectIdentifier
+import org.bouncycastle.asn1.ASN1OctetString
 import org.bouncycastle.asn1.cms.Attribute
 import org.bouncycastle.asn1.cms.CMSAttributes
 import org.bouncycastle.asn1.cms.Time
@@ -37,14 +38,17 @@ import java.io.FileOutputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.cert.CertPathValidator
 import java.security.cert.CertificateFactory
 import java.security.cert.PKIXParameters
 import java.security.cert.TrustAnchor
 import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import javax.inject.Inject
 import javax.inject.Singleton
 import javax.net.ssl.TrustManagerFactory
@@ -85,24 +89,24 @@ data class PdfSignatureVerificationReport(
 
 /**
  * Pure-Kotlin streaming parser + real BouncyCastle CMS/PKCS#7 cryptographic verifier.
- * Extracts /Contents directly from the exact byte gap [br[0] + br[1], br[2]) per ISO 32000-1 §12.8.1
- * so arbitrarily large signatures and /Contents-before-/ByteRange dictionaries (e.g. e-PAN / Income Tax Deptt.)
- * are always detected without OOM.
+ * - Extracts /Contents directly from the exact byte gap [br[0] + br[1], br[2]) per ISO 32000-1 §12.8.1.
+ * - Supports BOTH /adbe.pkcs7.detached (ETSI.CAdES.detached) AND /adbe.pkcs7.sha1 (used by Indian e-PAN / Income Tax Deptt.).
+ * - Parses PDF /M (D:YYYYMMDDHHmmSS...) signing date as a fallback when CMS signingTime is not embedded.
  */
 object PdfSignatureBinaryParser {
     private val byteRangeRegex = Regex("""/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*]""")
+    private val subFilterRegex = Regex("""/SubFilter\s*/([A-Za-z0-9._-]+)""")
+    private val pdfMDateRegex = Regex("""/M\s*\(\s*D:(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?(\d{2})?([+-Z])?(\d{2})?'?(\d{2})?'?\s*\)""")
     private val tsaAttrOid = ASN1ObjectIdentifier("1.2.840.113549.1.9.16.2.14")
-    private const val MAX_SIGNATURE_GAP_BYTES = 2 * 1024 * 1024L // 2 MB cap per signature
+    private const val MAX_SIGNATURE_GAP_BYTES = 2 * 1024 * 1024L
 
     data class RawPdfSignatureBlock(
         val byteRange: LongArray,
-        val pkcs7DerBytes: ByteArray
+        val pkcs7DerBytes: ByteArray,
+        val subFilter: String? = null,
+        val pdfMDate: Date? = null
     )
 
-    /**
-     * Scans a PDF file in overlapping chunks via RandomAccessFile and reads each signature's
-     * hex /Contents straight from the byte gap [a + b, c).
-     */
     fun extractSignatureBlocksFromFile(file: File): List<RawPdfSignatureBlock> {
         val fileLen = file.length()
         if (fileLen <= 32L) return emptyList()
@@ -136,7 +140,12 @@ object PdfSignatureBinaryParser {
                     raf.readFully(gapBytes)
                     val der = decodeGapToDer(gapBytes)
                     if (der != null && der.size > 32) {
-                        out.add(RawPdfSignatureBlock(longArrayOf(a, b, c, d), der))
+                        val ctxStart = (brMatch.range.first - 1024).coerceAtLeast(0)
+                        val ctxEnd = (brMatch.range.last + 1024).coerceAtMost(text.length)
+                        val dictContext = text.substring(ctxStart, ctxEnd)
+                        val subFilter = subFilterRegex.find(dictContext)?.groupValues?.getOrNull(1)
+                        val pdfMDate = parsePdfDate(dictContext)
+                        out.add(RawPdfSignatureBlock(longArrayOf(a, b, c, d), der, subFilter, pdfMDate))
                     }
                 }
                 if (pos + read >= fileLen) break
@@ -166,10 +175,39 @@ object PdfSignatureBinaryParser {
             val gapBytes = pdfBytes.copyOfRange(gapStart.toInt(), c.toInt())
             val der = decodeGapToDer(gapBytes)
             if (der != null && der.size > 32) {
-                out.add(RawPdfSignatureBlock(longArrayOf(a, b, c, d), der))
+                val ctxStart = (brMatch.range.first - 1024).coerceAtLeast(0)
+                val ctxEnd = (brMatch.range.last + 1024).coerceAtMost(latin.length)
+                val dictContext = latin.substring(ctxStart, ctxEnd)
+                val subFilter = subFilterRegex.find(dictContext)?.groupValues?.getOrNull(1)
+                val pdfMDate = parsePdfDate(dictContext)
+                out.add(RawPdfSignatureBlock(longArrayOf(a, b, c, d), der, subFilter, pdfMDate))
             }
         }
         return out
+    }
+
+    fun parsePdfDate(text: String): Date? {
+        val m = pdfMDateRegex.find(text) ?: return null
+        return runCatching {
+            val year = m.groupValues[1].toInt()
+            val month = (m.groupValues[2].toInt() - 1).coerceIn(0, 11)
+            val day = m.groupValues[3].toInt().coerceIn(1, 31)
+            val hour = m.groupValues[4].toIntOrNull() ?: 0
+            val min = m.groupValues[5].toIntOrNull() ?: 0
+            val sec = m.groupValues[6].toIntOrNull() ?: 0
+            val tzSign = m.groupValues[7]
+            val tzH = m.groupValues[8].toIntOrNull() ?: 0
+            val tzM = m.groupValues[9].toIntOrNull() ?: 0
+            val tz = when (tzSign) {
+                "+", "-" -> TimeZone.getTimeZone("GMT$tzSign%02d:%02d".format(tzH, tzM))
+                "Z" -> TimeZone.getTimeZone("UTC")
+                else -> TimeZone.getDefault()
+            }
+            Calendar.getInstance(tz).apply {
+                set(year, month, day, hour, min, sec)
+                set(Calendar.MILLISECOND, 0)
+            }.time
+        }.getOrNull()
     }
 
     private fun decodeGapToDer(gapBytes: ByteArray): ByteArray? {
@@ -182,7 +220,6 @@ object PdfSignatureBinaryParser {
                 return hexToBytesTrimmingTrailingZeros(hex)
             }
         }
-        // Fallback: literal PDF string (...) containing raw DER
         if (gapText.startsWith("(") && gapText.endsWith(")") && gapBytes.size > 34) {
             return unescapePdfLiteralString(gapBytes, 1, gapBytes.size - 1)
         }
@@ -234,8 +271,6 @@ object PdfSignatureBinaryParser {
         for (i in 0 until len) {
             raw[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
         }
-        // Use BouncyCastle ASN1InputStream to extract the exact top-level ASN.1 object
-        // (handles both DER definite-length AND BER indefinite-length 30 80 ... 00 00 EOC markers!)
         val parsed = runCatching {
             ASN1InputStream(ByteArrayInputStream(raw)).use { asn1 ->
                 asn1.readObject()?.encoded
@@ -251,10 +286,6 @@ object PdfSignatureBinaryParser {
         return raw.copyOf(end)
     }
 
-    /**
-     * Checks whether bytes appended after [br[2] + br[3]] look like a valid incremental PDF revision
-     * (contains %%EOF) rather than arbitrary trailing garbage.
-     */
     fun hasIncrementalRevisionAfterRange(file: File, byteRange: LongArray): Boolean {
         val endOffset = byteRange[2] + byteRange[3]
         val fileLen = file.length()
@@ -272,30 +303,60 @@ object PdfSignatureBinaryParser {
 
     /**
      * Streams the two /ByteRange segments directly into BouncyCastle's CMSSignedData verifier
-     * and verifies ALL signers in the CMS structure (never stops at the first signer).
+     * and verifies ALL signers for BOTH:
+     *  - /adbe.pkcs7.detached / ETSI.CAdES.detached (detached CMS over raw ByteRange bytes)
+     *  - /adbe.pkcs7.sha1 (encapsulated 20-byte SHA-1 digest of ByteRange — used by Indian e-PAN / Income Tax Deptt.)
      */
     fun verifyCmsDetachedSignatureAllSigners(
         file: File,
         byteRange: LongArray,
-        pkcs7DerBytes: ByteArray
+        pkcs7DerBytes: ByteArray,
+        subFilter: String? = null
     ): List<CmsCryptoVerificationOutcome> {
         val provider = BouncyCastleProvider()
-        val processable = object : CMSProcessable {
-            override fun write(out: OutputStream) {
-                val buf = ByteArray(32 * 1024)
-                RandomAccessFile(file, "r").use { raf ->
-                    copySlice(raf, byteRange[0], byteRange[1], buf, out)
-                    copySlice(raf, byteRange[2], byteRange[3], buf, out)
-                }
+
+        // Peek inside the CMS structure first to detect encapsulated adbe.pkcs7.sha1 vs detached CMS
+        val peekCms = CMSSignedData(pkcs7DerBytes)
+        val isEncapsulatedSha1 = subFilter.equals("adbe.pkcs7.sha1", ignoreCase = true) ||
+            (peekCms.signedContent != null)
+
+        val cms: CMSSignedData
+        var sha1DigestMatches = true
+        var digestError: String? = null
+
+        if (isEncapsulatedSha1 && peekCms.signedContent != null) {
+            cms = peekCms
+            val computedSha1 = computeStreamedDigest(file, byteRange, "SHA-1")
+            val rawEmbedded = peekCms.signedContent.content as? ByteArray
+            val embeddedSha1 = if (rawEmbedded != null && rawEmbedded.size == 20) {
+                rawEmbedded
+            } else if (rawEmbedded != null) {
+                runCatching { ASN1OctetString.getInstance(rawEmbedded).octets }.getOrDefault(rawEmbedded)
+            } else {
+                ByteArray(0)
             }
-            override fun getContent(): Any? = null
+            sha1DigestMatches = computedSha1.contentEquals(embeddedSha1)
+            if (!sha1DigestMatches) {
+                digestError = "SHA-1 digest of /ByteRange does not match encapsulated adbe.pkcs7.sha1 hash."
+            }
+        } else {
+            val processable = object : CMSProcessable {
+                override fun write(out: OutputStream) {
+                    val buf = ByteArray(32 * 1024)
+                    RandomAccessFile(file, "r").use { raf ->
+                        copySlice(raf, byteRange[0], byteRange[1], buf, out)
+                        copySlice(raf, byteRange[2], byteRange[3], buf, out)
+                    }
+                }
+                override fun getContent(): Any? = null
+            }
+            cms = CMSSignedData(processable, pkcs7DerBytes)
         }
 
-        val cms = CMSSignedData(processable, pkcs7DerBytes)
         val certStore = cms.certificates
         val signers = cms.signerInfos.signers
         if (signers.isEmpty()) {
-            return listOf(CmsCryptoVerificationOutcome(false, null, emptyList(), null, false))
+            return listOf(CmsCryptoVerificationOutcome(false, null, emptyList(), null, false, "No CMS SignerInfo found."))
         }
         val converter = JcaX509CertificateConverter().setProvider(provider)
         val allCerts = certStore.getMatches(null)
@@ -320,33 +381,68 @@ object PdfSignatureBinaryParser {
                 signerInfo.unsignedAttributes?.get(tsaAttrOid) != null
             }.getOrDefault(false)
 
-            val cryptoValid = if (leafCert != null) {
-                runCatching {
+            var verifyErr: String? = digestError
+            val sigOk = if (leafCert != null && sha1DigestMatches) {
+                try {
                     val verifier = JcaSimpleSignerInfoVerifierBuilder()
                         .setProvider(provider)
                         .build(leafCert)
-                    signerInfo.verify(verifier)
-                }.getOrDefault(false)
-            } else false
+                    val ok = signerInfo.verify(verifier)
+                    if (!ok && verifyErr == null) {
+                        verifyErr = "CMS cryptographic signature check returned false (bytes inside /ByteRange modified)."
+                    }
+                    ok
+                } catch (t: Throwable) {
+                    verifyErr = t.localizedMessage ?: t.javaClass.simpleName
+                    false
+                }
+            } else {
+                if (leafCert == null) verifyErr = "Signer certificate missing from CMS structure."
+                false
+            }
 
             CmsCryptoVerificationOutcome(
-                cryptographicSignatureValid = cryptoValid,
+                cryptographicSignatureValid = sigOk,
                 leafCertificate = leafCert,
                 embeddedCertificates = allCerts,
                 signingTime = signingDate,
-                hasTrustedTimestamp = hasTsa
+                hasTrustedTimestamp = hasTsa,
+                verificationError = verifyErr
             )
         }
     }
 
-    /** Convenience wrapper for single-signer callers & unit tests. */
     fun verifyCmsDetachedSignature(
         file: File,
         byteRange: LongArray,
-        pkcs7DerBytes: ByteArray
+        pkcs7DerBytes: ByteArray,
+        subFilter: String? = null
     ): CmsCryptoVerificationOutcome {
-        return verifyCmsDetachedSignatureAllSigners(file, byteRange, pkcs7DerBytes).firstOrNull()
-            ?: CmsCryptoVerificationOutcome(false, null, emptyList(), null, false)
+        return verifyCmsDetachedSignatureAllSigners(file, byteRange, pkcs7DerBytes, subFilter).firstOrNull()
+            ?: CmsCryptoVerificationOutcome(false, null, emptyList(), null, false, "Empty signer list")
+    }
+
+    private fun computeStreamedDigest(file: File, byteRange: LongArray, algorithm: String): ByteArray {
+        val md = MessageDigest.getInstance(algorithm)
+        val buf = ByteArray(32 * 1024)
+        RandomAccessFile(file, "r").use { raf ->
+            updateDigestSlice(raf, byteRange[0], byteRange[1], buf, md)
+            updateDigestSlice(raf, byteRange[2], byteRange[3], buf, md)
+        }
+        return md.digest()
+    }
+
+    private fun updateDigestSlice(raf: RandomAccessFile, offset: Long, length: Long, buf: ByteArray, md: MessageDigest) {
+        if (offset < 0 || length <= 0) return
+        raf.seek(offset)
+        var remaining = length
+        while (remaining > 0) {
+            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+            val n = raf.read(buf, 0, toRead)
+            if (n <= 0) break
+            md.update(buf, 0, n)
+            remaining -= n
+        }
     }
 
     private fun copySlice(raf: RandomAccessFile, offset: Long, length: Long, buf: ByteArray, out: OutputStream) {
@@ -368,18 +464,10 @@ data class CmsCryptoVerificationOutcome(
     val leafCertificate: X509Certificate?,
     val embeddedCertificates: List<X509Certificate>,
     val signingTime: Date?,
-    val hasTrustedTimestamp: Boolean = false
+    val hasTrustedTimestamp: Boolean = false,
+    val verificationError: String? = null
 )
 
-/**
- * 100% offline, cryptographically accurate PDF digital signature verifier powered by BouncyCastle CMS.
- * Verifies:
- *  1. Real SHA digest + RSA/ECDSA cryptographic signature over the streamed /ByteRange bytes for ALL signers.
- *  2. Full-document coverage vs incremental post-signing revisions (never mislabels incremental updates as tampering).
- *  3. Certificate validity & PKIX chain validation at signing time (when available), with no path-check shortcuts.
- *  4. Clearly marks claimed signing time vs TSA timestamped time, and reports CRL/OCSP as "Not checked (offline)".
- *  5. Supports stamping a crisp Blue Verified Tick badge over the PDF's signature widget for printing.
- */
 @Singleton
 class PdfSignatureVerifier @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -448,15 +536,24 @@ class PdfSignatureVerifier @Inject constructor(
                         PdfSignatureBinaryParser.hasIncrementalRevisionAfterRange(file, br)
 
                     val outcomes = runCatching {
-                        PdfSignatureBinaryParser.verifyCmsDetachedSignatureAllSigners(file, br, block.pkcs7DerBytes)
-                    }.getOrDefault(listOf(CmsCryptoVerificationOutcome(false, null, emptyList(), null, false)))
+                        PdfSignatureBinaryParser.verifyCmsDetachedSignatureAllSigners(
+                            file, br, block.pkcs7DerBytes, block.subFilter
+                        )
+                    }.getOrElse { err ->
+                        listOf(
+                            CmsCryptoVerificationOutcome(
+                                false, null, emptyList(), null, false,
+                                err.localizedMessage ?: err.javaClass.simpleName
+                            )
+                        )
+                    }
 
                     for (outcome in outcomes) {
                         itemCounter++
                         val leaf = outcome.leafCertificate
                         val cryptoOk = outcome.cryptographicSignatureValid
-                        val signDate = outcome.signingTime
-                        val checkDate = signDate ?: now
+                        val effectiveSignDate = outcome.signingTime ?: block.pdfMDate
+                        val checkDate = effectiveSignDate ?: now
 
                         if (leaf == null) {
                             items.add(
@@ -474,7 +571,8 @@ class PdfSignatureVerifier @Inject constructor(
                                     isTrustedChain = false,
                                     revocationStatus = "Not checked (offline)",
                                     status = SignatureTrustStatus.MODIFIED_OR_EXPIRED,
-                                    explanation = "Signature dictionary found, but CMS/PKCS#7 structure could not be cryptographically verified."
+                                    explanation = outcome.verificationError
+                                        ?: "Signature dictionary found, but CMS/PKCS#7 structure could not be cryptographically verified."
                                 )
                             )
                         } else {
@@ -489,9 +587,13 @@ class PdfSignatureVerifier @Inject constructor(
                                 else -> SignatureTrustStatus.INTACT_UNTRUSTED_CA
                             }
                             val signingTimeLabel = when {
-                                signDate == null -> "Not embedded"
-                                outcome.hasTrustedTimestamp -> "${dateFmt.format(signDate)} (TSA timestamped)"
-                                else -> "${dateFmt.format(signDate)} (claimed time — no TSA)"
+                                outcome.signingTime != null && outcome.hasTrustedTimestamp ->
+                                    "${dateFmt.format(outcome.signingTime)} (TSA timestamped)"
+                                outcome.signingTime != null ->
+                                    "${dateFmt.format(outcome.signingTime)} (claimed time — no TSA)"
+                                block.pdfMDate != null ->
+                                    "${dateFmt.format(block.pdfMDate)} (PDF /M claimed time — no TSA)"
+                                else -> "Not embedded"
                             }
                             val explanation = when (status) {
                                 SignatureTrustStatus.VERIFIED_TRUSTED ->
@@ -501,7 +603,8 @@ class PdfSignatureVerifier @Inject constructor(
                                 SignatureTrustStatus.INTACT_UNTRUSTED_CA ->
                                     "Cryptographic hash & signature are VALID (document unmodified), but Root CA (${extractCn(leaf.issuerX500Principal.name)}) is not in Android's default trust store. You can stamp a Blue Verified Tick for printing or import the issuer Root CA (.cer/.crt) below. Revocation not checked offline."
                                 SignatureTrustStatus.MODIFIED_OR_EXPIRED -> when {
-                                    !cryptoOk -> "FAILED cryptographic digest/signature verification — PDF bytes inside the signed range were altered or corrupted!"
+                                    !cryptoOk -> outcome.verificationError
+                                        ?: "FAILED cryptographic digest/signature verification — PDF bytes inside the signed range were altered or corrupted!"
                                     !validAtSignTime -> "Certificate was not valid at signing time (${shortDateFmt.format(checkDate)})."
                                     else -> "Unexpected trailing bytes exist outside the signed /ByteRange."
                                 }
@@ -545,11 +648,6 @@ class PdfSignatureVerifier @Inject constructor(
             }
         }
 
-    /**
-     * Stamps a crisp Blue Verified Tick badge directly over the PDF's signature widget box
-     * (replacing the yellow '?' "Signature Not Verified" graphic for clean printing)
-     * as a native MuPDF TYPE_STAMP image annotation (zero full-page rasterization!).
-     */
     suspend fun stampVerifiedBlueTickOnPdf(
         sourcePath: String,
         outputPath: String,
@@ -578,13 +676,12 @@ class PdfSignatureVerifier @Inject constructor(
             try {
                 if (pdf.needsPassword()) {
                     val ok = !password.isNullOrEmpty() && pdf.authenticatePassword(password)
-                    if (!ok) throw IllegalStateException("Password required.")
+                    if (!ok) throw IllegalStateException("Password required to unlock PDF before stamping.")
                 }
                 val total = pdf.countPages()
                 var targetPageIdx = -1
                 var targetRect: Rect? = null
 
-                // 1. Locate existing signature widget rect (e.g. e-PAN / Income Tax Deptt. yellow '?' box)
                 for (pIdx in 0 until total) {
                     val page = pdf.loadPage(pIdx)
                     val pdfPage = page as? PDFPage
@@ -607,7 +704,6 @@ class PdfSignatureVerifier @Inject constructor(
                     }
                 }
 
-                // 2. Fallback: bottom-right of last page if signature has no visible widget box
                 if (targetPageIdx < 0) {
                     targetPageIdx = (total - 1).coerceAtLeast(0)
                 }
@@ -639,7 +735,7 @@ class PdfSignatureVerifier @Inject constructor(
 
                 val outFile = File(outputPath).apply { parentFile?.mkdirs() }
                 val tmp = File(outFile.parentFile, "${outFile.name}.tmp")
-                pdf.save(tmp.absolutePath, "garbage=deduplicate,compress")
+                pdf.save(tmp.absolutePath, "decrypt,garbage=deduplicate,compress")
                 if (outFile.exists()) outFile.delete()
                 if (!tmp.renameTo(outFile)) {
                     tmp.copyTo(outFile, overwrite = true)
@@ -659,7 +755,6 @@ class PdfSignatureVerifier @Inject constructor(
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
 
-        // Opaque crisp white-blue card so it cleanly covers any yellow '?' "Signature Not Verified" graphic
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#F0F7FF")
             style = Paint.Style.FILL
@@ -673,7 +768,6 @@ class PdfSignatureVerifier @Inject constructor(
         c.drawRoundRect(cardRect, 22f, 22f, bgPaint)
         c.drawRoundRect(cardRect, 22f, 22f, borderPaint)
 
-        // Blue verified circle + crisp white checkmark
         val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#2563EB")
             style = Paint.Style.FILL
@@ -696,7 +790,6 @@ class PdfSignatureVerifier @Inject constructor(
         }
         c.drawPath(tickPath, tickPaint)
 
-        // Typography
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#1E40AF")
             textSize = 40f
@@ -745,10 +838,6 @@ class PdfSignatureVerifier @Inject constructor(
         return anchors
     }
 
-    /**
-     * Proper PKIX certificate path validation evaluated at [validationDate] (signing time when present).
-     * Never uses raw leaf.verify(ca.publicKey) shortcuts that bypass path/keyUsage constraints.
-     */
     private fun verifyChainAgainstAnchors(
         leaf: X509Certificate,
         embeddedCerts: List<X509Certificate>,

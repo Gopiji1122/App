@@ -1483,6 +1483,41 @@ fun PdfEditorScreen(
         }
     }
 
+    // In-Editor Password Unlock Dialog (for e-PAN, e-Aadhaar, encrypted bank statements)
+    if (state.showOpenPasswordDialog) {
+        var openPw by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissOpenPasswordDialog() },
+            title = { Text("Unlock Protected PDF") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Enter the password to open ${state.documentTitle} (for Indian e-PAN, enter DOB as DDMMYYYY). Original signature stays intact for verification.",
+                        fontSize = 12.5.sp
+                    )
+                    OutlinedTextField(
+                        value = openPw,
+                        onValueChange = { openPw = it },
+                        label = { Text("PDF Password") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (!state.openPasswordError.isNullOrBlank()) {
+                        Text(state.openPasswordError!!, color = Color(0xFFFF5252), fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.submitOpenPassword(openPw) },
+                    enabled = openPw.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = EditorAccent)
+                ) { Text("Unlock") }
+            },
+            dismissButton = { TextButton(onClick = { viewModel.dismissOpenPasswordDialog() }) { Text("Cancel") } }
+        )
+    }
+
     // Confirm Drawn Redaction Box Dialog
     if (state.pendingRedactBox != null) {
         var stripMetaBox by remember { mutableStateOf(true) }
