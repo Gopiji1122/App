@@ -24,13 +24,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.offlinepdf.studio.core.common.Formatters
 
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
-    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val cacheStatus by viewModel.cacheStatus.collectAsStateWithLifecycle()
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showLicensesDialog by remember { mutableStateOf(false) }
 
     Column(
@@ -51,7 +51,7 @@ fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("dark" to "AMOLED Dark", "light" to "Light", "system" to "System").forEach { (key, label) ->
                         FilterChip(
-                            selected = prefs.themeMode == key,
+                            selected = state.preferences.themeMode == key,
                             onClick = { viewModel.setThemeMode(key) },
                             label = { Text(label) }
                         )
@@ -67,15 +67,15 @@ fun SettingsScreen(
             ) {
                 Text("Storage & Temporary Cache", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    text = "Clears temporary render caches, print copies, and shared PDFs without deleting your saved documents.",
+                    text = "Current cache: ${Formatters.formatFileSize(state.cacheSizeBytes)}. Clears temporary render caches, print copies, and shared PDFs without deleting your saved documents.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Button(onClick = viewModel::clearCache) {
                     Text("Clear Temporary Files")
                 }
-                cacheStatus?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                state.lastClearedMessage?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
