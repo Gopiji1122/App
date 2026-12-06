@@ -1,6 +1,9 @@
 package com.offlinepdf.studio.feature.reader
 
 import android.content.Intent
+import java.io.File
+import androidx.core.content.FileProvider
+import android.content.ClipData
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
@@ -557,7 +560,7 @@ fun PdfReaderScreen(
                                     onDismissRequest = { showOverflowMenu = false }
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("Download / Save to Storage") },
+                                        text = { Text("Save to file") },
                                         leadingIcon = { Icon(Icons.Outlined.Download, null) },
                                         onClick = {
                                             showOverflowMenu = false
@@ -568,9 +571,9 @@ fun PdfReaderScreen(
                                     DropdownMenuItem(
                                         text = {
                                             val label = when (state.canvasTheme) {
-                                                ReadingCanvasTheme.DARK_CANVAS -> "Theme: Dark → Light"
-                                                ReadingCanvasTheme.LIGHT -> "Theme: Light → Night Invert"
-                                                ReadingCanvasTheme.NIGHT_INVERTED -> "Theme: Night → Dark"
+                                                ReadingCanvasTheme.DARK_CANVAS -> "Theme: Dark"
+                                                ReadingCanvasTheme.LIGHT -> "Theme: Light"
+                                                ReadingCanvasTheme.NIGHT_INVERTED -> "Theme: Night"
                                             }
                                             Text(label)
                                         },
@@ -581,7 +584,7 @@ fun PdfReaderScreen(
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Saved Bookmarks (${state.bookmarks.size})") },
+                                        text = { Text("Bookmark") },
                                         leadingIcon = { Icon(Icons.Outlined.Bookmarks, null) },
                                         onClick = {
                                             showOverflowMenu = false
@@ -589,76 +592,25 @@ fun PdfReaderScreen(
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("PDF Info") },
-                                        leadingIcon = { Icon(Icons.Outlined.Info, null) },
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            showInfoDialog = true
-                                        }
+                                        text = { Text("Verify Digital Sign") },
+                                        leadingIcon = { Icon(Icons.Outlined.VerifiedUser, null) },
+                                        onClick = { showOverflowMenu = false; onOpenTool("VERIFY_SIGNATURE", uriString) }
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Share") },
                                         leadingIcon = { Icon(Icons.Outlined.Share, null) },
                                         onClick = {
                                             showOverflowMenu = false
-                                            sharePdfUri(context, uriString)
+                                            sharePdfUri(context, uriString, state.documentTitle)
                                         }
                                     )
-                                    HorizontalDivider()
                                     DropdownMenuItem(
-                                        text = { Text("Verify Digital Signature") },
-                                        leadingIcon = { Icon(Icons.Outlined.VerifiedUser, null) },
-                                        onClick = { showOverflowMenu = false; onOpenTool("VERIFY_SIGNATURE", uriString) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Organize Pages") },
-                                        leadingIcon = { Icon(Icons.Outlined.GridView, null) },
-                                        onClick = { showOverflowMenu = false; onOpenTool("ORGANIZE", uriString) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Merge PDF") },
-                                        leadingIcon = { Icon(Icons.Outlined.Layers, null) },
-                                        onClick = { showOverflowMenu = false; onOpenTool("MERGE", uriString) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Split & Extract") },
-                                        leadingIcon = { Icon(Icons.Outlined.ContentCut, null) },
-                                        onClick = { showOverflowMenu = false; onOpenTool("SPLIT", uriString) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Compress PDF") },
-                                        leadingIcon = { Icon(Icons.Outlined.Compress, null) },
-                                        onClick = { showOverflowMenu = false; onOpenTool("COMPRESS", uriString) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Protect PDF") },
-                                        leadingIcon = { Icon(Icons.Outlined.Lock, null) },
-                                        onClick = { showOverflowMenu = false; onOpenTool("PROTECT", uriString) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Add Watermark") },
-                                        leadingIcon = { Icon(Icons.Outlined.BrandingWatermark, null) },
-                                        onClick = { showOverflowMenu = false; onOpenTool("WATERMARK", uriString) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Page Numbers & Header") },
-                                        leadingIcon = { Icon(Icons.Outlined.FormatListNumbered, null) },
-                                        onClick = { showOverflowMenu = false; onOpenTool("PAGE_NUMBERS", uriString) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("PDF to Images") },
-                                        leadingIcon = { Icon(Icons.Outlined.Image, null) },
-                                        onClick = { showOverflowMenu = false; onOpenTool("PDF_TO_IMAGES", uriString) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("PDF to Text (.TXT)") },
-                                        leadingIcon = { Icon(Icons.Outlined.Description, null) },
-                                        onClick = { showOverflowMenu = false; onOpenTool("PDF_TO_TEXT", uriString) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Offline OCR (EN + HI)") },
-                                        leadingIcon = { Icon(Icons.Outlined.TextFields, null) },
-                                        onClick = { showOverflowMenu = false; onOpenTool("OCR_PDF", uriString) }
+                                        text = { Text("Info") },
+                                        leadingIcon = { Icon(Icons.Outlined.Info, null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showInfoDialog = true
+                                        }
                                     )
                                 }
                             }
@@ -892,7 +844,7 @@ private fun GoogleDriveVerticalScrubber(
                         .border(0.8.dp, Color(0x33FFFFFF), RoundedCornerShape(14.dp))
                 ) {
                     Text(
-                        text = "${currentPage + 1}/$pageCount",
+                        text = "${(if (isDragging) (dragFraction * (pageCount - 1).coerceAtLeast(1)).roundToInt().coerceIn(0, (pageCount - 1).coerceAtLeast(0)) else currentPage) + 1}/$pageCount",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
@@ -1085,11 +1037,28 @@ private fun ThumbnailGridItem(
     }
 }
 
-private fun sharePdfUri(context: android.content.Context, uriString: String) {
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "application/pdf"
-        putExtra(Intent.EXTRA_STREAM, Uri.parse(uriString))
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+private fun sharePdfUri(context: android.content.Context, uriString: String, title: String = "Document.pdf") {
+    runCatching {
+        val parsed = Uri.parse(uriString)
+        val shareUri: Uri = if (parsed.scheme.equals("file", ignoreCase = true) || parsed.scheme.isNullOrBlank()) {
+            val rawFile = File(parsed.path ?: uriString)
+            val shareDir = File(context.cacheDir, "shared_pdfs").apply { mkdirs() }
+            val safeName = title.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Document.pdf" }
+            val finalName = if (safeName.endsWith(".pdf", ignoreCase = true)) safeName else "$safeName.pdf"
+            val cachedCopy = File(shareDir, finalName)
+            if (rawFile.exists()) {
+                rawFile.copyTo(cachedCopy, overwrite = true)
+            }
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", cachedCopy)
+        } else {
+            parsed
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, shareUri)
+            clipData = ClipData.newRawUri("PDF", shareUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Share PDF"))
     }
-    context.startActivity(Intent.createChooser(intent, "Share PDF"))
 }

@@ -14,6 +14,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.offlinepdf.studio.feature.home.HomeScreen
 import com.offlinepdf.studio.feature.reader.PdfEditorScreen
+import com.offlinepdf.studio.feature.reader.PdfReaderScreen
 import com.offlinepdf.studio.feature.scanner.ScannerScreen
 import com.offlinepdf.studio.feature.settings.SettingsScreen
 import java.nio.charset.StandardCharsets
@@ -21,8 +22,9 @@ import java.nio.charset.StandardCharsets
 private const val HOME_ROUTE = "home"
 private const val SCAN_ROUTE = "scan"
 private const val SETTINGS_ROUTE = "settings"
-private const val EXTERNAL_WORKSPACE_ROUTE = "external_workspace"
-private const val WORKSPACE_ROUTE = "workspace/{uriB64}?edit={edit}&action={action}"
+private const val EXTERNAL_READER_ROUTE = "external_reader"
+private const val READER_ROUTE = "reader/{uriB64}"
+private const val EDITOR_ROUTE = "editor/{uriB64}?action={action}"
 
 private fun encodeUriB64(uriString: String): String =
     Base64.encodeToString(
@@ -36,12 +38,6 @@ private fun decodeUriB64(encoded: String): String =
         StandardCharsets.UTF_8
     )
 
-/**
- * Clean 3-section architecture:
- *  1. Home Screen
- *  2. Document Scanner
- *  3. Unified PDF Workspace (opens fast in Read Mode, switches to Edit Mode in-place with 0ms reload)
- */
 @Composable
 fun StudioNavHost(
     initialDocumentUri: String? = null,
@@ -49,15 +45,15 @@ fun StudioNavHost(
 ) {
     val navController = rememberNavController()
     val isExternalLaunch = !initialDocumentUri.isNullOrBlank()
-    val startDestination = if (isExternalLaunch) EXTERNAL_WORKSPACE_ROUTE else HOME_ROUTE
+    val startDestination = if (isExternalLaunch) EXTERNAL_READER_ROUTE else HOME_ROUTE
 
-    fun openWorkspaceReadMode(uriString: String) {
-        navController.navigate("workspace/${encodeUriB64(uriString)}?edit=false")
+    fun openReaderInApp(uriString: String) {
+        navController.navigate("reader/${encodeUriB64(uriString)}")
     }
 
-    fun openWorkspaceEditMode(uriString: String, action: String? = null) {
-        val base = "workspace/${encodeUriB64(uriString)}?edit=true"
-        val route = if (action.isNullOrBlank()) base else "$base&action=$action"
+    fun openEditor(uriString: String, action: String? = null) {
+        val base = "editor/${encodeUriB64(uriString)}"
+        val route = if (action.isNullOrBlank()) base else "$base?action=$action"
         navController.navigate(route)
     }
 
@@ -67,26 +63,26 @@ fun StudioNavHost(
         enterTransition = { fadeIn(animationSpec = tween(160)) },
         exitTransition = { fadeOut(animationSpec = tween(140)) }
     ) {
-        composable(EXTERNAL_WORKSPACE_ROUTE) {
+        composable(EXTERNAL_READER_ROUTE) {
             BackHandler { onExitExternalViewer() }
-            PdfEditorScreen(
+            PdfReaderScreen(
                 uriString = initialDocumentUri.orEmpty(),
-                initialAction = null,
-                startInReadMode = true,
-                onBackToViewer = onExitExternalViewer
+                onBack = onExitExternalViewer,
+                onOpenEditor = { uri -> openEditor(uri, null) },
+                onOpenTool = { action, uri -> openEditor(uri, action) }
             )
         }
         composable(HOME_ROUTE) {
             HomeScreen(
-                onOpenDocument = ::openWorkspaceReadMode,
-                onOpenEditor = ::openWorkspaceEditMode,
+                onOpenDocument = ::openReaderInApp,
+                onOpenEditor = ::openEditor,
                 onNavigateToScanner = { navController.navigate(SCAN_ROUTE) },
                 onNavigateToSettings = { navController.navigate(SETTINGS_ROUTE) }
             )
         }
         composable(SCAN_ROUTE) {
             ScannerScreen(
-                onOpenExportedPdf = ::openWorkspaceReadMode,
+                onOpenExportedPdf = ::openReaderInApp,
                 onNavigateHome = { navController.popBackStack(HOME_ROUTE, inclusive = false) }
             )
         }
@@ -94,13 +90,24 @@ fun StudioNavHost(
             SettingsScreen()
         }
         composable(
-            route = WORKSPACE_ROUTE,
+            route = READER_ROUTE,
+            arguments = listOf(navArgument("uriB64") { type = NavType.StringType }),
+            enterTransition = { fadeIn(tween(160)) },
+            exitTransition = { fadeOut(tween(140)) }
+        ) { entry ->
+            val encoded = entry.arguments?.getString("uriB64").orEmpty()
+            val decodedUri = runCatching { decodeUriB64(encoded) }.getOrDefault("")
+            PdfReaderScreen(
+                uriString = decodedUri,
+                onBack = { navController.popBackStack() },
+                onOpenEditor = { uri -> openEditor(uri, null) },
+                onOpenTool = { action, uri -> openEditor(uri, action) }
+            )
+        }
+        composable(
+            route = EDITOR_ROUTE,
             arguments = listOf(
                 navArgument("uriB64") { type = NavType.StringType },
-                navArgument("edit") {
-                    type = NavType.BoolType
-                    defaultValue = false
-                },
                 navArgument("action") {
                     type = NavType.StringType
                     nullable = true
@@ -115,13 +122,12 @@ fun StudioNavHost(
             }
         ) { entry ->
             val encoded = entry.arguments?.getString("uriB64").orEmpty()
-            val startEdit = entry.arguments?.getBoolean("edit") ?: false
             val actionArg = entry.arguments?.getString("action")
             val decodedUri = runCatching { decodeUriB64(encoded) }.getOrDefault("")
             PdfEditorScreen(
                 uriString = decodedUri,
                 initialAction = actionArg,
-                startInReadMode = !startEdit,
+                startInReadMode = false,
                 onBackToViewer = { navController.popBackStack() }
             )
         }
