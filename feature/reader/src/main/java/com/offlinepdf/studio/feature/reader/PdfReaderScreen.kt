@@ -62,6 +62,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -161,13 +162,15 @@ import kotlin.math.roundToInt
 fun PdfReaderScreen(
     uriString: String,
     onBack: () -> Unit,
-    onOpenEditor: (String) -> Unit,
+    onOpenEditor: (String) -> Unit = {},
+    initialEditOpen: Boolean = false,
+    initialAction: String? = null,
     viewModel: PdfReaderViewModel = hiltViewModel(),
     editorViewModel: PdfEditorViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val editorState by editorViewModel.uiState.collectAsStateWithLifecycle()
-    var isEditOverlayOpen by remember { mutableStateOf(false) }
+    var isEditOverlayOpen by remember(uriString, initialEditOpen) { mutableStateOf(initialEditOpen) }
 
     BackHandler(enabled = isEditOverlayOpen) {
         isEditOverlayOpen = false
@@ -311,20 +314,26 @@ fun PdfReaderScreen(
         scope.launch { listState.scrollToItem(target) }
     }
 
-    fun scrubToFraction(fraction: Float) {
+    suspend fun scrubToFractionSuspend(fraction: Float) {
         if (state.pageCount <= 1) return
         val clamped = fraction.coerceIn(0f, 1f)
         val exactPos = clamped * (state.pageCount - 1).toFloat()
         val pageIdx = exactPos.toInt().coerceIn(0, state.pageCount - 1)
         val subFrac = (exactPos - pageIdx.toFloat()).coerceIn(0f, 0.999f)
-        val approxItemH = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 1200
-        val offsetPx = (subFrac * approxItemH).roundToInt()
-        viewModel.onPageChanged(pageIdx)
-        scope.launch { listState.scrollToItem(pageIdx, offsetPx) }
+        val info = listState.layoutInfo
+        val itemStep = ((info.visibleItemsInfo.firstOrNull()?.size ?: 1200) + info.mainAxisItemSpacing).coerceAtLeast(1)
+        val offsetPx = (subFrac * itemStep).roundToInt()
+        listState.scrollToItem(pageIdx, offsetPx)
     }
 
     LaunchedEffect(uriString) {
         viewModel.openUri(uriString)
+        if (initialEditOpen) {
+            editorViewModel.openDocumentIfNeeded(uriString, 0)
+            if (initialAction == "VERIFY_SIGNATURE") {
+                viewModel.openSignatureVerifySheet()
+            }
+        }
     }
 
     LaunchedEffect(state.pageCount, state.initialResumePage) {
@@ -336,8 +345,9 @@ fun PdfReaderScreen(
     val prefetchWidthPx = with(LocalDensity.current) {
         (LocalConfiguration.current.screenWidthDp.dp.toPx() * 1.45f).toInt().coerceIn(800, 1600)
     }
-    LaunchedEffect(listState.firstVisibleItemIndex, state.pageCount) {
-        if (state.pageCount > 0) {
+    LaunchedEffect(isScrolling, isDraggingScrollbar, state.pageCount) {
+        if (state.pageCount > 0 && !isScrolling && !isDraggingScrollbar) {
+            delay(140)
             val idx = listState.firstVisibleItemIndex
             viewModel.onPageChanged(idx)
             viewModel.schedulePredictivePrefetch(idx, prefetchWidthPx)
@@ -831,7 +841,7 @@ fun PdfReaderScreen(
                 pageCount = state.pageCount,
                 isDragging = isDraggingScrollbar,
                 onDragStateChanged = { isDraggingScrollbar = it },
-                onScrubFraction = { frac -> scrubToFraction(frac) },
+                onScrubFraction = { frac -> scrubToFractionSuspend(frac) },
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .statusBarsPadding()
@@ -1060,7 +1070,7 @@ private fun GoogleDriveVerticalScrubber(
     pageCount: Int,
     isDragging: Boolean,
     onDragStateChanged: (Boolean) -> Unit,
-    onScrubFraction: (Float) -> Unit,
+    onScrubFraction: suspend (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     androidx.compose.animation.AnimatedVisibility(
@@ -1084,10 +1094,10 @@ private fun GoogleDriveVerticalScrubber(
             val latestOnDragState by rememberUpdatedState(onDragStateChanged)
             var dragFraction by remember { mutableFloatStateOf(0f) }
 
-            // Single non-overlapping coroutine collector while dragging — zero scroll queue lag!
+            // Conflating collectLatest while dragging — drops stale frames for instant 90Hz tracking!
             LaunchedEffect(isDragging) {
                 if (isDragging) {
-                    snapshotFlow { dragFraction }.collect { frac ->
+                    snapshotFlow { dragFraction }.collectLatest { frac ->
                         latestOnScrub(frac)
                     }
                 }
@@ -1097,15 +1107,16 @@ private fun GoogleDriveVerticalScrubber(
                 if (pageCount <= 1) return 0f
                 val info = listState.layoutInfo
                 val firstItem = info.visibleItemsInfo.firstOrNull() ?: return (currentPage.toFloat() / (pageCount - 1).toFloat()).coerceIn(0f, 1f)
-                val itemH = firstItem.size.coerceAtLeast(1).toFloat()
-                val exactIdx = firstItem.index.toFloat() + (listState.firstVisibleItemScrollOffset.toFloat() / itemH)
+                val itemStep = (firstItem.size + info.mainAxisItemSpacing).coerceAtLeast(1).toFloat()
+                val exactIdx = firstItem.index.toFloat() + (listState.firstVisibleItemScrollOffset.toFloat() / itemStep)
                 return (exactIdx / (pageCount - 1).toFloat()).coerceIn(0f, 1f)
             }
 
+            val liveFirstVisiblePage by remember { derivedStateOf { listState.firstVisibleItemIndex } }
             val displayedPage = if (isDragging) {
                 (dragFraction * (pageCount - 1).coerceAtLeast(1)).roundToInt().coerceIn(0, (pageCount - 1).coerceAtLeast(0))
             } else {
-                currentPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                liveFirstVisiblePage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
             }
 
             // ZERO Compose recomposition per scroll pixel — reads listState strictly inside GPU graphicsLayer!

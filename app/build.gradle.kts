@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 52
-        versionName = "11.4.0-pro-layers-inline-text"
+        versionCode = 53
+        versionName = "11.4.1-unified-editor-butter-scrubber"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

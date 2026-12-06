@@ -13,7 +13,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.offlinepdf.studio.feature.home.HomeScreen
-import com.offlinepdf.studio.feature.reader.PdfEditorScreen
 import com.offlinepdf.studio.feature.reader.PdfReaderScreen
 import com.offlinepdf.studio.feature.scanner.ScannerScreen
 import com.offlinepdf.studio.feature.settings.SettingsScreen
@@ -122,10 +121,12 @@ fun StudioNavHost(
             val encoded = entry.arguments?.getString("uriB64").orEmpty()
             val actionArg = entry.arguments?.getString("action")
             val decodedUri = runCatching { decodeUriB64(encoded) }.getOrDefault("")
-            PdfEditorScreen(
+            PdfReaderScreen(
                 uriString = decodedUri,
-                initialAction = actionArg,
-                onBackToViewer = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onOpenEditor = { uri -> openEditor(uri, null) },
+                initialEditOpen = true,
+                initialAction = actionArg
             )
         }
     }
