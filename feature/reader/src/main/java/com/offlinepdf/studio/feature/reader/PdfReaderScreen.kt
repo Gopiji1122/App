@@ -8,6 +8,12 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.foundation.gestures.detectDragGestures
+import com.offlinepdf.studio.core.pdf.PdfAnnotationTool
+import com.offlinepdf.studio.core.pdf.PdfEditAnnotation
+import com.offlinepdf.studio.core.pdf.PdfNormPoint
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -130,7 +136,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -150,9 +155,16 @@ fun PdfReaderScreen(
     uriString: String,
     onBack: () -> Unit,
     onOpenEditor: (String) -> Unit,
-    viewModel: PdfReaderViewModel = hiltViewModel()
+    viewModel: PdfReaderViewModel = hiltViewModel(),
+    editorViewModel: PdfEditorViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val editorState by editorViewModel.uiState.collectAsStateWithLifecycle()
+    var isEditOverlayOpen by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = isEditOverlayOpen) {
+        isEditOverlayOpen = false
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -163,6 +175,9 @@ fun PdfReaderScreen(
 
     LaunchedEffect(state.currentPage) {
         viewModel.dismissValidatePill()
+        if (isEditOverlayOpen) {
+            editorViewModel.syncCurrentPage(state.currentPage)
+        }
     }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showThumbnailsSheet by remember { mutableStateOf(false) }
@@ -181,6 +196,67 @@ fun PdfReaderScreen(
     var scrollbarVisible by remember { mutableStateOf(false) }
 
     val isScrolling by remember { derivedStateOf { listState.isScrollInProgress } }
+
+    // Continuous 90Hz pixel-level scroll fraction (0f..1f) — eliminates page-by-page stop-and-jump lag!
+    val continuousScrollFraction by remember(state.pageCount) {
+        derivedStateOf {
+            if (state.pageCount <= 1) return@derivedStateOf 0f
+            val info = listState.layoutInfo
+            val firstItem = info.visibleItemsInfo.firstOrNull() ?: return@derivedStateOf 0f
+            val itemHeight = firstItem.size.coerceAtLeast(1).toFloat()
+            val exactPage = firstItem.index.toFloat() + (listState.firstVisibleItemScrollOffset.toFloat() / itemHeight)
+            (exactPage / (state.pageCount - 1).toFloat()).coerceIn(0f, 1f)
+        }
+    }
+
+    // Editor Overlay Launchers (Save, Insert Image, Merge PDF, Export TXT, Export JPG)
+    val saveEditedPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { destUri ->
+        if (destUri != null) editorViewModel.saveAnnotatedCopyToUri(destUri)
+    }
+    val insertImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { imgUri ->
+        if (imgUri != null) editorViewModel.insertImageOntoCurrentPage(imgUri)
+    }
+    val mergePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) editorViewModel.mergeExternalPdfIntoDraft(uri)
+    }
+    val exportTxtLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) editorViewModel.exportExtractedTextToUri(uri)
+    }
+    val exportImgLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/jpeg")
+    ) { uri ->
+        if (uri != null) editorViewModel.exportDraftImagesToUri(uri)
+    }
+    val exportProtectedLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        if (uri != null) editorViewModel.exportProtectedCopyToUri(uri)
+    }
+
+    LaunchedEffect(editorState.statusMessage, editorState.errorMessage) {
+        val msg = editorState.errorMessage ?: editorState.statusMessage ?: return@LaunchedEffect
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        editorViewModel.clearMessages()
+    }
+    LaunchedEffect(editorState.pendingPrintFilePath) {
+        val printPath = editorState.pendingPrintFilePath ?: return@LaunchedEffect
+        editorViewModel.consumePendingPrintFile()
+        PdfPrintHelper.printPdfFile(context, File(printPath), editorState.documentTitle.ifBlank { state.documentTitle })
+    }
+    LaunchedEffect(editorState.draftRevision) {
+        val draftPath = editorState.workingDraftPath ?: return@LaunchedEffect
+        if (editorState.draftRevision > 0) {
+            viewModel.reloadFromLocalFile(draftPath, keepPage = state.currentPage)
+        }
+    }
 
     // SAF Save / Download launcher
     val saveDocumentLauncher = rememberLauncherForActivityResult(
@@ -233,6 +309,18 @@ fun PdfReaderScreen(
         val target = pageIndex.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
         viewModel.onPageChanged(target)
         scope.launch { listState.scrollToItem(target) }
+    }
+
+    fun scrubToFraction(fraction: Float) {
+        if (state.pageCount <= 1) return
+        val clamped = fraction.coerceIn(0f, 1f)
+        val exactPos = clamped * (state.pageCount - 1).toFloat()
+        val pageIdx = exactPos.toInt().coerceIn(0, state.pageCount - 1)
+        val subFrac = (exactPos - pageIdx.toFloat()).coerceIn(0f, 0.999f)
+        val approxItemH = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 1200
+        val offsetPx = (subFrac * approxItemH).roundToInt()
+        viewModel.onPageChanged(pageIdx)
+        scope.launch { listState.scrollToItem(pageIdx, offsetPx) }
     }
 
     LaunchedEffect(uriString) {
@@ -387,7 +475,7 @@ fun PdfReaderScreen(
                                 translationY = offsetY
                             ),
                         // Fixed top padding keeps page 1 cleanly below floating header with zero reflow on toggle
-                        contentPadding = PaddingValues(top = 84.dp, bottom = 24.dp),
+                        contentPadding = PaddingValues(top = 84.dp, bottom = if (isEditOverlayOpen) 210.dp else 24.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         items(state.pageCount, key = { it }) { pageIndex ->
@@ -402,6 +490,17 @@ fun PdfReaderScreen(
                                 detectedSigWidgets = state.detectedSignatureWidgets.filter { it.pageIndex == pageIndex },
                                 verifiedWidgets = state.verifiedSignatureWidgets.filter { it.pageIndex == pageIndex },
                                 onSignatureWidgetTapped = { viewModel.onSignatureWidgetTapped(it) },
+                                draftRenderVersion = state.draftRenderVersion,
+                                pageAnnotations = editorState.annotations.filter { it.pageIndex == pageIndex },
+                                imageBitmaps = editorState.imageBitmaps,
+                                selectedAnnotationId = editorState.selectedAnnotationId,
+                                activeEditTool = if (isEditOverlayOpen) editorState.activeTool else PdfAnnotationTool.PAN,
+                                activeEditColorArgb = editorState.activeColorArgb,
+                                activeEditStrokePt = editorState.strokeWidthPt,
+                                onEditTap = { pt -> editorViewModel.onCanvasTapOnPage(pageIndex, pt) },
+                                onEditMarkupDrag = { s, e -> editorViewModel.addMarkupDragOnPage(pageIndex, s, e) },
+                                onEditShapeDrag = { s, e -> editorViewModel.addShapeDragOnPage(pageIndex, s, e) },
+                                onEditInkStroke = { pts -> editorViewModel.addInkStrokeOnPage(pageIndex, pts) },
                                 aspectRatioProvider = { viewModel.getPageAspectRatio(pageIndex) },
                                 renderProvider = { width -> viewModel.renderPage(pageIndex, width) },
                                 tileProvider = { l, t, r, b, fullW ->
@@ -416,7 +515,7 @@ fun PdfReaderScreen(
 
         // 2. Floating Premium Single-Row Header (slides & fades smoothly over PDF with zero layout jump)
         androidx.compose.animation.AnimatedVisibility(
-            visible = state.controlsVisible || isSearchMode,
+            visible = !isEditOverlayOpen && (state.controlsVisible || isSearchMode),
             enter = slideInVertically(tween(240, easing = FastOutSlowInEasing)) { -it } + fadeIn(tween(200)),
             exit = slideOutVertically(tween(210, easing = FastOutSlowInEasing)) { -it } + fadeOut(tween(170)),
             modifier = Modifier.align(Alignment.TopCenter)
@@ -687,26 +786,45 @@ fun PdfReaderScreen(
             }
         }
 
-        // 3. Slim Premium Right-Side Vertical Scrubber (stays at exact page on re-touch!)
+        // 2B. Seamless In-Place 48dp Editor Top Bar (swaps in over Reader header without reloading PDF!)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = isEditOverlayOpen,
+            enter = slideInVertically(tween(200, easing = FastOutSlowInEasing)) { -it } + fadeIn(tween(180)),
+            exit = slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { -it } + fadeOut(tween(150)),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            ReaderEditTopBar(
+                state = editorState,
+                currentPage = state.currentPage,
+                pageCount = state.pageCount,
+                onCloseEditMode = { isEditOverlayOpen = false },
+                onUndo = { editorViewModel.undo() },
+                onRedo = { editorViewModel.redo() },
+                onSave = { saveEditedPdfLauncher.launch(editorViewModel.suggestedSaveFileName()) }
+            )
+        }
+
+        // 3. Continuous 90Hz Right-Side Vertical Scrubber (zero page-by-page stutter!)
         if (state.pageCount > 1) {
             GoogleDriveVerticalScrubber(
                 visible = scrollbarVisible || isDraggingScrollbar,
+                scrollFraction = continuousScrollFraction,
                 currentPage = state.currentPage,
                 pageCount = state.pageCount,
                 isDragging = isDraggingScrollbar,
                 onDragStateChanged = { isDraggingScrollbar = it },
-                onScrubToPage = { jumpToPage(it) },
+                onScrubFraction = { frac -> scrubToFraction(frac) },
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(top = 64.dp, bottom = 84.dp)
+                    .padding(top = 64.dp, bottom = if (isEditOverlayOpen) 196.dp else 84.dp)
             )
         }
 
-        // 4. Bottom-Right Floating Edit Button (hides/reappears smoothly with reading controls)
+        // 4. Bottom-Right Floating Edit Button (opens 5-Tab Edit Overlay directly on THIS Reader screen!)
         androidx.compose.animation.AnimatedVisibility(
-            visible = state.controlsVisible && !isSearchMode && state.pageCount > 0,
+            visible = !isEditOverlayOpen && state.controlsVisible && !isSearchMode && state.pageCount > 0,
             enter = scaleIn(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
             exit = scaleOut(tween(170, easing = FastOutSlowInEasing)) + fadeOut(tween(150)),
             modifier = Modifier
@@ -715,7 +833,10 @@ fun PdfReaderScreen(
                 .padding(end = 16.dp, bottom = 20.dp)
         ) {
             FloatingActionButton(
-                onClick = { onOpenEditor(uriString) },
+                onClick = {
+                    editorViewModel.openDocumentIfNeeded(uriString, state.currentPage)
+                    isEditOverlayOpen = true
+                },
                 shape = RoundedCornerShape(16.dp),
                 containerColor = Color(0xFFE8DEF8),
                 contentColor = Color(0xFF1D192B),
@@ -725,6 +846,55 @@ fun PdfReaderScreen(
                 Icon(Icons.Outlined.Edit, contentDescription = "Edit PDF", modifier = Modifier.size(22.dp))
             }
         }
+
+        // 5. Seamless 5-Tab Bottom Editor Dock (slides up 200ms over the same Reader page!)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = isEditOverlayOpen,
+            enter = slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(180)),
+            exit = slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(150)),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            ReaderEditBottomDock(
+                state = editorState,
+                viewModel = editorViewModel,
+                onPickImage = { insertImageLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onPickMergePdf = { mergePdfLauncher.launch(arrayOf("application/pdf")) },
+                onVerifySignature = { viewModel.openSignatureVerifySheet() }
+            )
+        }
+
+        if (editorState.isSaving || editorState.isBusyTool) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xE614161A),
+                shadowElevation = 8.dp,
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.2.dp, color = Color(0xFF2B84F6))
+                    Text(
+                        text = if (editorState.isSaving) "Saving PDF copy..." else editorState.busyMessage.ifBlank { "Updating draft..." },
+                        color = Color.White,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        }
+    }
+
+    // In-Place Editor Dialogs & Bottom Sheets (reusing untouched editing engines)
+    if (isEditOverlayOpen) {
+        ReaderEditOverlayDialogs(
+            state = editorState,
+            viewModel = editorViewModel,
+            onExportTextUri = { exportTxtLauncher.launch("${editorState.documentTitle.substringBeforeLast('.')}.txt") },
+            onExportImagesUri = { exportImgLauncher.launch("${editorState.documentTitle.substringBeforeLast('.')}_page_${state.currentPage + 1}.jpg") },
+            onExportProtectedUri = { exportProtectedLauncher.launch("${editorState.documentTitle.substringBeforeLast('.')}_Protected.pdf") }
+        )
     }
 
     // Thumbnails Sheet
@@ -867,11 +1037,12 @@ fun PdfReaderScreen(
 @Composable
 private fun GoogleDriveVerticalScrubber(
     visible: Boolean,
+    scrollFraction: Float,
     currentPage: Int,
     pageCount: Int,
     isDragging: Boolean,
     onDragStateChanged: (Boolean) -> Unit,
-    onScrubToPage: (Int) -> Unit,
+    onScrubFraction: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     androidx.compose.animation.AnimatedVisibility(
@@ -891,28 +1062,30 @@ private fun GoogleDriveVerticalScrubber(
             val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
             val trackHeightPx = (constraints.maxHeight.toFloat() - thumbHeightPx).coerceAtLeast(1f)
 
-            val fraction = if (pageCount > 1) {
-                (currentPage.toFloat() / (pageCount - 1).toFloat()).coerceIn(0f, 1f)
-            } else 0f
-
-            // Always read the latest fraction and callbacks inside pointerInput!
-            val latestFraction by rememberUpdatedState(fraction)
-            val latestOnScrub by rememberUpdatedState(onScrubToPage)
+            val clampedFraction = scrollFraction.coerceIn(0f, 1f)
+            val latestFraction by rememberUpdatedState(clampedFraction)
+            val latestOnScrub by rememberUpdatedState(onScrubFraction)
             val latestOnDragState by rememberUpdatedState(onDragStateChanged)
 
-            var dragFraction by remember { mutableFloatStateOf(fraction) }
-            LaunchedEffect(fraction, isDragging) {
-                if (!isDragging) dragFraction = fraction
+            var dragFraction by remember { mutableFloatStateOf(clampedFraction) }
+            LaunchedEffect(clampedFraction, isDragging) {
+                if (!isDragging) dragFraction = clampedFraction
             }
 
-            val effectiveFraction = if (isDragging) dragFraction else fraction
-            val thumbOffsetYPx = (effectiveFraction * trackHeightPx).roundToInt()
+            val effectiveFraction = if (isDragging) dragFraction else clampedFraction
+            val displayedPage = if (isDragging) {
+                (dragFraction * (pageCount - 1).coerceAtLeast(1)).roundToInt().coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+            } else {
+                currentPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+            }
 
+            // GPU-composited translationY — continuous 90Hz motion with zero relayout stutter!
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.offset { IntOffset(0, thumbOffsetYPx) }
+                modifier = Modifier.graphicsLayer {
+                    translationY = effectiveFraction * trackHeightPx
+                }
             ) {
-                // Sleek dark glass page indicator pill ("30/60")
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = Color(0xEB1D1F26),
@@ -923,14 +1096,13 @@ private fun GoogleDriveVerticalScrubber(
                         .border(0.8.dp, Color(0x33FFFFFF), RoundedCornerShape(14.dp))
                 ) {
                     Text(
-                        text = "${(if (isDragging) (dragFraction * (pageCount - 1).coerceAtLeast(1)).roundToInt().coerceIn(0, (pageCount - 1).coerceAtLeast(0)) else currentPage) + 1}/$pageCount",
+                        text = "${displayedPage + 1}/$pageCount",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                     )
                 }
 
-                // Slim dark glass right-edge half-pill drag thumb
                 val thumbShape = RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp)
                 Surface(
                     shape = thumbShape,
@@ -953,8 +1125,7 @@ private fun GoogleDriveVerticalScrubber(
                                     change.consume()
                                     val next = (dragFraction + (dragAmount / trackHeightPx)).coerceIn(0f, 1f)
                                     dragFraction = next
-                                    val targetPage = (next * (pageCount - 1)).roundToInt()
-                                    latestOnScrub(targetPage)
+                                    latestOnScrub(next)
                                 }
                             )
                         }
@@ -998,21 +1169,35 @@ private fun SmoothPdfPageItem(
     detectedSigWidgets: List<DetectedSignatureWidget> = emptyList(),
     verifiedWidgets: List<VerifiedSignatureWidgetPlacement> = emptyList(),
     onSignatureWidgetTapped: (DetectedSignatureWidget) -> Unit = {},
+    draftRenderVersion: Int = 0,
+    pageAnnotations: List<PdfEditAnnotation> = emptyList(),
+    imageBitmaps: Map<String, Bitmap> = emptyMap(),
+    selectedAnnotationId: String? = null,
+    activeEditTool: PdfAnnotationTool = PdfAnnotationTool.PAN,
+    activeEditColorArgb: Int = android.graphics.Color.YELLOW,
+    activeEditStrokePt: Float = 2.6f,
+    onEditTap: (PdfNormPoint) -> Unit = {},
+    onEditMarkupDrag: (PdfNormPoint, PdfNormPoint) -> Unit = { _, _ -> },
+    onEditShapeDrag: (PdfNormPoint, PdfNormPoint) -> Unit = { _, _ -> },
+    onEditInkStroke: (List<PdfNormPoint>) -> Unit = {},
     aspectRatioProvider: suspend () -> Float,
     renderProvider: suspend (Int) -> Bitmap?,
     tileProvider: suspend (Float, Float, Float, Float, Int) -> Bitmap?
 ) {
     var aspectRatio by remember(pageIndex) { mutableFloatStateOf(0.707f) }
-    var bitmap by remember(pageIndex, canvasTheme) { mutableStateOf<Bitmap?>(null) }
-    var loadedWidthPx by remember(pageIndex, canvasTheme) { mutableStateOf(0) }
-    var zoomedTile by remember(pageIndex, canvasTheme) { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(pageIndex, canvasTheme, draftRenderVersion) { mutableStateOf<Bitmap?>(null) }
+    var loadedWidthPx by remember(pageIndex, canvasTheme, draftRenderVersion) { mutableStateOf(0) }
+    var zoomedTile by remember(pageIndex, canvasTheme, draftRenderVersion) { mutableStateOf<Bitmap?>(null) }
+    var liveDragStart by remember { mutableStateOf<PdfNormPoint?>(null) }
+    var liveDragEnd by remember { mutableStateOf<PdfNormPoint?>(null) }
+    var liveInkPoints by remember { mutableStateOf<List<PdfNormPoint>>(emptyList()) }
 
     LaunchedEffect(pageIndex) {
         aspectRatio = aspectRatioProvider()
     }
 
     // Single coordinated render state machine (zero concurrent race conditions)
-    LaunchedEffect(pageIndex, canvasTheme, isActivelyMoving, currentZoomScale) {
+    LaunchedEffect(pageIndex, canvasTheme, draftRenderVersion, isActivelyMoving, currentZoomScale) {
         if (loadedWidthPx < fastWidthPx) {
             val preview = renderProvider(fastWidthPx)
             if (preview != null && fastWidthPx > loadedWidthPx) {
@@ -1056,7 +1241,7 @@ private fun SmoothPdfPageItem(
                 contentScale = ContentScale.FillBounds,
                 modifier = Modifier.fillMaxSize()
             )
-            if (highlightBoxes.isNotEmpty() || detectedSigWidgets.isNotEmpty() || verifiedWidgets.isNotEmpty()) {
+            if (highlightBoxes.isNotEmpty() || detectedSigWidgets.isNotEmpty() || verifiedWidgets.isNotEmpty() || pageAnnotations.isNotEmpty() || liveDragStart != null || liveInkPoints.isNotEmpty()) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     highlightBoxes.forEach { box ->
                         val left = box.leftNorm * size.width
@@ -1125,7 +1310,97 @@ private fun SmoothPdfPageItem(
                             drawText("Date: $cleanDate", wl + ww * 0.04f, wt + wh * 0.76f, bp)
                         }
                     }
+                    // Render all in-place editor annotations directly on this continuous-scroll page
+                    if (pageAnnotations.isNotEmpty()) {
+                        drawPageAnnotationsOverlay(pageAnnotations, imageBitmaps, selectedAnnotationId)
+                    }
+                    // Live preview while drawing/marking on this page
+                    val ds = liveDragStart
+                    val de = liveDragEnd
+                    if (ds != null && de != null) {
+                        val l = kotlin.math.min(ds.x, de.x) * size.width
+                        val t = kotlin.math.min(ds.y, de.y) * size.height
+                        val w = max(4f, kotlin.math.abs(de.x - ds.x) * size.width)
+                        val h = max(4f, kotlin.math.abs(de.y - ds.y) * size.height)
+                        drawRect(Color(activeEditColorArgb).copy(alpha = 0.35f), Offset(l, t), Size(w, h))
+                    }
+                    if (liveInkPoints.size >= 2) {
+                        val p = Path().apply {
+                            moveTo(liveInkPoints.first().x * size.width, liveInkPoints.first().y * size.height)
+                            for (i in 1 until liveInkPoints.size) lineTo(liveInkPoints[i].x * size.width, liveInkPoints[i].y * size.height)
+                        }
+                        drawPath(p, Color(activeEditColorArgb), style = Stroke(activeEditStrokePt.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    }
                 }
+            }
+            // Active Edit Tool Gesture Layer (ONLY active when user selects a tool != PAN; PAN keeps native Reader scroll/zoom!)
+            if (activeEditTool != PdfAnnotationTool.PAN) {
+                val latestTool by rememberUpdatedState(activeEditTool)
+                val isTapTool = latestTool in setOf(
+                    PdfAnnotationTool.TEXT, PdfAnnotationTool.FILL_TEXT, PdfAnnotationTool.NOTE,
+                    PdfAnnotationTool.SIGNATURE, PdfAnnotationTool.CHECKMARK, PdfAnnotationTool.CROSS, PdfAnnotationTool.ERASER
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(pageIndex, latestTool) {
+                            if (isTapTool) {
+                                detectTapGestures { offset ->
+                                    val pt = PdfNormPoint(
+                                        (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f),
+                                        (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    )
+                                    onEditTap(pt)
+                                }
+                            } else {
+                                detectDragGestures(
+                                    onDragStart = { offset ->
+                                        val pt = PdfNormPoint(
+                                            (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f),
+                                            (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        )
+                                        if (latestTool == PdfAnnotationTool.PEN) {
+                                            liveInkPoints = listOf(pt)
+                                        } else {
+                                            liveDragStart = pt
+                                            liveDragEnd = pt
+                                        }
+                                    },
+                                    onDrag = { change, _ ->
+                                        change.consume()
+                                        val pt = PdfNormPoint(
+                                            (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f),
+                                            (change.position.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        )
+                                        if (latestTool == PdfAnnotationTool.PEN) {
+                                            liveInkPoints = liveInkPoints + pt
+                                        } else {
+                                            liveDragEnd = pt
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        if (latestTool == PdfAnnotationTool.PEN) {
+                                            if (liveInkPoints.size >= 2) onEditInkStroke(liveInkPoints)
+                                            liveInkPoints = emptyList()
+                                        } else {
+                                            val s = liveDragStart; val e = liveDragEnd
+                                            if (s != null && e != null) {
+                                                if (latestTool in setOf(PdfAnnotationTool.HIGHLIGHT, PdfAnnotationTool.UNDERLINE, PdfAnnotationTool.STRIKETHROUGH)) {
+                                                    onEditMarkupDrag(s, e)
+                                                } else {
+                                                    onEditShapeDrag(s, e)
+                                                }
+                                            }
+                                            liveDragStart = null; liveDragEnd = null
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        liveDragStart = null; liveDragEnd = null; liveInkPoints = emptyList()
+                                    }
+                                )
+                            }
+                        }
+                )
             }
             // Transparent tap targets directly over each detected signature widget (Foxit-style)
             detectedSigWidgets.forEach { dw ->

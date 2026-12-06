@@ -59,14 +59,11 @@ import java.io.FileInputStream
 import javax.inject.Inject
 
 enum class EditorCategory(val label: String) {
-    SELECT("Select"),
-    TEXT("Text"),
-    IMAGE("Image"),
-    ANNOTATE("Annotate"),
-    DRAW("Draw"),
-    SIGNATURE("Signature"),
-    FORMS("Forms"),
-    PAGES("Pages")
+    HOME("Home"),
+    EDIT("Edit"),
+    ADD("Add"),
+    PAGES("Pages"),
+    FORMS_SECURITY("Forms")
 }
 
 data class EditorPageThumb(
@@ -85,7 +82,7 @@ data class PdfEditorUiState(
     val currentPageBitmap: Bitmap? = null,
     val currentPageAspectRatio: Float = 0.707f,
     val editorMode: PdfEditorMode = PdfEditorMode.COMMENT,
-    val activeTool: PdfAnnotationTool = PdfAnnotationTool.HIGHLIGHT,
+    val activeTool: PdfAnnotationTool = PdfAnnotationTool.PAN,
     val activeColorArgb: Int = Color.parseColor("#FFEB3B"),
     val strokeWidthPt: Float = 2.6f,
     val fontSizePt: Float = 14f,
@@ -100,7 +97,7 @@ data class PdfEditorUiState(
     val pendingTextTap: PdfNormPoint? = null,
     val pendingNoteTap: PdfNormPoint? = null,
     val activeStickyNote: PdfEditAnnotation.StickyNote? = null,
-    val activeCategory: EditorCategory = EditorCategory.SELECT,
+    val activeCategory: EditorCategory = EditorCategory.HOME,
     val isBusyTool: Boolean = false,
     val busyMessage: String = "",
     val hasDraftEdits: Boolean = false,
@@ -143,6 +140,8 @@ data class PdfEditorUiState(
     val fileSizeBytes: Long = 0L,
     val detectedSignatureWidgets: List<DetectedSignatureWidget> = emptyList(),
     val activeValidateWidget: DetectedSignatureWidget? = null,
+    val draftRevision: Int = 0,
+    val workingDraftPath: String? = null,
     val pendingShareFilePath: String? = null,
     val ocrLangStatus: OcrLanguageStatus = OcrLanguageStatus(engAvailable = false, hinAvailable = false),
     val selectedAnnotationId: String? = null,
@@ -434,6 +433,11 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun selectTool(tool: PdfAnnotationTool) {
+        // Spec §5: Tapping an already-active tool deselects it and returns to Select (PAN) mode
+        if (tool != PdfAnnotationTool.PAN && _uiState.value.activeTool == tool) {
+            _uiState.update { it.copy(activeTool = PdfAnnotationTool.PAN) }
+            return
+        }
         if (tool == PdfAnnotationTool.SIGNATURE && !_uiState.value.hasSavedSignature) {
             _uiState.update { it.copy(activeTool = tool, showSignaturePad = true) }
             return
@@ -951,24 +955,11 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun selectCategory(cat: EditorCategory) {
-        val defaultTool = when (cat) {
-            EditorCategory.SELECT -> PdfAnnotationTool.PAN
-            EditorCategory.TEXT -> PdfAnnotationTool.TEXT
-            EditorCategory.IMAGE -> PdfAnnotationTool.PAN
-            EditorCategory.ANNOTATE -> PdfAnnotationTool.HIGHLIGHT
-            EditorCategory.DRAW -> PdfAnnotationTool.PEN
-            EditorCategory.SIGNATURE -> PdfAnnotationTool.SIGNATURE
-            EditorCategory.FORMS -> PdfAnnotationTool.FILL_TEXT
-            EditorCategory.PAGES -> PdfAnnotationTool.PAN
-        }
         val mode = when (cat) {
-            EditorCategory.SIGNATURE, EditorCategory.FORMS -> PdfEditorMode.FILL_AND_SIGN
+            EditorCategory.ADD, EditorCategory.FORMS_SECURITY -> PdfEditorMode.FILL_AND_SIGN
             else -> PdfEditorMode.COMMENT
         }
-        _uiState.update { it.copy(activeCategory = cat, editorMode = mode, activeTool = defaultTool) }
-        if (cat == EditorCategory.PAGES) {
-            openPagesOrganizer()
-        }
+        _uiState.update { it.copy(activeCategory = cat, editorMode = mode) }
     }
 
     fun insertTodayDateStamp() {
@@ -1020,7 +1011,7 @@ class PdfEditorViewModel @Inject constructor(
                         currentPage = safePage,
                         hasDraftEdits = true,
                         hasUnsavedChanges = true,
-                        statusMessage = toast
+                        statusMessage = toast, draftRevision = it.draftRevision + 1, workingDraftPath = draft.absolutePath
                     )
                 }
                 renderPage(safePage)
@@ -2030,6 +2021,38 @@ class PdfEditorViewModel @Inject constructor(
                 _uiState.update { it.copy(isBusyTool = false, errorMessage = err.localizedMessage ?: "Could not trust issuer CA.") }
             }
         }
+    }
+
+    fun openDocumentIfNeeded(uriString: String, currentPage: Int = 0) {
+        if (activeUriString != uriString || workingDraftFile == null) {
+            openDocument(uriString)
+        }
+        syncCurrentPage(currentPage)
+    }
+
+    fun syncCurrentPage(pageIndex: Int) {
+        if (pageIndex < 0) return
+        _uiState.update { if (it.currentPage != pageIndex) it.copy(currentPage = pageIndex) else it }
+    }
+
+    fun onCanvasTapOnPage(pageIndex: Int, point: PdfNormPoint) {
+        syncCurrentPage(pageIndex)
+        onCanvasTap(point)
+    }
+
+    fun addMarkupDragOnPage(pageIndex: Int, start: PdfNormPoint, end: PdfNormPoint) {
+        syncCurrentPage(pageIndex)
+        addMarkupDrag(start, end)
+    }
+
+    fun addInkStrokeOnPage(pageIndex: Int, points: List<PdfNormPoint>) {
+        syncCurrentPage(pageIndex)
+        addInkStroke(points)
+    }
+
+    fun addShapeDragOnPage(pageIndex: Int, start: PdfNormPoint, end: PdfNormPoint) {
+        syncCurrentPage(pageIndex)
+        addShapeDrag(start, end)
     }
 
     override fun onCleared() {

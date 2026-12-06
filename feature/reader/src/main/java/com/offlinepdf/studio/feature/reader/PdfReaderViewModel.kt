@@ -64,7 +64,8 @@ data class ReaderUiState(
     val isBusySignature: Boolean = false,
     val signatureReport: PdfSignatureVerificationReport? = null,
     val importedCaNames: List<String> = emptyList(),
-    val pendingPrintFilePath: String? = null
+    val pendingPrintFilePath: String? = null,
+    val draftRenderVersion: Int = 0
 ) {
     val bookmarkedPages: Set<Int>
         get() = bookmarks.map { it.pageIndex }.toSet()
@@ -552,6 +553,37 @@ class PdfReaderViewModel @Inject constructor(
     }
 
     fun consumePendingPrintFile() = _uiState.update { it.copy(pendingPrintFilePath = null) }
+
+    /**
+     * Smoothly refreshes the Reader handle from an updated working draft (e.g., after Organize,
+     * Blank Page, Merge, Split, Watermark, or Permanent Redact) while preserving the user's current page.
+     */
+    fun reloadFromLocalFile(filePath: String, keepPage: Int) {
+        viewModelScope.launch {
+            val file = File(filePath)
+            if (!file.exists()) return@launch
+            when (val result = pdfEngine.openDocument(file.absolutePath)) {
+                is PdfOpenResult.Opened -> {
+                    val oldHandle = activeHandle
+                    activeHandle = result.handle
+                    localPdfPath = file.absolutePath
+                    runCatching { oldHandle?.close() }
+                    val safePage = keepPage.coerceIn(0, (result.metadata.pageCount - 1).coerceAtLeast(0))
+                    _uiState.update {
+                        it.copy(
+                            pageCount = result.metadata.pageCount,
+                            currentPage = safePage,
+                            metadata = result.metadata,
+                            fileSizeBytes = file.length(),
+                            draftRenderVersion = it.draftRenderVersion + 1
+                        )
+                    }
+                    detectSignaturesInBackground(file.absolutePath, activePassword)
+                }
+                else -> Unit
+            }
+        }
+    }
 
     private fun closeHandle() {
         searchJob?.cancel()
