@@ -677,7 +677,7 @@ class PdfEditorViewModel @Inject constructor(
                     if (existing != null) {
                         _uiState.update { it.copy(activeStickyNote = existing, selectedAnnotationId = null) }
                     } else {
-                        _uiState.update { if (it.selectedAnnotationId != null) it.copy(selectedAnnotationId = null) else it.copy(isFocusMode = !it.isFocusMode) }
+                        _uiState.update { if (it.selectedAnnotationId != null) it.copy(selectedAnnotationId = null) else it }
                     }
                 }
             }
@@ -2024,7 +2024,7 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun openDocumentIfNeeded(uriString: String, currentPage: Int = 0) {
-        if (activeUriString != uriString || workingDraftFile == null) {
+        if (loadedUri != uriString || workingDraftFile == null) {
             openDocument(uriString)
         }
         syncCurrentPage(currentPage)
