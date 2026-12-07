@@ -376,6 +376,22 @@ internal fun ReaderEditBottomDock(
             }
         }
 
+        val pageLayers = state.annotations.filter { it.pageIndex == state.currentPage }
+        if (pageLayers.isNotEmpty() && state.activeCategory == EditorCategory.EDIT) {
+            AcrobatLayerInspectorStrip(
+                pageAnnotations = pageLayers,
+                selectedAnnotationId = state.selectedAnnotationId,
+                lockedLayerIds = state.lockedLayerIds,
+                hiddenLayerIds = state.hiddenLayerIds,
+                onSelectLayer = { id -> if (id !in state.lockedLayerIds) viewModel.selectObjectById(id) },
+                onBringForward = { id -> viewModel.bringLayerForward(id) },
+                onToggleLock = { id -> viewModel.toggleLayerLock(id) },
+                onToggleVisibility = { id -> viewModel.toggleLayerVisibility(id) },
+                onDuplicateLayer = { id -> viewModel.duplicateLayerById(id) },
+                onDeleteLayer = { id -> viewModel.deleteAnnotationById(id) }
+            )
+        }
+
         // 2. 72dp Horizontally Scrollable Tool Strip (64x64dp chips, 12dp corners, 24dp icon, 11sp label)
         Row(
             modifier = Modifier
@@ -404,6 +420,7 @@ internal fun ReaderEditBottomDock(
                 EditorCategory.EDIT -> {
                     OverlayToolChip(Icons.Outlined.OpenWith, "Select", state.activeTool == PdfAnnotationTool.PAN) { viewModel.selectTool(PdfAnnotationTool.PAN) }
                     OverlayToolChip(Icons.Outlined.Edit, "Edit Text", state.isEditExistingTextMode) { viewModel.toggleEditExistingTextMode() }
+                    OverlayToolChip(Icons.Outlined.Description, "Replace", false) { viewModel.showFindReplaceDialog(true) }
                     OverlayToolChip(Icons.Outlined.ChatBubbleOutline, "Objects", false) { viewModel.openCommentsSheet(true) }
                     OverlayToolChip(Icons.Outlined.ContentCopy, "Duplicate", false) { viewModel.duplicateSelectedObject() }
                     OverlayToolChip(Icons.Outlined.DeleteOutline, "Delete", false) { viewModel.deleteSelectedObject() }
@@ -418,6 +435,7 @@ internal fun ReaderEditBottomDock(
                 }
                 EditorCategory.PAGES -> {
                     OverlayToolChip(Icons.Outlined.GridView, "Organize", false) { viewModel.openPagesOrganizer() }
+                    OverlayToolChip(Icons.Outlined.CropSquare, "Crop", false) { viewModel.showCropMarginsDialog(true) }
                     OverlayToolChip(Icons.Outlined.NoteAdd, "Blank", false) { viewModel.appendBlankPageToDraft() }
                     OverlayToolChip(Icons.Outlined.Layers, "Merge", false, onPickMergePdf)
                     OverlayToolChip(Icons.Outlined.ContentCut, "Split", false) { viewModel.showSplitDialog(true) }
@@ -1038,4 +1056,55 @@ internal fun ReaderEditOverlayDialogs(
             dismissButton = { TextButton(onClick = { viewModel.showExportImagesDialog(false) }) { Text("Cancel") } }
         )
     }
+
+    // 18. Adobe Acrobat Pro: Find & Replace Text Dialog
+    if (state.showFindReplaceDialog) {
+        var findTxt by remember { mutableStateOf("") }
+        var replaceTxt by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { viewModel.showFindReplaceDialog(false) },
+            title = { Text("Find & Replace Across PDF") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = findTxt, onValueChange = { findTxt = it }, label = { Text("Find exact text") }, singleLine = true)
+                    OutlinedTextField(value = replaceTxt, onValueChange = { replaceTxt = it }, label = { Text("Replace with") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(enabled = findTxt.isNotBlank(), onClick = { viewModel.applyFindAndReplaceInPlace(findTxt, replaceTxt) }) {
+                    Text("Replace All")
+                }
+            },
+            dismissButton = { TextButton(onClick = { viewModel.showFindReplaceDialog(false) }) { Text("Cancel") } }
+        )
+    }
+
+    // 19. Adobe Acrobat Pro: Crop Page Margins Dialog
+    if (state.showCropMarginsDialog) {
+        var trimPct by remember { mutableStateOf(0.08f) }
+        var applyAll by remember { mutableStateOf(true) }
+        AlertDialog(
+            onDismissRequest = { viewModel.showCropMarginsDialog(false) },
+            title = { Text("Crop Page Margins") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Trim ${(trimPct * 100).toInt()}% from all four edges", fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = trimPct == 0.05f, onClick = { trimPct = 0.05f }, label = { Text("5%") })
+                        FilterChip(selected = trimPct == 0.08f, onClick = { trimPct = 0.08f }, label = { Text("8%") })
+                        FilterChip(selected = trimPct == 0.12f, onClick = { trimPct = 0.12f }, label = { Text("12%") })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = applyAll, onCheckedChange = { applyAll = it })
+                        Text("Apply to all pages", fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.applyCropMarginsInPlace(trimPct, applyAll) }) { Text("Apply Crop") }
+            },
+            dismissButton = { TextButton(onClick = { viewModel.showCropMarginsDialog(false) }) { Text("Cancel") } }
+        )
+    }
+
 }

@@ -1,7 +1,7 @@
 # Aura PDF Editz (v10.1)
 
 **100% Offline, Private, On-Device Android PDF Workspace & Neural Document Scanner**
-Built with Kotlin, Jetpack Compose, Material 3, Clean Architecture + MVVM, Hilt, Room, DataStore, and Android SAF. Zero `INTERNET` permission, zero ads, zero trackers, zero cloud uploads.
+Built with Kotlin, Jetpack Compose, Material 3, Clean Architecture + MVVM, Hilt, Room, DataStore, and Android SAF. 100% private on-device architecture: zero ads, zero trackers, zero analytics, zero cloud accounts, and zero file uploads (`INTERNET` permission is declared solely for optional read-only PKI CRL/OCSP certificate revocation checks).
 
 ## Implemented Features (Live)
 - **AMOLED Black Home & Recent Drafts**: Pitch-black `#000000` UI, inline header search (`☰ | Aura PDF Editz | 🔍`), live Page-1 PDF thumbnails, `Recent` & `Starred` filters, floating `+` speed-dial (`Scan document`, `From storage`, `JPG to PDF`, `Blank PDF`), and categorized Left Drawer with Theme toggle (`AMOLED Black / Dark Slate / Light`).

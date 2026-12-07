@@ -108,6 +108,10 @@ data class PdfEditorUiState(
     val showCompressDialog: Boolean = false,
     val showSplitDialog: Boolean = false,
     val showMetadataDialog: Boolean = false,
+    val showFindReplaceDialog: Boolean = false,
+    val showCropMarginsDialog: Boolean = false,
+    val isLiquidReflowMode: Boolean = false,
+    val liquidReflowText: String = "",
     val metadataInfo: PdfMetadataInfo = PdfMetadataInfo(),
     val showProtectDialog: Boolean = false,
     val showUnlockDialog: Boolean = false,
@@ -148,6 +152,8 @@ data class PdfEditorUiState(
     val pendingShareFilePath: String? = null,
     val ocrLangStatus: OcrLanguageStatus = OcrLanguageStatus(engAvailable = false, hinAvailable = false),
     val selectedAnnotationId: String? = null,
+    val lockedLayerIds: Set<String> = emptySet(),
+    val hiddenLayerIds: Set<String> = emptySet(),
     val editingTextId: String? = null,
     val editingInitialText: String = "",
     val imageBitmaps: Map<String, Bitmap> = emptyMap(),
@@ -2210,6 +2216,122 @@ class PdfEditorViewModel @Inject constructor(
                     )
                 }
             }
+        }
+    }
+
+
+    // ---- Adobe Acrobat Pro: Find & Replace, Crop Page Margins, and Liquid Reflow Mode ----
+    fun showFindReplaceDialog(show: Boolean) = _uiState.update { it.copy(showFindReplaceDialog = show) }
+    fun showCropMarginsDialog(show: Boolean) = _uiState.update { it.copy(showCropMarginsDialog = show) }
+
+    fun applyFindAndReplaceInPlace(findQuery: String, replaceWith: String) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Replacing text across PDF...", showFindReplaceDialog = false) }
+            flushPendingAnnotationsIntoDraft()
+            val tmp = File(context.cacheDir, "fnr_${System.currentTimeMillis()}.pdf")
+            val res = toolsEngine.findAndReplaceAllText(draft.absolutePath, tmp.absolutePath, findQuery, replaceWith, _uiState.value.activeColorArgb, activePassword)
+            val count = res.getOrDefault(0)
+            if (res.isSuccess && count > 0 && tmp.exists()) {
+                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "Replaced $count match(es)")
+            } else {
+                runCatching { tmp.delete() }
+                _uiState.update { it.copy(isBusyTool = false, statusMessage = if (res.isSuccess) "No matches found for '$findQuery'" else null, errorMessage = res.exceptionOrNull()?.localizedMessage) }
+            }
+        }
+    }
+
+    fun applyCropMarginsInPlace(marginPct: Float, allPages: Boolean) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Cropping PDF margins...", showCropMarginsDialog = false) }
+            flushPendingAnnotationsIntoDraft()
+            val tmp = File(context.cacheDir, "crop_${System.currentTimeMillis()}.pdf")
+            val targetIdx = if (allPages) null else _uiState.value.currentPage
+            val res = toolsEngine.cropPdfPages(draft.absolutePath, tmp.absolutePath, marginPct, marginPct, marginPct, marginPct, targetIdx, activePassword)
+            if (res.isSuccess && tmp.exists()) {
+                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "Page margins cropped")
+            } else {
+                runCatching { tmp.delete() }
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Crop failed.") }
+            }
+        }
+    }
+
+    fun toggleLiquidReflowMode() {
+        val next = !_uiState.value.isLiquidReflowMode
+        if (!next) {
+            _uiState.update { it.copy(isLiquidReflowMode = false) }
+            return
+        }
+        val handle = activeHandle ?: return
+        val pageIdx = _uiState.value.currentPage
+        viewModelScope.launch {
+            val txt = withContext(ioDispatcher) { runCatching { handle.extractPageText(pageIdx) }.getOrDefault("") }
+            _uiState.update {
+                it.copy(
+                    isLiquidReflowMode = true,
+                    liquidReflowText = txt.ifBlank { "No selectable text on this page. Run Offline OCR first to reflow scanned pages." }
+                )
+            }
+        }
+    }
+
+
+    // ---- Layer-to-Layer Stack Controls (Acrobat Pro Parity, Zero Overlap) ----
+    fun toggleLayerLock(layerId: String) {
+        _uiState.update { st ->
+            val next = if (layerId in st.lockedLayerIds) st.lockedLayerIds - layerId else st.lockedLayerIds + layerId
+            st.copy(
+                lockedLayerIds = next,
+                selectedAnnotationId = if (layerId in next && st.selectedAnnotationId == layerId) null else st.selectedAnnotationId
+            )
+        }
+    }
+
+    fun toggleLayerVisibility(layerId: String) {
+        _uiState.update { st ->
+            val next = if (layerId in st.hiddenLayerIds) st.hiddenLayerIds - layerId else st.hiddenLayerIds + layerId
+            st.copy(hiddenLayerIds = next)
+        }
+    }
+
+    fun bringLayerForward(layerId: String) {
+        val list = _uiState.value.annotations.toMutableList()
+        val idx = list.indexOfFirst { it.id == layerId }
+        if (idx < 0 || idx >= list.lastIndex) return
+        val item = list.removeAt(idx)
+        list.add(idx + 1, item)
+        commitAnnotationList(list)
+    }
+
+    fun duplicateLayerById(layerId: String) {
+        val target = _uiState.value.annotations.firstOrNull { it.id == layerId } ?: return
+        val copyObj: PdfEditAnnotation? = when (target) {
+            is PdfEditAnnotation.FreeText -> target.copy(
+                id = UUID.randomUUID().toString(),
+                xNorm = (target.xNorm + 0.03f).coerceAtMost(0.85f),
+                yNorm = (target.yNorm + 0.03f).coerceAtMost(0.90f)
+            )
+            is PdfEditAnnotation.ImageStamp -> target.copy(
+                id = UUID.randomUUID().toString(),
+                leftNorm = (target.leftNorm + 0.03f).coerceAtMost(0.75f),
+                topNorm = (target.topNorm + 0.03f).coerceAtMost(0.75f),
+                rightNorm = (target.rightNorm + 0.03f).coerceAtMost(0.98f),
+                bottomNorm = (target.bottomNorm + 0.03f).coerceAtMost(0.98f)
+            )
+            is PdfEditAnnotation.StickyNote -> target.copy(
+                id = UUID.randomUUID().toString(),
+                xNorm = (target.xNorm + 0.03f).coerceAtMost(0.95f),
+                yNorm = (target.yNorm + 0.03f).coerceAtMost(0.95f)
+            )
+            else -> null
+        }
+        if (copyObj != null) {
+            commitAnnotationList(_uiState.value.annotations + copyObj)
+            _uiState.update { it.copy(selectedAnnotationId = copyObj.id) }
         }
     }
 

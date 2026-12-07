@@ -509,6 +509,31 @@ fun HomeScreen(
                         }
                     }
 
+                    // Acrobat Pro Minimalist Quick-Action Strip
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        QuickStudioPill("Scan", Icons.Outlined.DocumentScanner, Color(0xFFEF4444)) {
+                            onNavigateToScanner()
+                        }
+                        QuickStudioPill("Merge", Icons.Outlined.Layers, Color(0xFF14B8A6)) {
+                            launchWorkspaceWithAction("MERGE")
+                        }
+                        QuickStudioPill("Compress", Icons.Outlined.Compress, Color(0xFF10B981)) {
+                            launchWorkspaceWithAction("COMPRESS")
+                        }
+                        QuickStudioPill("Verify Sign", Icons.Outlined.VerifiedUser, Color(0xFF22C55E)) {
+                            launchWorkspaceWithAction("VERIFY_SIGNATURE")
+                        }
+                        QuickStudioPill("OCR", Icons.Outlined.TextFields, Color(0xFFA855F7)) {
+                            launchWorkspaceWithAction("OCR_PDF")
+                        }
+                    }
+
                     // Filter Pills: Recent (N) | Starred
                     Row(
                         modifier = Modifier
@@ -933,6 +958,37 @@ private fun AuraPdfDocumentCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun QuickStudioPill(
+    label: String,
+    icon: ImageVector,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
