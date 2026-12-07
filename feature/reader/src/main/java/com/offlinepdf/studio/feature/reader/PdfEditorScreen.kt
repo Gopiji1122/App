@@ -133,7 +133,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AddCircleOutline
-import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.ui.text.style.TextOverflow
@@ -684,7 +684,7 @@ fun PdfEditorScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 when (state.activeCategory) {
-                    EditorCategory.HOME -> {
+                    EditorCategory.TOOLS -> {
                         EditorToolChip(Icons.Outlined.TextFields, "Text", state.activeTool == PdfAnnotationTool.TEXT) { viewModel.selectTool(PdfAnnotationTool.TEXT) }
                         EditorToolChip(Icons.Outlined.BorderColor, "Highlight", state.activeTool == PdfAnnotationTool.HIGHLIGHT) { viewModel.selectTool(PdfAnnotationTool.HIGHLIGHT) }
                         EditorToolChip(Icons.Outlined.FormatUnderlined, "Underline", state.activeTool == PdfAnnotationTool.UNDERLINE) { viewModel.selectTool(PdfAnnotationTool.UNDERLINE) }
@@ -704,7 +704,7 @@ fun PdfEditorScreen(
                         EditorToolChip(Icons.Outlined.ContentCopy, "Duplicate", false) { viewModel.duplicateSelectedObject() }
                         EditorToolChip(Icons.Outlined.DeleteOutline, "Delete", false) { viewModel.deleteSelectedObject() }
                     }
-                    EditorCategory.ADD -> {
+                    EditorCategory.INSERT -> {
                         EditorToolChip(Icons.Outlined.Image, "Image", false) {
                             insertImageLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }
@@ -723,7 +723,7 @@ fun PdfEditorScreen(
                         EditorToolChip(Icons.Outlined.Description, "To Text", false) { viewModel.openTextAndOcrSheet(autoRunOcr = false) }
                         EditorToolChip(Icons.Outlined.Image, "To JPG", false) { viewModel.showExportImagesDialog(true) }
                     }
-                    EditorCategory.FORMS_SECURITY -> {
+                    EditorCategory.PROTECT -> {
                         EditorToolChip(Icons.Outlined.Title, "Fill Form", false) { viewModel.openAcroFormSheet() }
                         EditorToolChip(Icons.Outlined.VerifiedUser, "Verify", false) { viewModel.openSignatureVerifySheet() }
                         EditorToolChip(Icons.Outlined.AutoFixOff, "Redact", false) { viewModel.showPermanentRedactDialog(true) }
@@ -746,11 +746,11 @@ fun PdfEditorScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val tabs = listOf(
-                    Triple(EditorCategory.HOME, Icons.Outlined.Home, "Home"),
+                    Triple(EditorCategory.TOOLS, Icons.Outlined.Build, "Tools"),
                     Triple(EditorCategory.EDIT, Icons.Outlined.Edit, "Edit"),
-                    Triple(EditorCategory.ADD, Icons.Outlined.AddCircleOutline, "Add"),
+                    Triple(EditorCategory.INSERT, Icons.Outlined.AddCircleOutline, "Insert"),
                     Triple(EditorCategory.PAGES, Icons.Outlined.Layers, "Pages"),
-                    Triple(EditorCategory.FORMS_SECURITY, Icons.Outlined.VerifiedUser, "Forms")
+                    Triple(EditorCategory.PROTECT, Icons.Outlined.VerifiedUser, "Protect")
                 )
                 tabs.forEach { (cat, icon, label) ->
                     val selected = state.activeCategory == cat

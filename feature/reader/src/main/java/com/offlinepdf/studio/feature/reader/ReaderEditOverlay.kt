@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -56,7 +57,7 @@ import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.FormatUnderlined
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.HorizontalRule
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
@@ -239,10 +240,12 @@ internal fun ReaderEditBottomDock(
     onPickMergePdf: () -> Unit,
     onVerifySignature: () -> Unit
 ) {
+    val isTypingInline = state.inlineEditingTextId != null
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(OverlayBarBg)
+            .imePadding()
             .navigationBarsPadding()
     ) {
         // 1. Animated 48dp Tool Options Bar (visible ONLY when a tool is active or object is selected)
@@ -376,136 +379,151 @@ internal fun ReaderEditBottomDock(
             }
         }
 
-        val pageLayers = state.annotations.filter { it.pageIndex == state.currentPage }
-        if (pageLayers.isNotEmpty() && state.activeCategory == EditorCategory.EDIT) {
-            AcrobatLayerInspectorStrip(
-                pageAnnotations = pageLayers,
-                selectedAnnotationId = state.selectedAnnotationId,
-                lockedLayerIds = state.lockedLayerIds,
-                hiddenLayerIds = state.hiddenLayerIds,
-                onSelectLayer = { id -> if (id !in state.lockedLayerIds) viewModel.selectObjectById(id) },
-                onBringForward = { id -> viewModel.bringLayerForward(id) },
-                onToggleLock = { id -> viewModel.toggleLayerLock(id) },
-                onToggleVisibility = { id -> viewModel.toggleLayerVisibility(id) },
-                onDuplicateLayer = { id -> viewModel.duplicateLayerById(id) },
-                onDeleteLayer = { id -> viewModel.deleteAnnotationById(id) }
-            )
-        }
-
-        // 2. 72dp Horizontally Scrollable Tool Strip (64x64dp chips, 12dp corners, 24dp icon, 11sp label)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(72.dp)
-                .background(OverlayStripBg)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            when (state.activeCategory) {
-                EditorCategory.HOME -> {
-                    OverlayToolChip(Icons.Outlined.TextFields, "Text", state.activeTool == PdfAnnotationTool.TEXT) { viewModel.selectTool(PdfAnnotationTool.TEXT) }
-                    OverlayToolChip(Icons.Outlined.BorderColor, "Highlight", state.activeTool == PdfAnnotationTool.HIGHLIGHT) { viewModel.selectTool(PdfAnnotationTool.HIGHLIGHT) }
-                    OverlayToolChip(Icons.Outlined.FormatUnderlined, "Underline", state.activeTool == PdfAnnotationTool.UNDERLINE) { viewModel.selectTool(PdfAnnotationTool.UNDERLINE) }
-                    OverlayToolChip(Icons.Outlined.StrikethroughS, "Strike", state.activeTool == PdfAnnotationTool.STRIKETHROUGH) { viewModel.selectTool(PdfAnnotationTool.STRIKETHROUGH) }
-                    OverlayToolChip(Icons.Outlined.Draw, "Pen", state.activeTool == PdfAnnotationTool.PEN) { viewModel.selectTool(PdfAnnotationTool.PEN) }
-                    OverlayToolChip(Icons.Outlined.AutoFixOff, "Eraser", state.activeTool == PdfAnnotationTool.ERASER) { viewModel.selectTool(PdfAnnotationTool.ERASER) }
-                    OverlayToolChip(Icons.AutoMirrored.Outlined.ArrowForward, "Arrow", state.activeTool == PdfAnnotationTool.ARROW) { viewModel.selectTool(PdfAnnotationTool.ARROW) }
-                    OverlayToolChip(Icons.Outlined.HorizontalRule, "Line", state.activeTool == PdfAnnotationTool.LINE) { viewModel.selectTool(PdfAnnotationTool.LINE) }
-                    OverlayToolChip(Icons.Outlined.CropSquare, "Box", state.activeTool == PdfAnnotationTool.RECTANGLE) { viewModel.selectTool(PdfAnnotationTool.RECTANGLE) }
-                    OverlayToolChip(Icons.Outlined.Circle, "Circle", state.activeTool == PdfAnnotationTool.CIRCLE) { viewModel.selectTool(PdfAnnotationTool.CIRCLE) }
-                    OverlayToolChip(Icons.Outlined.StickyNote2, "Note", state.activeTool == PdfAnnotationTool.NOTE) { viewModel.selectTool(PdfAnnotationTool.NOTE) }
-                }
-                EditorCategory.EDIT -> {
-                    OverlayToolChip(Icons.Outlined.OpenWith, "Select", state.activeTool == PdfAnnotationTool.PAN) { viewModel.selectTool(PdfAnnotationTool.PAN) }
-                    OverlayToolChip(Icons.Outlined.Edit, "Edit Text", state.isEditExistingTextMode) { viewModel.toggleEditExistingTextMode() }
-                    OverlayToolChip(Icons.Outlined.Description, "Replace", false) { viewModel.showFindReplaceDialog(true) }
-                    OverlayToolChip(Icons.Outlined.ChatBubbleOutline, "Objects", false) { viewModel.openCommentsSheet(true) }
-                    OverlayToolChip(Icons.Outlined.ContentCopy, "Duplicate", false) { viewModel.duplicateSelectedObject() }
-                    OverlayToolChip(Icons.Outlined.DeleteOutline, "Delete", false) { viewModel.deleteSelectedObject() }
-                }
-                EditorCategory.ADD -> {
-                    OverlayToolChip(Icons.Outlined.Image, "Image", false, onPickImage)
-                    OverlayToolChip(Icons.Outlined.Gesture, "Sign", state.activeTool == PdfAnnotationTool.SIGNATURE) { viewModel.selectTool(PdfAnnotationTool.SIGNATURE) }
-                    OverlayToolChip(Icons.Outlined.DateRange, "Date", false) { viewModel.insertTodayDateStamp() }
-                    OverlayToolChip(Icons.Outlined.Check, "Tick", state.activeTool == PdfAnnotationTool.CHECKMARK) { viewModel.selectTool(PdfAnnotationTool.CHECKMARK) }
-                    OverlayToolChip(Icons.Outlined.Close, "Cross", state.activeTool == PdfAnnotationTool.CROSS) { viewModel.selectTool(PdfAnnotationTool.CROSS) }
-                    OverlayToolChip(Icons.Outlined.BrandingWatermark, "Watermark", false) { viewModel.showWatermarkDialog(true) }
-                }
-                EditorCategory.PAGES -> {
-                    OverlayToolChip(Icons.Outlined.GridView, "Organize", false) { viewModel.openPagesOrganizer() }
-                    OverlayToolChip(Icons.Outlined.CropSquare, "Crop", false) { viewModel.showCropMarginsDialog(true) }
-                    OverlayToolChip(Icons.Outlined.NoteAdd, "Blank", false) { viewModel.appendBlankPageToDraft() }
-                    OverlayToolChip(Icons.Outlined.Layers, "Merge", false, onPickMergePdf)
-                    OverlayToolChip(Icons.Outlined.ContentCut, "Split", false) { viewModel.showSplitDialog(true) }
-                    OverlayToolChip(Icons.Outlined.FormatListNumbered, "Page Nos", false) { viewModel.showPageNumbersDialog(true) }
-                    OverlayToolChip(Icons.Outlined.Description, "To Text", false) { viewModel.openTextAndOcrSheet(autoRunOcr = false) }
-                    OverlayToolChip(Icons.Outlined.Image, "To JPG", false) { viewModel.showExportImagesDialog(true) }
-                }
-                EditorCategory.FORMS_SECURITY -> {
-                    OverlayToolChip(Icons.Outlined.Title, "Fill Form", false) { viewModel.openAcroFormSheet() }
-                    OverlayToolChip(Icons.Outlined.VerifiedUser, "Verify", false, onVerifySignature)
-                    OverlayToolChip(Icons.Outlined.AutoFixOff, "Redact", false) { viewModel.showPermanentRedactDialog(true) }
-                    OverlayToolChip(Icons.Outlined.Lock, "Protect", false) { viewModel.showProtectDialog(true) }
-                    OverlayToolChip(Icons.Outlined.LockOpen, "Unlock", false) { viewModel.showUnlockDialog(true) }
-                    OverlayToolChip(Icons.Outlined.Info, "Metadata", false) { viewModel.openMetadataDialog() }
-                    OverlayToolChip(Icons.Outlined.Compress, "Compress", false) { viewModel.showCompressDialog(true) }
-                    OverlayToolChip(Icons.Outlined.Print, "Print", false) { viewModel.requestPrintCurrentPdf() }
+        // Compact Done Bar when keyboard / inline text editing is active (gives maximum room for typing!)
+        if (isTypingInline) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+                    .background(OverlayBarBg)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Typing directly on page", color = Color(0xFF9CA3AF), fontSize = 12.sp)
+                Surface(
+                    onClick = { viewModel.finishInlineTextEdit() },
+                    shape = RoundedCornerShape(10.dp),
+                    color = OverlayAccent
+                ) {
+                    Text(
+                        text = "Done",
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
                 }
             }
         }
 
-        // 3. Fixed 56dp Bottom 5-Tab Bar (Home | Edit | Add | Pages | Forms)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .background(OverlayBarBg)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val tabs = listOf(
-                Triple(EditorCategory.HOME, Icons.Outlined.Home, "Home"),
-                Triple(EditorCategory.EDIT, Icons.Outlined.Edit, "Edit"),
-                Triple(EditorCategory.ADD, Icons.Outlined.AddCircleOutline, "Add"),
-                Triple(EditorCategory.PAGES, Icons.Outlined.Layers, "Pages"),
-                Triple(EditorCategory.FORMS_SECURITY, Icons.Outlined.VerifiedUser, "Forms")
-            )
-            tabs.forEach { (cat, icon, label) ->
-                val selected = state.activeCategory == cat
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { viewModel.selectCategory(cat) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Box(
+        // 2. 72dp Horizontally Scrollable Tool Strip (auto-hides while inline keyboard is open)
+        AnimatedVisibility(visible = !isTypingInline) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(72.dp)
+                    .background(OverlayStripBg)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                when (state.activeCategory) {
+                    EditorCategory.EDIT -> {
+                        OverlayToolChip(Icons.Outlined.OpenWith, "Select", state.activeTool == PdfAnnotationTool.PAN && !state.isEditExistingTextMode) { viewModel.selectTool(PdfAnnotationTool.PAN) }
+                        OverlayToolChip(Icons.Outlined.Edit, "Edit Text", state.isEditExistingTextMode) { viewModel.toggleEditExistingTextMode() }
+                        OverlayToolChip(Icons.Outlined.TextFields, "Add Text", state.activeTool == PdfAnnotationTool.TEXT) { viewModel.selectTool(PdfAnnotationTool.TEXT) }
+                        OverlayToolChip(Icons.Outlined.BorderColor, "Highlight", state.activeTool == PdfAnnotationTool.HIGHLIGHT) { viewModel.selectTool(PdfAnnotationTool.HIGHLIGHT) }
+                        OverlayToolChip(Icons.Outlined.FormatUnderlined, "Underline", state.activeTool == PdfAnnotationTool.UNDERLINE) { viewModel.selectTool(PdfAnnotationTool.UNDERLINE) }
+                        OverlayToolChip(Icons.Outlined.StrikethroughS, "Strike", state.activeTool == PdfAnnotationTool.STRIKETHROUGH) { viewModel.selectTool(PdfAnnotationTool.STRIKETHROUGH) }
+                        OverlayToolChip(Icons.Outlined.Draw, "Pen", state.activeTool == PdfAnnotationTool.PEN) { viewModel.selectTool(PdfAnnotationTool.PEN) }
+                        OverlayToolChip(Icons.Outlined.AutoFixOff, "Eraser", state.activeTool == PdfAnnotationTool.ERASER) { viewModel.selectTool(PdfAnnotationTool.ERASER) }
+                        OverlayToolChip(Icons.AutoMirrored.Outlined.ArrowForward, "Arrow", state.activeTool == PdfAnnotationTool.ARROW) { viewModel.selectTool(PdfAnnotationTool.ARROW) }
+                        OverlayToolChip(Icons.Outlined.HorizontalRule, "Line", state.activeTool == PdfAnnotationTool.LINE) { viewModel.selectTool(PdfAnnotationTool.LINE) }
+                        OverlayToolChip(Icons.Outlined.CropSquare, "Box", state.activeTool == PdfAnnotationTool.RECTANGLE) { viewModel.selectTool(PdfAnnotationTool.RECTANGLE) }
+                        OverlayToolChip(Icons.Outlined.Circle, "Circle", state.activeTool == PdfAnnotationTool.CIRCLE) { viewModel.selectTool(PdfAnnotationTool.CIRCLE) }
+                        OverlayToolChip(Icons.Outlined.ChatBubbleOutline, "Objects", false) { viewModel.openCommentsSheet(true) }
+                        OverlayToolChip(Icons.Outlined.ContentCopy, "Duplicate", false) { viewModel.duplicateSelectedObject() }
+                        OverlayToolChip(Icons.Outlined.DeleteOutline, "Delete", false) { viewModel.deleteSelectedObject() }
+                    }
+                    EditorCategory.PAGES -> {
+                        OverlayToolChip(Icons.Outlined.GridView, "Organize", false) { viewModel.openPagesOrganizer() }
+                        OverlayToolChip(Icons.Outlined.NoteAdd, "Blank", false) { viewModel.appendBlankPageToDraft() }
+                        OverlayToolChip(Icons.Outlined.Layers, "Merge", false, onPickMergePdf)
+                        OverlayToolChip(Icons.Outlined.ContentCut, "Split", false) { viewModel.showSplitDialog(true) }
+                        OverlayToolChip(Icons.Outlined.FormatListNumbered, "Page Nos", false) { viewModel.showPageNumbersDialog(true) }
+                    }
+                    EditorCategory.INSERT -> {
+                        OverlayToolChip(Icons.Outlined.Image, "Image", false, onPickImage)
+                        OverlayToolChip(Icons.Outlined.Gesture, "Sign", state.activeTool == PdfAnnotationTool.SIGNATURE) { viewModel.selectTool(PdfAnnotationTool.SIGNATURE) }
+                        OverlayToolChip(Icons.Outlined.DateRange, "Date", false) { viewModel.insertTodayDateStamp() }
+                        OverlayToolChip(Icons.Outlined.Check, "Tick", state.activeTool == PdfAnnotationTool.CHECKMARK) { viewModel.selectTool(PdfAnnotationTool.CHECKMARK) }
+                        OverlayToolChip(Icons.Outlined.Close, "Cross", state.activeTool == PdfAnnotationTool.CROSS) { viewModel.selectTool(PdfAnnotationTool.CROSS) }
+                        OverlayToolChip(Icons.Outlined.StickyNote2, "Note", state.activeTool == PdfAnnotationTool.NOTE) { viewModel.selectTool(PdfAnnotationTool.NOTE) }
+                        OverlayToolChip(Icons.Outlined.BrandingWatermark, "Watermark", false) { viewModel.showWatermarkDialog(true) }
+                    }
+                    EditorCategory.PROTECT -> {
+                        OverlayToolChip(Icons.Outlined.VerifiedUser, "Verify", false, onVerifySignature)
+                        OverlayToolChip(Icons.Outlined.Title, "Fill Form", false) { viewModel.openAcroFormSheet() }
+                        OverlayToolChip(Icons.Outlined.AutoFixOff, "Redact", false) { viewModel.showPermanentRedactDialog(true) }
+                        OverlayToolChip(Icons.Outlined.Lock, "Protect", false) { viewModel.showProtectDialog(true) }
+                        OverlayToolChip(Icons.Outlined.LockOpen, "Unlock", false) { viewModel.showUnlockDialog(true) }
+                        OverlayToolChip(Icons.Outlined.Info, "Metadata", false) { viewModel.openMetadataDialog() }
+                    }
+                    EditorCategory.TOOLS -> {
+                        OverlayToolChip(Icons.Outlined.TextFields, "OCR", false) { viewModel.openTextAndOcrSheet(autoRunOcr = true) }
+                        OverlayToolChip(Icons.Outlined.Description, "To Text", false) { viewModel.openTextAndOcrSheet(autoRunOcr = false) }
+                        OverlayToolChip(Icons.Outlined.Compress, "Compress", false) { viewModel.showCompressDialog(true) }
+                        OverlayToolChip(Icons.Outlined.Image, "To JPG", false) { viewModel.showExportImagesDialog(true) }
+                        OverlayToolChip(Icons.Outlined.Print, "Print", false) { viewModel.requestPrintCurrentPdf() }
+                    }
+                }
+            }
+        }
+
+        // 3. Fixed 56dp Bottom 5-Tab Bar: Edit | Pages | Insert | Protect | Tools (auto-hides while inline keyboard is open)
+        AnimatedVisibility(visible = !isTypingInline) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .background(OverlayBarBg)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val tabs = listOf(
+                    Triple(EditorCategory.EDIT, Icons.Outlined.Edit, "Edit"),
+                    Triple(EditorCategory.PAGES, Icons.Outlined.Layers, "Pages"),
+                    Triple(EditorCategory.INSERT, Icons.Outlined.AddCircleOutline, "Insert"),
+                    Triple(EditorCategory.PROTECT, Icons.Outlined.VerifiedUser, "Protect"),
+                    Triple(EditorCategory.TOOLS, Icons.Outlined.Build, "Tools")
+                )
+                tabs.forEach { (cat, icon, label) ->
+                    val selected = state.activeCategory == cat
+                    Column(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (selected) OverlayAccent.copy(alpha = 0.22f) else Color.Transparent)
-                            .padding(horizontal = 14.dp, vertical = 3.dp),
-                        contentAlignment = Alignment.Center
+                            .weight(1f)
+                            .height(52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { viewModel.selectCategory(cat) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = label,
-                            tint = if (selected) OverlayAccent else Color(0xFF9CA3AF),
-                            modifier = Modifier.size(24.dp)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (selected) OverlayAccent.copy(alpha = 0.22f) else Color.Transparent)
+                                .padding(horizontal = 14.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = label,
+                                tint = if (selected) OverlayAccent else Color(0xFF9CA3AF),
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = label,
+                            color = if (selected) Color.White else Color(0xFF9CA3AF),
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = label,
-                        color = if (selected) Color.White else Color(0xFF9CA3AF),
-                        fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                        softWrap = false
-                    )
                 }
             }
         }
@@ -1056,55 +1074,4 @@ internal fun ReaderEditOverlayDialogs(
             dismissButton = { TextButton(onClick = { viewModel.showExportImagesDialog(false) }) { Text("Cancel") } }
         )
     }
-
-    // 18. Adobe Acrobat Pro: Find & Replace Text Dialog
-    if (state.showFindReplaceDialog) {
-        var findTxt by remember { mutableStateOf("") }
-        var replaceTxt by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { viewModel.showFindReplaceDialog(false) },
-            title = { Text("Find & Replace Across PDF") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = findTxt, onValueChange = { findTxt = it }, label = { Text("Find exact text") }, singleLine = true)
-                    OutlinedTextField(value = replaceTxt, onValueChange = { replaceTxt = it }, label = { Text("Replace with") }, singleLine = true)
-                }
-            },
-            confirmButton = {
-                Button(enabled = findTxt.isNotBlank(), onClick = { viewModel.applyFindAndReplaceInPlace(findTxt, replaceTxt) }) {
-                    Text("Replace All")
-                }
-            },
-            dismissButton = { TextButton(onClick = { viewModel.showFindReplaceDialog(false) }) { Text("Cancel") } }
-        )
-    }
-
-    // 19. Adobe Acrobat Pro: Crop Page Margins Dialog
-    if (state.showCropMarginsDialog) {
-        var trimPct by remember { mutableStateOf(0.08f) }
-        var applyAll by remember { mutableStateOf(true) }
-        AlertDialog(
-            onDismissRequest = { viewModel.showCropMarginsDialog(false) },
-            title = { Text("Crop Page Margins") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Trim ${(trimPct * 100).toInt()}% from all four edges", fontSize = 13.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = trimPct == 0.05f, onClick = { trimPct = 0.05f }, label = { Text("5%") })
-                        FilterChip(selected = trimPct == 0.08f, onClick = { trimPct = 0.08f }, label = { Text("8%") })
-                        FilterChip(selected = trimPct == 0.12f, onClick = { trimPct = 0.12f }, label = { Text("12%") })
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = applyAll, onCheckedChange = { applyAll = it })
-                        Text("Apply to all pages", fontSize = 13.sp)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = { viewModel.applyCropMarginsInPlace(trimPct, applyAll) }) { Text("Apply Crop") }
-            },
-            dismissButton = { TextButton(onClick = { viewModel.showCropMarginsDialog(false) }) { Text("Cancel") } }
-        )
-    }
-
 }

@@ -821,15 +821,69 @@ fun PdfReaderScreen(
             exit = slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { -it } + fadeOut(tween(150)),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            ReaderEditTopBar(
-                state = editorState,
-                currentPage = state.currentPage,
-                pageCount = state.pageCount,
-                onCloseEditMode = { isEditOverlayOpen = false },
-                onUndo = { editorViewModel.undo() },
-                onRedo = { editorViewModel.redo() },
-                onSave = { saveEditedPdfLauncher.launch(editorViewModel.suggestedSaveFileName()) }
-            )
+            var signedWarningDismissed by remember(uriString) { mutableStateOf(false) }
+            Column(modifier = Modifier.fillMaxWidth()) {
+                ReaderEditTopBar(
+                    state = editorState,
+                    currentPage = state.currentPage,
+                    pageCount = state.pageCount,
+                    onCloseEditMode = { isEditOverlayOpen = false },
+                    onUndo = { editorViewModel.undo() },
+                    onRedo = { editorViewModel.redo() },
+                    onSave = { saveEditedPdfLauncher.launch(editorViewModel.suggestedSaveFileName()) }
+                )
+                // Signed-PDF Edit Warning Banner (non-destructive: warns that editing a copy may invalidate signatures)
+                if (state.detectedSignatureWidgets.isNotEmpty() && !signedWarningDismissed) {
+                    Surface(
+                        color = Color(0xEB3B2608),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Digitally signed PDF — editing a copy may invalidate signatures. Original stays untouched.",
+                                color = Color(0xFFFDE68A),
+                                fontSize = 11.5.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { signedWarningDismissed = true }) {
+                                Text("OK", color = Color(0xFFFBBF24), fontSize = 11.5.sp)
+                            }
+                        }
+                    }
+                }
+                // Scanned-Page Detection Hint with 1-tap Offline OCR
+                if (editorState.scannedPageHintVisible) {
+                    Surface(
+                        color = Color(0xEB14233C),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "This page looks scanned/image-based. Run Offline OCR to recognize text.",
+                                color = Color(0xFFBFDBFE),
+                                fontSize = 11.5.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = {
+                                editorViewModel.dismissScannedPageHint()
+                                editorViewModel.openTextAndOcrSheet(autoRunOcr = true)
+                            }) {
+                                Text("Run OCR", color = Color(0xFF60A5FA), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            TextButton(onClick = { editorViewModel.dismissScannedPageHint() }) {
+                                Text("✕", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // 3. Continuous 90Hz Right-Side Vertical Scrubber (zero page-by-page stutter!)

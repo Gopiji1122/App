@@ -85,7 +85,7 @@ fun StudioNavHost(
             )
         }
         composable(SETTINGS_ROUTE) {
-            SettingsScreen(onBack = { navController.popBackStack() })
+            SettingsScreen()
         }
         composable(
             route = READER_ROUTE,
