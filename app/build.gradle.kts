@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 57
-        versionName = "11.7.0-pro-edit-ocr-cache"
+        versionCode = 59
+        versionName = "11.8.1-pro-insert-section"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

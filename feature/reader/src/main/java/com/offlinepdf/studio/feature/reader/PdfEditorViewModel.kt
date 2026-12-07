@@ -2,6 +2,7 @@ package com.offlinepdf.studio.feature.reader
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -16,7 +17,6 @@ import com.offlinepdf.studio.core.pdf.OrganizerPageSpec
 import com.offlinepdf.studio.core.pdf.PdfCompressPreset
 import com.offlinepdf.studio.core.ocr.OcrRunResult
 import com.offlinepdf.studio.core.ocr.OcrResultCache
-import com.offlinepdf.studio.core.ocr.OcrWordBox
 import com.offlinepdf.studio.core.ocr.TesseractOcrEngine
 import com.offlinepdf.studio.core.pdf.PdfMetadataInfo
 import com.offlinepdf.studio.core.pdf.PdfSignatureInspectionItem
@@ -69,8 +69,8 @@ enum class EditorPenType(val label: String, val widthMultiplier: Float, val opac
 
 enum class EditorCategory(val label: String) {
     EDIT("Edit"),
-    PAGES("Pages"),
     INSERT("Insert"),
+    PAGES("Pages"),
     PROTECT("Protect"),
     TOOLS("Tools")
 }
@@ -156,6 +156,8 @@ data class PdfEditorUiState(
     val isEditExistingTextMode: Boolean = true,
     val pageTextBlocksByPage: Map<Int, List<ExistingPdfTextBlock>> = emptyMap(),
     val scannedPageHintVisible: Boolean = false,
+    val hasActiveWatermark: Boolean = false,
+    val watermarkImagePath: String? = null,
     val pendingShareFilePath: String? = null,
     val ocrLangStatus: OcrLanguageStatus = OcrLanguageStatus(engAvailable = false, hinAvailable = false),
     val selectedAnnotationId: String? = null,
@@ -194,6 +196,7 @@ class PdfEditorViewModel @Inject constructor(
     private var activeHandle: PdfDocumentHandle? = null
     private var sourceLocalPath: String? = null
     private var workingDraftFile: File? = null
+    private var preWatermarkBackupFile: File? = null
     private var activePassword: String? = null
     private var loadedUri: String? = null
     private var renderJob: Job? = null
@@ -1539,10 +1542,7 @@ class PdfEditorViewModel @Inject constructor(
                     is OcrRunResult.Success -> {
                         withContext(ioDispatcher) {
                             res.pages.forEach { p ->
-                                val boxes = p.words.map { w ->
-                                    OcrWordBox(w.text, w.leftNorm, w.topNorm, w.rightNorm, w.bottomNorm)
-                                }
-                                ocrResultCache.savePage(draft.absolutePath, p.pageIndex, boxes)
+                                ocrResultCache.savePageResult(draft.absolutePath, p)
                             }
                         }
                         val combined = res.pages.joinToString("\n\n") { p -> "--- Page ${p.pageIndex + 1} ---\n${p.fullText}" }
@@ -2293,6 +2293,317 @@ class PdfEditorViewModel @Inject constructor(
                 if (annot is PdfEditAnnotation.ImageStamp) annot.copy(imagePath = savedPath) else annot
             }
             _uiState.update { it.copy(statusMessage = "Image replaced cleanly") }
+        }
+    }
+
+    /**
+     * Converts finger-drawn signature strokes into a crisp transparent PNG ImageStamp layer
+     * so the user can move, resize, rotate, adjust opacity, or Apply to All Pages freely!
+     */
+    fun saveDrawnSignatureAsLayer(strokes: List<List<PdfNormPoint>>, colorArgb: Int) {
+        if (strokes.isEmpty()) return
+        saveReusableSignature(strokes)
+        viewModelScope.launch {
+            val savedPath = withContext(ioDispatcher) {
+                runCatching {
+                    val w = 720
+                    val h = 280
+                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(bmp)
+                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = colorArgb
+                        style = android.graphics.Paint.Style.STROKE
+                        strokeWidth = 9f
+                        strokeCap = android.graphics.Paint.Cap.ROUND
+                        strokeJoin = android.graphics.Paint.Join.ROUND
+                    }
+                    strokes.forEach { stroke ->
+                        if (stroke.size >= 2) {
+                            val path = android.graphics.Path()
+                            path.moveTo(stroke.first().x * w, stroke.first().y * h)
+                            for (i in 1 until stroke.size) {
+                                path.lineTo(stroke[i].x * w, stroke[i].y * h)
+                            }
+                            canvas.drawPath(path, paint)
+                        }
+                    }
+                    val dir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+                    val dest = File(dir, "drawn_sig_${System.currentTimeMillis()}.png")
+                    FileOutputStream(dest).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
+                    bmp.recycle()
+                    dest.absolutePath
+                }.getOrNull()
+            } ?: return@launch
+
+            val loadedBmp = withContext(ioDispatcher) { runCatching { BitmapFactory.decodeFile(savedPath) }.getOrNull() }
+            if (loadedBmp != null) {
+                _uiState.update { it.copy(imageBitmaps = it.imageBitmaps + (savedPath to loadedBmp)) }
+            }
+            val sigLayer = PdfEditAnnotation.ImageStamp(
+                pageIndex = _uiState.value.currentPage,
+                imagePath = savedPath,
+                leftNorm = 0.25f,
+                topNorm = 0.72f,
+                rightNorm = 0.75f,
+                bottomNorm = 0.86f
+            )
+            commitAnnotationList(_uiState.value.annotations + sigLayer)
+            _uiState.update {
+                it.copy(
+                    showSignaturePad = false,
+                    selectedAnnotationId = sigLayer.id,
+                    activeTool = PdfAnnotationTool.PAN,
+                    statusMessage = "Signature placed — drag to move, resize, or Apply to All Pages"
+                )
+            }
+        }
+    }
+
+    /**
+     * Imports a signature photo/PNG from gallery, cleans bright white background to transparent,
+     * and places it as a movable, resizable ImageStamp layer.
+     */
+    fun importSignatureImageFromUri(imageUri: Uri) {
+        viewModelScope.launch {
+            val savedPath = withContext(ioDispatcher) {
+                runCatching {
+                    val dir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+                    val dest = File(dir, "imported_sig_${System.currentTimeMillis()}.png")
+                    context.contentResolver.openInputStream(imageUri)?.use { input ->
+                        val raw = BitmapFactory.decodeStream(input) ?: return@runCatching null
+                        val maxSide = 900
+                        val scale = minOf(1f, maxSide.toFloat() / maxOf(raw.width, raw.height).coerceAtLeast(1))
+                        val scaled = if (scale < 1f) {
+                            Bitmap.createScaledBitmap(raw, (raw.width * scale).toInt().coerceAtLeast(1), (raw.height * scale).toInt().coerceAtLeast(1), true)
+                        } else raw.copy(Bitmap.Config.ARGB_8888, true)
+                        if (scaled !== raw) raw.recycle()
+                        val argb = scaled.copy(Bitmap.Config.ARGB_8888, true)
+                        if (argb !== scaled) scaled.recycle()
+                        val pixels = IntArray(argb.width * argb.height)
+                        argb.getPixels(pixels, 0, argb.width, 0, 0, argb.width, argb.height)
+                        for (i in pixels.indices) {
+                            val c = pixels[i]
+                            val r = Color.red(c); val g = Color.green(c); val b = Color.blue(c)
+                            if (r > 232 && g > 232 && b > 232) {
+                                pixels[i] = Color.TRANSPARENT
+                            }
+                        }
+                        argb.setPixels(pixels, 0, argb.width, 0, 0, argb.width, argb.height)
+                        FileOutputStream(dest).use { out -> argb.compress(Bitmap.CompressFormat.PNG, 100, out) }
+                        argb.recycle()
+                    } ?: return@runCatching null
+                    dest.absolutePath
+                }.getOrNull()
+            } ?: run {
+                _uiState.update { it.copy(errorMessage = "Could not import signature image.") }
+                return@launch
+            }
+            val loadedBmp = withContext(ioDispatcher) { runCatching { BitmapFactory.decodeFile(savedPath) }.getOrNull() }
+            if (loadedBmp != null) {
+                _uiState.update { it.copy(imageBitmaps = it.imageBitmaps + (savedPath to loadedBmp)) }
+            }
+            val sigLayer = PdfEditAnnotation.ImageStamp(
+                pageIndex = _uiState.value.currentPage,
+                imagePath = savedPath,
+                leftNorm = 0.25f,
+                topNorm = 0.72f,
+                rightNorm = 0.75f,
+                bottomNorm = 0.86f
+            )
+            commitAnnotationList(_uiState.value.annotations + sigLayer)
+            _uiState.update {
+                it.copy(
+                    showSignaturePad = false,
+                    selectedAnnotationId = sigLayer.id,
+                    activeTool = PdfAnnotationTool.PAN,
+                    statusMessage = "Signature imported — drag to move or Apply to All Pages"
+                )
+            }
+        }
+    }
+
+    fun fitSelectedImageToWidth() {
+        updateSelectedAnnotation { annot ->
+            if (annot is PdfEditAnnotation.ImageStamp) {
+                val curW = (annot.rightNorm - annot.leftNorm).coerceAtLeast(0.05f)
+                val curH = (annot.bottomNorm - annot.topNorm).coerceAtLeast(0.05f)
+                val newW = 0.88f
+                val newH = (curH * (newW / curW)).coerceIn(0.08f, 0.85f)
+                val cy = ((annot.topNorm + annot.bottomNorm) / 2f).coerceIn(newH / 2f, 1f - newH / 2f)
+                annot.copy(leftNorm = 0.06f, rightNorm = 0.94f, topNorm = cy - newH / 2f, bottomNorm = cy + newH / 2f)
+            } else annot
+        }
+    }
+
+    fun applySelectedImageToAllPages() {
+        val sel = _uiState.value.selectedAnnotation as? PdfEditAnnotation.ImageStamp ?: return
+        val total = _uiState.value.pageCount
+        if (total <= 1) {
+            _uiState.update { it.copy(statusMessage = "Applied on Page 1") }
+            return
+        }
+        val clones = (0 until total)
+            .filter { it != sel.pageIndex }
+            .map { pIdx -> sel.copy(id = UUID.randomUUID().toString(), pageIndex = pIdx) }
+        commitAnnotationList(_uiState.value.annotations + clones)
+        _uiState.update { it.copy(statusMessage = "Applied cleanly to all $total pages!") }
+    }
+
+    fun updateStickyNoteText(noteId: String, newText: String) {
+        val clean = newText.trim()
+        if (clean.isEmpty()) {
+            deleteAnnotationById(noteId)
+            return
+        }
+        val updated = _uiState.value.annotations.map { annot ->
+            if (annot.id == noteId && annot is PdfEditAnnotation.StickyNote) annot.copy(text = clean) else annot
+        }
+        commitAnnotationList(updated)
+        _uiState.update { it.copy(activeStickyNote = null, statusMessage = "Note updated") }
+    }
+
+    fun pickWatermarkImageFromUri(imageUri: Uri) {
+        viewModelScope.launch {
+            val savedPath = withContext(ioDispatcher) {
+                runCatching {
+                    val dir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+                    val dest = File(dir, "wm_img_${System.currentTimeMillis()}.png")
+                    context.contentResolver.openInputStream(imageUri)?.use { input ->
+                        val bmp = BitmapFactory.decodeStream(input) ?: return@runCatching null
+                        try {
+                            FileOutputStream(dest).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 95, out) }
+                        } finally {
+                            bmp.recycle()
+                        }
+                    } ?: return@runCatching null
+                    dest.absolutePath
+                }.getOrNull()
+            }
+            if (savedPath != null) {
+                _uiState.update { it.copy(watermarkImagePath = savedPath, statusMessage = "Watermark image selected") }
+            }
+        }
+    }
+
+    private fun parseTargetPages(scopeMode: Int, customRange: String, currentPage: Int, totalPages: Int): Set<Int>? {
+        return when (scopeMode) {
+            1 -> setOf(currentPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0)))
+            2 -> {
+                val parsed = mutableSetOf<Int>()
+                customRange.split(",").forEach { part ->
+                    val seg = part.trim()
+                    if (seg.contains("-")) {
+                        val bounds = seg.split("-")
+                        val a = bounds.getOrNull(0)?.trim()?.toIntOrNull()
+                        val b = bounds.getOrNull(1)?.trim()?.toIntOrNull()
+                        if (a != null && b != null) {
+                            for (p in minOf(a, b)..maxOf(a, b)) {
+                                if (p in 1..totalPages) parsed.add(p - 1)
+                            }
+                        }
+                    } else {
+                        val p = seg.toIntOrNull()
+                        if (p != null && p in 1..totalPages) parsed.add(p - 1)
+                    }
+                }
+                parsed.ifEmpty { null }
+            }
+            else -> null
+        }
+    }
+
+    fun applyAdvancedWatermarkInPlace(
+        text: String,
+        colorArgb: Int,
+        alphaPct: Int,
+        fontScale: Float,
+        fontFamily: String,
+        scopeMode: Int,
+        customRange: String
+    ) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Applying watermark...", showWatermarkDialog = false) }
+            flushPendingAnnotationsIntoDraft()
+            val backup = preWatermarkBackupFile ?: File(context.cacheDir, "pre_wm_${System.currentTimeMillis()}.pdf").also {
+                withContext(ioDispatcher) { draft.copyTo(it, overwrite = true) }
+                preWatermarkBackupFile = it
+            }
+            val sourceForWm = if (backup.exists()) backup.absolutePath else draft.absolutePath
+            val tmp = File(context.cacheDir, "wm_out_${System.currentTimeMillis()}.pdf")
+            val targetPages = parseTargetPages(scopeMode, customRange, _uiState.value.currentPage, _uiState.value.pageCount)
+            val res = toolsEngine.addTextWatermark(
+                sourcePath = sourceForWm,
+                watermarkText = text,
+                colorArgb = colorArgb,
+                alphaPercent = alphaPct,
+                outputPath = tmp.absolutePath,
+                password = activePassword,
+                targetPages = targetPages,
+                fontScale = fontScale,
+                fontFamily = fontFamily
+            )
+            if (res.isSuccess && tmp.exists()) {
+                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                _uiState.update { it.copy(hasActiveWatermark = true) }
+                reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "Watermark applied")
+            } else {
+                runCatching { tmp.delete() }
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Watermark failed.") }
+            }
+        }
+    }
+
+    fun applyImageWatermarkInPlace(
+        alphaPct: Int,
+        scaleFraction: Float,
+        scopeMode: Int,
+        customRange: String
+    ) {
+        val draft = workingDraftFile ?: return
+        val imgPath = _uiState.value.watermarkImagePath ?: run {
+            _uiState.update { it.copy(errorMessage = "Choose a PNG/image first.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Applying image watermark...", showWatermarkDialog = false) }
+            flushPendingAnnotationsIntoDraft()
+            val backup = preWatermarkBackupFile ?: File(context.cacheDir, "pre_wm_${System.currentTimeMillis()}.pdf").also {
+                withContext(ioDispatcher) { draft.copyTo(it, overwrite = true) }
+                preWatermarkBackupFile = it
+            }
+            val sourceForWm = if (backup.exists()) backup.absolutePath else draft.absolutePath
+            val tmp = File(context.cacheDir, "wm_img_out_${System.currentTimeMillis()}.pdf")
+            val targetPages = parseTargetPages(scopeMode, customRange, _uiState.value.currentPage, _uiState.value.pageCount)
+            val res = toolsEngine.addImageWatermark(
+                sourcePath = sourceForWm,
+                imagePath = imgPath,
+                alphaPercent = alphaPct,
+                scaleFraction = scaleFraction,
+                outputPath = tmp.absolutePath,
+                password = activePassword,
+                targetPages = targetPages
+            )
+            if (res.isSuccess && tmp.exists()) {
+                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                _uiState.update { it.copy(hasActiveWatermark = true) }
+                reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "Image watermark applied")
+            } else {
+                runCatching { tmp.delete() }
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Image watermark failed.") }
+            }
+        }
+    }
+
+    fun removeWatermarkInPlace() {
+        val draft = workingDraftFile ?: return
+        val backup = preWatermarkBackupFile ?: return
+        if (!backup.exists()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Removing watermark...", showWatermarkDialog = false) }
+            withContext(ioDispatcher) { backup.copyTo(draft, overwrite = true) }
+            _uiState.update { it.copy(hasActiveWatermark = false) }
+            reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "Watermark deleted cleanly")
         }
     }
 

@@ -33,16 +33,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.AutoFixOff
 import androidx.compose.material.icons.outlined.BorderColor
 import androidx.compose.material.icons.outlined.BrandingWatermark
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Circle
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.CropSquare
@@ -56,7 +52,6 @@ import androidx.compose.material.icons.outlined.FormatUnderlined
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.HorizontalRule
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
@@ -279,6 +274,14 @@ internal fun ReaderEditBottomDock(
 ) {
     val isTypingInline = state.inlineEditingTextId != null
     var activePenGroup by remember { mutableStateOf(PenOptionGroup.NONE) }
+    var showShapePicker by remember { mutableStateOf(false) }
+
+    val shapeTools = setOf(
+        PdfAnnotationTool.ARROW, PdfAnnotationTool.LINE,
+        PdfAnnotationTool.RECTANGLE, PdfAnnotationTool.CIRCLE,
+        PdfAnnotationTool.CHECKMARK, PdfAnnotationTool.CROSS
+    )
+    val isShapeActive = showShapePicker || state.activeTool in shapeTools
 
     Column(
         modifier = Modifier
@@ -287,219 +290,286 @@ internal fun ReaderEditBottomDock(
             .imePadding()
             .navigationBarsPadding()
     ) {
-        // 1. Contextual Property / Options Bar (Selected Text/Image formatting OR Pen Type|Size|Color OR Color Palette)
-        val selObj = state.selectedAnnotation
-        var showAlignRow by remember { mutableStateOf(false) }
-        val hasSelectedFormatObj = selObj is PdfEditAnnotation.FreeText || selObj is PdfEditAnnotation.ImageStamp
-        val isPenActive = state.activeTool == PdfAnnotationTool.PEN
-        val showStandardOptions = !isPenActive && state.activeTool != PdfAnnotationTool.PAN && state.activeTool != PdfAnnotationTool.ERASER
-
-        AnimatedVisibility(
-            visible = hasSelectedFormatObj || isPenActive || showStandardOptions,
-            enter = slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(180)),
-            exit = slideOutVertically(tween(150)) { it / 2 } + fadeOut(tween(150))
-        ) {
+        // 1. KEYBOARD-ATTACHED FULL ADOBE TEXT BAR (when typing directly on page — hides 5-tab bar!)
+        if (isTypingInline) {
+            val activeText = state.annotations.firstOrNull { it.id == state.inlineEditingTextId } as? PdfEditAnnotation.FreeText
+            var showAlignSub by remember { mutableStateOf(false) }
+            var showColorSub by remember { mutableStateOf(false) }
+            val textPalette = listOf(
+                android.graphics.Color.parseColor("#111827"),
+                android.graphics.Color.parseColor("#FF5252"),
+                android.graphics.Color.parseColor("#2B84F6"),
+                android.graphics.Color.parseColor("#16A34A"),
+                android.graphics.Color.parseColor("#EA580C"),
+                android.graphics.Color.parseColor("#9333EA"),
+                android.graphics.Color.parseColor("#EAB308")
+            )
             Column(modifier = Modifier.fillMaxWidth().background(OverlayOptionsBg)) {
-                // Selected Text or Image Layer Formatting Bar
-                if (hasSelectedFormatObj) {
-                    if (selObj is PdfEditAnnotation.FreeText && showAlignRow) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
-                        ) {
-                            OverlayMiniPill("Left", selObj.alignment == 0) { viewModel.setSelectedTextAlignment(0) }
-                            OverlayMiniPill("Center", selObj.alignment == 1) { viewModel.setSelectedTextAlignment(1) }
-                            OverlayMiniPill("Right", selObj.alignment == 2) { viewModel.setSelectedTextAlignment(2) }
-                        }
-                    }
+                if (activeText != null && showAlignSub) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
                     ) {
-                        if (selObj is PdfEditAnnotation.FreeText) {
-                            OverlayMiniPill("Edit", true) { viewModel.startInlineEditOnAnnotation(selObj.id) }
-                            OverlayMiniPill("B", selObj.isBold) { viewModel.toggleSelectedTextBold() }
-                            OverlayMiniPill("I", selObj.isItalic) { viewModel.toggleSelectedTextItalic() }
-                            OverlayMiniPill("U", selObj.isUnderline) { viewModel.toggleSelectedTextUnderline() }
-                            OverlayMiniPill("A-", false) { viewModel.adjustSelectedTextFontSize(-2f) }
-                            OverlayMiniPill("${selObj.fontSizePt.toInt()}pt", false) { viewModel.adjustSelectedTextFontSize(2f) }
-                            OverlayMiniPill("A+", false) { viewModel.adjustSelectedTextFontSize(2f) }
-                            OverlayMiniPill("Ag: ${selObj.fontFamily}", false) { viewModel.cycleSelectedTextFontFamily() }
-                            OverlayMiniPill("Align", showAlignRow) { showAlignRow = !showAlignRow }
-                        } else if (selObj is PdfEditAnnotation.ImageStamp) {
-                            OverlayMiniPill("Replace", true) { onReplaceImage() }
-                            OverlayMiniPill("↺ -90°", false) { viewModel.rotateSelectedObject(-90f) }
-                            OverlayMiniPill("↻ +90°", false) { viewModel.rotateSelectedObject(90f) }
-                            OverlayMiniPill("100%", selObj.opacity >= 0.95f) { viewModel.setSelectedObjectOpacity(1.0f) }
-                            OverlayMiniPill("70%", selObj.opacity in 0.6f..0.85f) { viewModel.setSelectedObjectOpacity(0.70f) }
-                            OverlayMiniPill("40%", selObj.opacity < 0.6f) { viewModel.setSelectedObjectOpacity(0.40f) }
-                        }
-                        OverlayMiniPill("Duplicate", false) { viewModel.duplicateSelectedObject() }
-                        OverlayMiniPill("Delete", false, isDanger = true) { viewModel.deleteSelectedObject() }
+                        OverlayMiniPill("Left", activeText.alignment == 0) { viewModel.setSelectedTextAlignment(0) }
+                        OverlayMiniPill("Center", activeText.alignment == 1) { viewModel.setSelectedTextAlignment(1) }
+                        OverlayMiniPill("Right", activeText.alignment == 2) { viewModel.setSelectedTextAlignment(2) }
                     }
                 }
-
-                // Pen Expandable 3-Option Sub-Menu: Type | Size | Color (slides siblings smoothly when expanded!)
-                if (isPenActive) {
-                    val penPalette = listOf(
-                        android.graphics.Color.parseColor("#111827"),
-                        android.graphics.Color.parseColor("#FF5252"),
-                        android.graphics.Color.parseColor("#2B84F6"),
-                        android.graphics.Color.parseColor("#4CAF50"),
-                        android.graphics.Color.parseColor("#FFEB3B"),
-                        android.graphics.Color.parseColor("#FF9800"),
-                        android.graphics.Color.parseColor("#9C27B0")
-                    )
+                if (showColorSub) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
                     ) {
-                        // 1. TYPE Pill + expandable Pencil | Pen | Marker | Brush
-                        OverlayMiniPill(
-                            label = "Type: ${state.activePenType.label}",
-                            active = activePenGroup == PenOptionGroup.TYPE
-                        ) {
-                            activePenGroup = if (activePenGroup == PenOptionGroup.TYPE) PenOptionGroup.NONE else PenOptionGroup.TYPE
-                        }
-                        AnimatedVisibility(visible = activePenGroup == PenOptionGroup.TYPE) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                EditorPenType.entries.forEach { pType ->
-                                    OverlayMiniPill(
-                                        label = pType.label,
-                                        active = state.activePenType == pType
-                                    ) {
-                                        viewModel.selectPenType(pType)
-                                    }
-                                }
-                            }
-                        }
-
-                        // 2. SIZE Pill + expandable S | M | L | XL
-                        OverlayMiniPill(
-                            label = "Size",
-                            active = activePenGroup == PenOptionGroup.SIZE
-                        ) {
-                            activePenGroup = if (activePenGroup == PenOptionGroup.SIZE) PenOptionGroup.NONE else PenOptionGroup.SIZE
-                        }
-                        AnimatedVisibility(visible = activePenGroup == PenOptionGroup.SIZE) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                listOf("S" to 1.5f, "M" to 3.0f, "L" to 5.5f, "XL" to 8.0f).forEach { (lbl, w) ->
-                                    OverlayMiniPill(
-                                        label = lbl,
-                                        active = kotlin.math.abs(state.strokeWidthPt - w) < 0.6f
-                                    ) {
-                                        viewModel.setStrokeWidth(w)
-                                    }
-                                }
-                            }
-                        }
-
-                        // 3. COLOR Pill + expandable 7 color dots
-                        OverlayMiniPill(
-                            label = "Color",
-                            active = activePenGroup == PenOptionGroup.COLOR
-                        ) {
-                            activePenGroup = if (activePenGroup == PenOptionGroup.COLOR) PenOptionGroup.NONE else PenOptionGroup.COLOR
-                        }
-                        AnimatedVisibility(visible = activePenGroup == PenOptionGroup.COLOR) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                penPalette.forEach { argb ->
-                                    val sel = state.activeColorArgb == argb
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(argb))
-                                            .border(if (sel) 2.5.dp else 1.dp, if (sel) Color.White else Color(0xFF64748B), CircleShape)
-                                            .clickable { viewModel.selectColor(argb) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Standard Color / Size Bar for Highlight, Underline, Strike, Shapes, Text, Signature
-                if (showStandardOptions) {
-                    val palette = listOf(
-                        android.graphics.Color.parseColor("#FFEB3B"),
-                        android.graphics.Color.parseColor("#FF5252"),
-                        android.graphics.Color.parseColor("#2B84F6"),
-                        android.graphics.Color.parseColor("#4CAF50"),
-                        android.graphics.Color.parseColor("#FF9800"),
-                        android.graphics.Color.parseColor("#9C27B0"),
-                        android.graphics.Color.parseColor("#111827")
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        palette.forEach { argb ->
-                            val sel = state.activeColorArgb == argb
+                        textPalette.forEach { argb ->
+                            val sel = (activeText?.colorArgb ?: state.activeColorArgb) == argb
                             Box(
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .size(28.dp)
                                     .clip(CircleShape)
                                     .background(Color(argb))
                                     .border(if (sel) 2.5.dp else 1.dp, if (sel) Color.White else Color(0xFF64748B), CircleShape)
                                     .clickable { viewModel.selectColor(argb) }
                             )
                         }
-                        if (state.activeTool in setOf(PdfAnnotationTool.RECTANGLE, PdfAnnotationTool.CIRCLE, PdfAnnotationTool.LINE, PdfAnnotationTool.ARROW, PdfAnnotationTool.REDACT)) {
-                            Spacer(Modifier.width(4.dp))
-                            listOf("S" to 1.8f, "M" to 3.0f, "L" to 5.2f).forEach { (lbl, w) ->
-                                val sel = kotlin.math.abs(state.strokeWidthPt - w) < 0.5f
-                                Surface(
-                                    onClick = { viewModel.setStrokeWidth(w) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (sel) OverlayAccent else Color(0xFF282A32)
-                                ) {
-                                    Text(lbl, color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-                                }
-                            }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (activeText != null) {
+                            OverlayMiniPill("B", activeText.isBold) { viewModel.toggleSelectedTextBold() }
+                            OverlayMiniPill("I", activeText.isItalic) { viewModel.toggleSelectedTextItalic() }
+                            OverlayMiniPill("U", activeText.isUnderline) { viewModel.toggleSelectedTextUnderline() }
+                            OverlayMiniPill("A-", false) { viewModel.adjustSelectedTextFontSize(-2f) }
+                            OverlayMiniPill("${activeText.fontSizePt.toInt()}pt", false) { viewModel.adjustSelectedTextFontSize(2f) }
+                            OverlayMiniPill("A+", false) { viewModel.adjustSelectedTextFontSize(2f) }
+                            OverlayMiniPill(activeText.fontFamily, false) { viewModel.cycleSelectedTextFontFamily() }
+                            OverlayMiniPill("Color", showColorSub) { showColorSub = !showColorSub; showAlignSub = false }
+                            OverlayMiniPill("Align", showAlignSub) { showAlignSub = !showAlignSub; showColorSub = false }
+                            OverlayMiniPill(if (activeText.bgColorArgb == 0) "BG: Off" else "BG: On", activeText.bgColorArgb != 0) { viewModel.cycleSelectedTextBg() }
                         }
-                        if (state.activeTool in setOf(PdfAnnotationTool.TEXT, PdfAnnotationTool.FILL_TEXT)) {
-                            Spacer(Modifier.width(4.dp))
-                            listOf("A-" to 11f, "A" to 14f, "A+" to 20f).forEach { (lbl, sz) ->
-                                val sel = kotlin.math.abs(state.fontSizePt - sz) < 1f
-                                Surface(
-                                    onClick = { viewModel.setFontSize(sz) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (sel) OverlayAccent else Color(0xFF282A32)
-                                ) {
-                                    Text(lbl, color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-                                }
-                            }
-                        }
-                        if (state.activeTool == PdfAnnotationTool.SIGNATURE) {
-                            Spacer(Modifier.width(4.dp))
-                            Surface(
-                                onClick = { viewModel.openSignaturePad(true) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFF282A32)
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        onClick = { viewModel.finishInlineTextEdit() },
+                        shape = RoundedCornerShape(10.dp),
+                        color = OverlayAccent
+                    ) {
+                        Text(
+                            text = "Done ✓",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. CONTEXTUAL OPTIONS BAR (Selected Layer / Pen Type|Size|Color / Shape Picker / Color Palette)
+        if (!isTypingInline) {
+            val selObj = state.selectedAnnotation
+            var showAlignRow by remember { mutableStateOf(false) }
+            val hasSelectedFormatObj = selObj is PdfEditAnnotation.FreeText || selObj is PdfEditAnnotation.ImageStamp
+            val isPenActive = state.activeTool == PdfAnnotationTool.PEN
+            val showStandardOptions = !isPenActive && state.activeTool != PdfAnnotationTool.PAN && state.activeTool != PdfAnnotationTool.ERASER
+
+            AnimatedVisibility(
+                visible = hasSelectedFormatObj || isPenActive || isShapeActive || showStandardOptions,
+                enter = slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(180)),
+                exit = slideOutVertically(tween(150)) { it / 2 } + fadeOut(tween(150))
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().background(OverlayOptionsBg)) {
+                    // Selected Text / Image / Sign Layer Bar
+                    if (hasSelectedFormatObj) {
+                        if (selObj is PdfEditAnnotation.FreeText && showAlignRow) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
                             ) {
-                                Text(
-                                    text = if (state.hasSavedSignature) "Change Sign" else "Draw Sign",
-                                    color = OverlayAccent,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                OverlayMiniPill("Left", selObj.alignment == 0) { viewModel.setSelectedTextAlignment(0) }
+                                OverlayMiniPill("Center", selObj.alignment == 1) { viewModel.setSelectedTextAlignment(1) }
+                                OverlayMiniPill("Right", selObj.alignment == 2) { viewModel.setSelectedTextAlignment(2) }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (selObj is PdfEditAnnotation.FreeText) {
+                                OverlayMiniPill("Edit", true) { viewModel.startInlineEditOnAnnotation(selObj.id) }
+                                OverlayMiniPill("B", selObj.isBold) { viewModel.toggleSelectedTextBold() }
+                                OverlayMiniPill("I", selObj.isItalic) { viewModel.toggleSelectedTextItalic() }
+                                OverlayMiniPill("U", selObj.isUnderline) { viewModel.toggleSelectedTextUnderline() }
+                                OverlayMiniPill("A-", false) { viewModel.adjustSelectedTextFontSize(-2f) }
+                                OverlayMiniPill("${selObj.fontSizePt.toInt()}pt", false) { viewModel.adjustSelectedTextFontSize(2f) }
+                                OverlayMiniPill("A+", false) { viewModel.adjustSelectedTextFontSize(2f) }
+                                OverlayMiniPill("Ag: ${selObj.fontFamily}", false) { viewModel.cycleSelectedTextFontFamily() }
+                                OverlayMiniPill("Align", showAlignRow) { showAlignRow = !showAlignRow }
+                                OverlayMiniPill(if (selObj.bgColorArgb == 0) "BG: Off" else "BG: On", selObj.bgColorArgb != 0) { viewModel.cycleSelectedTextBg() }
+                            } else if (selObj is PdfEditAnnotation.ImageStamp) {
+                                OverlayMiniPill("Replace", true) { onReplaceImage() }
+                                OverlayMiniPill("↺ -90°", false) { viewModel.rotateSelectedObject(-90f) }
+                                OverlayMiniPill("↻ +90°", false) { viewModel.rotateSelectedObject(90f) }
+                                OverlayMiniPill("Fit Width", false) { viewModel.fitSelectedImageToWidth() }
+                                OverlayMiniPill("All Pages", false) { viewModel.applySelectedImageToAllPages() }
+                                OverlayMiniPill("100%", selObj.opacity >= 0.90f) { viewModel.setSelectedObjectOpacity(1.0f) }
+                                OverlayMiniPill("75%", selObj.opacity in 0.65f..0.89f) { viewModel.setSelectedObjectOpacity(0.75f) }
+                                OverlayMiniPill("50%", selObj.opacity in 0.38f..0.64f) { viewModel.setSelectedObjectOpacity(0.50f) }
+                                OverlayMiniPill("25%", selObj.opacity < 0.38f) { viewModel.setSelectedObjectOpacity(0.25f) }
+                            }
+                            OverlayMiniPill("Duplicate", false) { viewModel.duplicateSelectedObject() }
+                            OverlayMiniPill("Delete", false, isDanger = true) { viewModel.deleteSelectedObject() }
+                        }
+                    }
+
+                    // Shape Sub-Menu Picker (Arrow | Line | Box | Circle | Tick | Cross)
+                    if (isShapeActive) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                Triple(PdfAnnotationTool.ARROW, "↗ Arrow", true),
+                                Triple(PdfAnnotationTool.LINE, "╱ Line", true),
+                                Triple(PdfAnnotationTool.RECTANGLE, "▢ Box", true),
+                                Triple(PdfAnnotationTool.CIRCLE, "◯ Circle", true),
+                                Triple(PdfAnnotationTool.CHECKMARK, "✓ Tick", true),
+                                Triple(PdfAnnotationTool.CROSS, "✕ Cross", true)
+                            ).forEach { (tool, lbl, _) ->
+                                OverlayMiniPill(lbl, state.activeTool == tool) {
+                                    viewModel.selectTool(tool)
+                                }
+                            }
+                        }
+                    }
+
+                    // Pen Expandable 3-Option Sub-Menu: Type | Size | Color
+                    if (isPenActive) {
+                        val penPalette = listOf(
+                            android.graphics.Color.parseColor("#111827"),
+                            android.graphics.Color.parseColor("#FF5252"),
+                            android.graphics.Color.parseColor("#2B84F6"),
+                            android.graphics.Color.parseColor("#4CAF50"),
+                            android.graphics.Color.parseColor("#FFEB3B"),
+                            android.graphics.Color.parseColor("#FF9800"),
+                            android.graphics.Color.parseColor("#9C27B0")
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OverlayMiniPill("Type: ${state.activePenType.label}", activePenGroup == PenOptionGroup.TYPE) {
+                                activePenGroup = if (activePenGroup == PenOptionGroup.TYPE) PenOptionGroup.NONE else PenOptionGroup.TYPE
+                            }
+                            AnimatedVisibility(visible = activePenGroup == PenOptionGroup.TYPE) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    EditorPenType.entries.forEach { pType ->
+                                        OverlayMiniPill(pType.label, state.activePenType == pType) { viewModel.selectPenType(pType) }
+                                    }
+                                }
+                            }
+                            OverlayMiniPill("Size", activePenGroup == PenOptionGroup.SIZE) {
+                                activePenGroup = if (activePenGroup == PenOptionGroup.SIZE) PenOptionGroup.NONE else PenOptionGroup.SIZE
+                            }
+                            AnimatedVisibility(visible = activePenGroup == PenOptionGroup.SIZE) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    listOf("S" to 1.5f, "M" to 3.0f, "L" to 5.5f, "XL" to 8.0f).forEach { (lbl, w) ->
+                                        OverlayMiniPill(lbl, kotlin.math.abs(state.strokeWidthPt - w) < 0.6f) { viewModel.setStrokeWidth(w) }
+                                    }
+                                }
+                            }
+                            OverlayMiniPill("Color", activePenGroup == PenOptionGroup.COLOR) {
+                                activePenGroup = if (activePenGroup == PenOptionGroup.COLOR) PenOptionGroup.NONE else PenOptionGroup.COLOR
+                            }
+                            AnimatedVisibility(visible = activePenGroup == PenOptionGroup.COLOR) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    penPalette.forEach { argb ->
+                                        val sel = state.activeColorArgb == argb
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(argb))
+                                                .border(if (sel) 2.5.dp else 1.dp, if (sel) Color.White else Color(0xFF64748B), CircleShape)
+                                                .clickable { viewModel.selectColor(argb) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Standard Color / Stroke Bar for Highlight, Underline, Strike, Shapes, Text
+                    if (showStandardOptions) {
+                        val palette = listOf(
+                            android.graphics.Color.parseColor("#FFEB3B"),
+                            android.graphics.Color.parseColor("#FF5252"),
+                            android.graphics.Color.parseColor("#2B84F6"),
+                            android.graphics.Color.parseColor("#4CAF50"),
+                            android.graphics.Color.parseColor("#FF9800"),
+                            android.graphics.Color.parseColor("#9C27B0"),
+                            android.graphics.Color.parseColor("#111827")
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            palette.forEach { argb ->
+                                val sel = state.activeColorArgb == argb
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(argb))
+                                        .border(if (sel) 2.5.dp else 1.dp, if (sel) Color.White else Color(0xFF64748B), CircleShape)
+                                        .clickable { viewModel.selectColor(argb) }
                                 )
+                            }
+                            if (state.activeTool in setOf(PdfAnnotationTool.RECTANGLE, PdfAnnotationTool.CIRCLE, PdfAnnotationTool.LINE, PdfAnnotationTool.ARROW, PdfAnnotationTool.REDACT)) {
+                                Spacer(Modifier.width(4.dp))
+                                listOf("S" to 1.8f, "M" to 3.0f, "L" to 5.2f).forEach { (lbl, w) ->
+                                    val sel = kotlin.math.abs(state.strokeWidthPt - w) < 0.5f
+                                    Surface(
+                                        onClick = { viewModel.setStrokeWidth(w) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (sel) OverlayAccent else Color(0xFF282A32)
+                                    ) {
+                                        Text(lbl, color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                                    }
+                                }
                             }
                         }
                     }
@@ -507,35 +577,7 @@ internal fun ReaderEditBottomDock(
             }
         }
 
-        // Compact Done Bar while inline keyboard is open
-        if (isTypingInline) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(46.dp)
-                    .background(OverlayBarBg)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Typing directly on page", color = Color(0xFF9CA3AF), fontSize = 12.sp)
-                Surface(
-                    onClick = { viewModel.finishInlineTextEdit() },
-                    shape = RoundedCornerShape(10.dp),
-                    color = OverlayAccent
-                ) {
-                    Text(
-                        text = "Done",
-                        color = Color.White,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                    )
-                }
-            }
-        }
-
-        // 2. 72dp Horizontally Scrollable Sub-Menu Tool Strip (auto-hides while inline keyboard is open)
+        // 3. 72dp Horizontally Scrollable Sub-Menu Tool Strip (auto-hides while keyboard is open)
         AnimatedVisibility(visible = !isTypingInline) {
             Row(
                 modifier = Modifier
@@ -548,71 +590,93 @@ internal fun ReaderEditBottomDock(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 when (state.activeCategory) {
-                    // Clean 5-Tool Edit Sub-Menu: Highlight | Underline | Strike | Pen | Eraser
-                    // (Native PDF text & image boxes are auto-detected automatically in Edit mode!)
                     EditorCategory.EDIT -> {
                         OverlayToolChip(Icons.Outlined.BorderColor, "Highlight", state.activeTool == PdfAnnotationTool.HIGHLIGHT) {
-                            activePenGroup = PenOptionGroup.NONE
+                            showShapePicker = false; activePenGroup = PenOptionGroup.NONE
                             viewModel.selectTool(PdfAnnotationTool.HIGHLIGHT)
                         }
                         OverlayToolChip(Icons.Outlined.FormatUnderlined, "Underline", state.activeTool == PdfAnnotationTool.UNDERLINE) {
-                            activePenGroup = PenOptionGroup.NONE
+                            showShapePicker = false; activePenGroup = PenOptionGroup.NONE
                             viewModel.selectTool(PdfAnnotationTool.UNDERLINE)
                         }
                         OverlayToolChip(Icons.Outlined.StrikethroughS, "Strike", state.activeTool == PdfAnnotationTool.STRIKETHROUGH) {
-                            activePenGroup = PenOptionGroup.NONE
+                            showShapePicker = false; activePenGroup = PenOptionGroup.NONE
                             viewModel.selectTool(PdfAnnotationTool.STRIKETHROUGH)
                         }
                         OverlayToolChip(Icons.Outlined.Draw, "Pen", state.activeTool == PdfAnnotationTool.PEN) {
-                            activePenGroup = PenOptionGroup.NONE
+                            showShapePicker = false; activePenGroup = PenOptionGroup.NONE
                             viewModel.selectTool(PdfAnnotationTool.PEN)
                         }
                         OverlayToolChip(Icons.Outlined.AutoFixOff, "Eraser", state.activeTool == PdfAnnotationTool.ERASER) {
-                            activePenGroup = PenOptionGroup.NONE
+                            showShapePicker = false; activePenGroup = PenOptionGroup.NONE
                             viewModel.selectTool(PdfAnnotationTool.ERASER)
                         }
                     }
-                    EditorCategory.PAGES -> {
-                        OverlayToolChip(Icons.Outlined.GridView, "Organize", false) { viewModel.openPagesOrganizer() }
-                        OverlayToolChip(Icons.Outlined.NoteAdd, "Blank", false) { viewModel.appendBlankPageToDraft() }
-                        OverlayToolChip(Icons.Outlined.Layers, "Merge", false, onPickMergePdf)
-                        OverlayToolChip(Icons.Outlined.ContentCut, "Split", false) { viewModel.showSplitDialog(true) }
-                        OverlayToolChip(Icons.Outlined.FormatListNumbered, "Page Nos", false) { viewModel.showPageNumbersDialog(true) }
-                    }
+                    // Exact 7-Tool Insert Sub-Menu: Text | Image | Shape | Sign | Date | Note | Watermark
                     EditorCategory.INSERT -> {
-                        OverlayToolChip(Icons.Outlined.TextFields, "Text", state.activeTool == PdfAnnotationTool.TEXT) { viewModel.selectTool(PdfAnnotationTool.TEXT) }
-                        OverlayToolChip(Icons.Outlined.Image, "Image", false, onPickImage)
-                        OverlayToolChip(Icons.Outlined.Gesture, "Sign", state.activeTool == PdfAnnotationTool.SIGNATURE) { viewModel.selectTool(PdfAnnotationTool.SIGNATURE) }
-                        OverlayToolChip(Icons.Outlined.DateRange, "Date", false) { viewModel.insertTodayDateStamp() }
-                        OverlayToolChip(Icons.Outlined.Check, "Tick", state.activeTool == PdfAnnotationTool.CHECKMARK) { viewModel.selectTool(PdfAnnotationTool.CHECKMARK) }
-                        OverlayToolChip(Icons.Outlined.Close, "Cross", state.activeTool == PdfAnnotationTool.CROSS) { viewModel.selectTool(PdfAnnotationTool.CROSS) }
-                        OverlayToolChip(Icons.AutoMirrored.Outlined.ArrowForward, "Arrow", state.activeTool == PdfAnnotationTool.ARROW) { viewModel.selectTool(PdfAnnotationTool.ARROW) }
-                        OverlayToolChip(Icons.Outlined.HorizontalRule, "Line", state.activeTool == PdfAnnotationTool.LINE) { viewModel.selectTool(PdfAnnotationTool.LINE) }
-                        OverlayToolChip(Icons.Outlined.CropSquare, "Box", state.activeTool == PdfAnnotationTool.RECTANGLE) { viewModel.selectTool(PdfAnnotationTool.RECTANGLE) }
-                        OverlayToolChip(Icons.Outlined.Circle, "Circle", state.activeTool == PdfAnnotationTool.CIRCLE) { viewModel.selectTool(PdfAnnotationTool.CIRCLE) }
-                        OverlayToolChip(Icons.Outlined.StickyNote2, "Note", state.activeTool == PdfAnnotationTool.NOTE) { viewModel.selectTool(PdfAnnotationTool.NOTE) }
-                        OverlayToolChip(Icons.Outlined.BrandingWatermark, "Watermark", false) { viewModel.showWatermarkDialog(true) }
+                        OverlayToolChip(Icons.Outlined.TextFields, "Text", state.activeTool == PdfAnnotationTool.TEXT) {
+                            showShapePicker = false
+                            viewModel.selectTool(PdfAnnotationTool.TEXT)
+                        }
+                        OverlayToolChip(Icons.Outlined.Image, "Image", false) {
+                            showShapePicker = false
+                            onPickImage()
+                        }
+                        OverlayToolChip(Icons.Outlined.CropSquare, "Shape", isShapeActive) {
+                            if (showShapePicker) {
+                                showShapePicker = false
+                                viewModel.selectTool(PdfAnnotationTool.PAN)
+                            } else {
+                                showShapePicker = true
+                                if (state.activeTool !in shapeTools) {
+                                    viewModel.selectTool(PdfAnnotationTool.ARROW)
+                                }
+                            }
+                        }
+                        OverlayToolChip(Icons.Outlined.Gesture, "Sign", state.showSignaturePad) {
+                            showShapePicker = false
+                            viewModel.openSignaturePad(true)
+                        }
+                        OverlayToolChip(Icons.Outlined.DateRange, "Date", false) {
+                            showShapePicker = false
+                            viewModel.insertTodayDateStamp()
+                        }
+                        OverlayToolChip(Icons.Outlined.StickyNote2, "Note", state.activeTool == PdfAnnotationTool.NOTE) {
+                            showShapePicker = false
+                            viewModel.selectTool(PdfAnnotationTool.NOTE)
+                        }
+                        OverlayToolChip(Icons.Outlined.BrandingWatermark, "Watermark", state.hasActiveWatermark) {
+                            showShapePicker = false
+                            viewModel.showWatermarkDialog(true)
+                        }
+                    }
+                    EditorCategory.PAGES -> {
+                        OverlayToolChip(Icons.Outlined.GridView, "Organize", false) { showShapePicker = false; viewModel.openPagesOrganizer() }
+                        OverlayToolChip(Icons.Outlined.NoteAdd, "Blank", false) { showShapePicker = false; viewModel.appendBlankPageToDraft() }
+                        OverlayToolChip(Icons.Outlined.Layers, "Merge", false) { showShapePicker = false; onPickMergePdf() }
+                        OverlayToolChip(Icons.Outlined.ContentCut, "Split", false) { showShapePicker = false; viewModel.showSplitDialog(true) }
+                        OverlayToolChip(Icons.Outlined.FormatListNumbered, "Page Nos", false) { showShapePicker = false; viewModel.showPageNumbersDialog(true) }
                     }
                     EditorCategory.PROTECT -> {
-                        OverlayToolChip(Icons.Outlined.VerifiedUser, "Verify", false, onVerifySignature)
-                        OverlayToolChip(Icons.Outlined.Title, "Fill Form", false) { viewModel.openAcroFormSheet() }
-                        OverlayToolChip(Icons.Outlined.AutoFixOff, "Redact", false) { viewModel.showPermanentRedactDialog(true) }
-                        OverlayToolChip(Icons.Outlined.Lock, "Protect", false) { viewModel.showProtectDialog(true) }
-                        OverlayToolChip(Icons.Outlined.LockOpen, "Unlock", false) { viewModel.showUnlockDialog(true) }
-                        OverlayToolChip(Icons.Outlined.Info, "Metadata", false) { viewModel.openMetadataDialog() }
+                        OverlayToolChip(Icons.Outlined.VerifiedUser, "Verify", false) { showShapePicker = false; onVerifySignature() }
+                        OverlayToolChip(Icons.Outlined.Title, "Fill Form", false) { showShapePicker = false; viewModel.openAcroFormSheet() }
+                        OverlayToolChip(Icons.Outlined.AutoFixOff, "Redact", false) { showShapePicker = false; viewModel.showPermanentRedactDialog(true) }
+                        OverlayToolChip(Icons.Outlined.Lock, "Protect", false) { showShapePicker = false; viewModel.showProtectDialog(true) }
+                        OverlayToolChip(Icons.Outlined.LockOpen, "Unlock", false) { showShapePicker = false; viewModel.showUnlockDialog(true) }
+                        OverlayToolChip(Icons.Outlined.Info, "Metadata", false) { showShapePicker = false; viewModel.openMetadataDialog() }
                     }
                     EditorCategory.TOOLS -> {
-                        OverlayToolChip(Icons.Outlined.TextFields, "OCR", false) { viewModel.openTextAndOcrSheet(autoRunOcr = true) }
-                        OverlayToolChip(Icons.Outlined.Description, "To Text", false) { viewModel.openTextAndOcrSheet(autoRunOcr = false) }
-                        OverlayToolChip(Icons.Outlined.Compress, "Compress", false) { viewModel.showCompressDialog(true) }
-                        OverlayToolChip(Icons.Outlined.Image, "To JPG", false) { viewModel.showExportImagesDialog(true) }
-                        OverlayToolChip(Icons.Outlined.Print, "Print", false) { viewModel.requestPrintCurrentPdf() }
+                        OverlayToolChip(Icons.Outlined.TextFields, "OCR", false) { showShapePicker = false; viewModel.openTextAndOcrSheet(autoRunOcr = true) }
+                        OverlayToolChip(Icons.Outlined.Description, "To Text", false) { showShapePicker = false; viewModel.openTextAndOcrSheet(autoRunOcr = false) }
+                        OverlayToolChip(Icons.Outlined.Compress, "Compress", false) { showShapePicker = false; viewModel.showCompressDialog(true) }
+                        OverlayToolChip(Icons.Outlined.Image, "To JPG", false) { showShapePicker = false; viewModel.showExportImagesDialog(true) }
+                        OverlayToolChip(Icons.Outlined.Print, "Print", false) { showShapePicker = false; viewModel.requestPrintCurrentPdf() }
                     }
                 }
             }
         }
 
-        // 3. Fixed 56dp Bottom 5-Tab Bar: Edit | Pages | Insert | Protect | Tools
+        // 4. Fixed 56dp Bottom 5-Tab Bar: Edit | Insert | Pages | Protect | Tools
         AnimatedVisibility(visible = !isTypingInline) {
             Row(
                 modifier = Modifier
@@ -624,8 +688,8 @@ internal fun ReaderEditBottomDock(
             ) {
                 val tabs = listOf(
                     Triple(EditorCategory.EDIT, Icons.Outlined.Edit, "Edit"),
-                    Triple(EditorCategory.PAGES, Icons.Outlined.Layers, "Pages"),
                     Triple(EditorCategory.INSERT, Icons.Outlined.AddCircleOutline, "Insert"),
+                    Triple(EditorCategory.PAGES, Icons.Outlined.Layers, "Pages"),
                     Triple(EditorCategory.PROTECT, Icons.Outlined.VerifiedUser, "Protect"),
                     Triple(EditorCategory.TOOLS, Icons.Outlined.Build, "Tools")
                 )
@@ -636,7 +700,10 @@ internal fun ReaderEditBottomDock(
                             .weight(1f)
                             .height(52.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { viewModel.selectCategory(cat) },
+                            .clickable {
+                                showShapePicker = false
+                                viewModel.selectCategory(cat)
+                            },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
@@ -844,7 +911,9 @@ internal fun ReaderEditOverlayDialogs(
     viewModel: PdfEditorViewModel,
     onExportTextUri: () -> Unit,
     onExportImagesUri: () -> Unit,
-    onExportProtectedUri: () -> Unit
+    onExportProtectedUri: () -> Unit,
+    onImportSignatureImage: () -> Unit,
+    onPickWatermarkImage: () -> Unit
 ) {
     // 1. Add / Edit Text Dialog
     if (state.pendingTextTap != null) {
@@ -879,13 +948,23 @@ internal fun ReaderEditOverlayDialogs(
         )
     }
 
-    // 3. View Sticky Note Dialog
+    // 3. View & Edit Sticky Note Dialog
     state.activeStickyNote?.let { note ->
+        var editNoteText by remember(note.id) { mutableStateOf(note.text) }
         AlertDialog(
             onDismissRequest = { viewModel.dismissNoteDialog() },
             title = { Text("Sticky Note (Page ${note.pageIndex + 1})") },
-            text = { Text(note.text) },
-            confirmButton = { TextButton(onClick = { viewModel.dismissNoteDialog() }) { Text("Close") } },
+            text = {
+                OutlinedTextField(
+                    value = editNoteText,
+                    onValueChange = { editNoteText = it },
+                    label = { Text("Edit note") },
+                    maxLines = 4
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.updateStickyNoteText(note.id, editNoteText) }) { Text("Save") }
+            },
             dismissButton = {
                 TextButton(onClick = { viewModel.deleteAnnotationById(note.id) }) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
@@ -894,10 +973,17 @@ internal fun ReaderEditOverlayDialogs(
         )
     }
 
-    // 4. Signature Pad Sheet
+    // 4. Pro Signature Sheet (Draw with Color -> Transparent Movable Layer + Import Photo/PNG)
     if (state.showSignaturePad) {
         val strokes = remember { mutableStateListOf<List<PdfNormPoint>>() }
         var liveStroke by remember { mutableStateOf<List<PdfNormPoint>>(emptyList()) }
+        var sigColorArgb by remember { mutableStateOf(android.graphics.Color.parseColor("#111827")) }
+        val sigColors = listOf(
+            android.graphics.Color.parseColor("#111827"),
+            android.graphics.Color.parseColor("#1D4ED8"),
+            android.graphics.Color.parseColor("#DC2626"),
+            android.graphics.Color.parseColor("#15803D")
+        )
         ModalBottomSheet(
             onDismissRequest = { viewModel.openSignaturePad(false) },
             containerColor = OverlayBarBg
@@ -906,11 +992,26 @@ internal fun ReaderEditOverlayDialogs(
                 modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Draw Signature", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Signature", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        sigColors.forEach { argb ->
+                            val sel = sigColorArgb == argb
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .border(if (sel) 2.5.dp else 1.dp, if (sel) Color.White else Color(0xFF64748B), CircleShape)
+                                    .clickable { sigColorArgb = argb }
+                            )
+                        }
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(180.dp)
+                        .height(176.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(Color.White)
                         .pointerInput(Unit) {
@@ -937,19 +1038,25 @@ internal fun ReaderEditOverlayDialogs(
                                     moveTo(s.first().x * size.width, s.first().y * size.height)
                                     for (i in 1 until s.size) lineTo(s[i].x * size.width, s[i].y * size.height)
                                 }
-                                drawPath(p, Color(0xFF111827), style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                                drawPath(p, Color(sigColorArgb), style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
                             }
                         }
                     }
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Tip: After placing, tap the signature to Move, Resize, or tap 'All Pages' to stamp every page.",
+                    color = Color(0xFF9CA3AF),
+                    fontSize = 11.5.sp
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { strokes.clear(); liveStroke = emptyList() }) { Text("Clear") }
+                    TextButton(onClick = onImportSignatureImage) { Text("Import PNG") }
                     Spacer(Modifier.weight(1f))
                     Button(
                         enabled = strokes.isNotEmpty(),
-                        onClick = { viewModel.saveReusableSignature(strokes.toList()) },
+                        onClick = { viewModel.saveDrawnSignatureAsLayer(strokes.toList(), sigColorArgb) },
                         colors = ButtonDefaults.buttonColors(containerColor = OverlayAccent)
-                    ) { Text("Done") }
+                    ) { Text("Place Sign") }
                 }
             }
         }
@@ -990,16 +1097,141 @@ internal fun ReaderEditOverlayDialogs(
         }
     }
 
-    // 6. Watermark Dialog
+    // 6. Pro Watermark Bottom Sheet (Text or Image PNG + Size/Font/Opacity + Page Range + Change/Delete)
     if (state.showWatermarkDialog) {
+        var isImageMode by remember { mutableStateOf(false) }
         var text by remember { mutableStateOf("CONFIDENTIAL") }
-        AlertDialog(
+        var fontFamily by remember { mutableStateOf("Sans") }
+        var sizeScale by remember { mutableStateOf(1.0f) }
+        var alphaPct by remember { mutableStateOf(25) }
+        var wmColor by remember { mutableStateOf(android.graphics.Color.parseColor("#64748B")) }
+        var scopeMode by remember { mutableStateOf(0) } // 0 = All, 1 = Current, 2 = Custom
+        var customRange by remember { mutableStateOf("1-${state.pageCount.coerceAtLeast(1)}") }
+
+        ModalBottomSheet(
             onDismissRequest = { viewModel.showWatermarkDialog(false) },
-            title = { Text("Add Watermark") },
-            text = { OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text("Watermark text") }, singleLine = true) },
-            confirmButton = { Button(enabled = text.isNotBlank(), onClick = { viewModel.applyWatermarkInPlace(text, android.graphics.Color.parseColor("#64748B"), 25) }) { Text("Apply") } },
-            dismissButton = { TextButton(onClick = { viewModel.showWatermarkDialog(false) }) { Text("Cancel") } }
-        )
+            containerColor = OverlayBarBg
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = if (state.hasActiveWatermark) "Change or Delete Watermark" else "Add Watermark",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !isImageMode, onClick = { isImageMode = false }, label = { Text("Text") })
+                    FilterChip(selected = isImageMode, onClick = { isImageMode = true }, label = { Text("Image / PNG") })
+                }
+
+                if (!isImageMode) {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        label = { Text("Watermark text") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Sans", "Serif", "Mono").forEach { fam ->
+                            FilterChip(selected = fontFamily == fam, onClick = { fontFamily = fam }, label = { Text(fam) })
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        listOf(
+                            android.graphics.Color.parseColor("#64748B"),
+                            android.graphics.Color.parseColor("#EF4444"),
+                            android.graphics.Color.parseColor("#2563EB"),
+                            android.graphics.Color.parseColor("#16A34A"),
+                            android.graphics.Color.parseColor("#111827")
+                        ).forEach { argb ->
+                            val sel = wmColor == argb
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .border(if (sel) 2.5.dp else 1.dp, if (sel) Color.White else Color.Gray, CircleShape)
+                                    .clickable { wmColor = argb }
+                            )
+                        }
+                    }
+                } else {
+                    Button(onClick = onPickWatermarkImage, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (state.watermarkImagePath != null) "Change Watermark PNG" else "Import PNG / Image from Gallery")
+                    }
+                }
+
+                // Size & Opacity
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Small" to 0.72f, "Medium" to 1.0f, "Large" to 1.4f).forEach { (lbl, sc) ->
+                        FilterChip(selected = kotlin.math.abs(sizeScale - sc) < 0.05f, onClick = { sizeScale = sc }, label = { Text(lbl) })
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(15, 25, 40, 60).forEach { pct ->
+                        FilterChip(selected = alphaPct == pct, onClick = { alphaPct = pct }, label = { Text("$pct%") })
+                    }
+                }
+
+                // Page Scope
+                Text("Apply to Pages", color = Color(0xFFD1D5DB), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = scopeMode == 0, onClick = { scopeMode = 0 }, label = { Text("All Pages") })
+                    FilterChip(selected = scopeMode == 1, onClick = { scopeMode = 1 }, label = { Text("Current") })
+                    FilterChip(selected = scopeMode == 2, onClick = { scopeMode = 2 }, label = { Text("Custom") })
+                }
+                if (scopeMode == 2) {
+                    OutlinedTextField(
+                        value = customRange,
+                        onValueChange = { customRange = it },
+                        label = { Text("Page range (e.g. 1-3, 5)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.hasActiveWatermark) {
+                        Button(
+                            onClick = { viewModel.removeWatermarkInPlace() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E)),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Delete") }
+                    }
+                    Button(
+                        enabled = if (isImageMode) state.watermarkImagePath != null else text.isNotBlank(),
+                        onClick = {
+                            if (isImageMode) {
+                                viewModel.applyImageWatermarkInPlace(
+                                    alphaPct = alphaPct,
+                                    scaleFraction = (sizeScale * 0.42f).coerceIn(0.22f, 0.78f),
+                                    scopeMode = scopeMode,
+                                    customRange = customRange
+                                )
+                            } else {
+                                viewModel.applyAdvancedWatermarkInPlace(
+                                    text = text,
+                                    colorArgb = wmColor,
+                                    alphaPct = alphaPct,
+                                    fontScale = sizeScale,
+                                    fontFamily = fontFamily,
+                                    scopeMode = scopeMode,
+                                    customRange = customRange
+                                )
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = OverlayAccent),
+                        modifier = Modifier.weight(1.3f)
+                    ) {
+                        Text(if (state.hasActiveWatermark) "Change Watermark" else "Apply Watermark")
+                    }
+                }
+            }
+        }
     }
 
     // 7. Page Numbers Dialog

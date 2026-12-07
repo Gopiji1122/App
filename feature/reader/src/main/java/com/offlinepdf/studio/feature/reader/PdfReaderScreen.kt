@@ -229,6 +229,16 @@ fun PdfReaderScreen(
     ) { imgUri ->
         if (imgUri != null) editorViewModel.replaceSelectedImageFromUri(imgUri)
     }
+    val importSignatureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { imgUri ->
+        if (imgUri != null) editorViewModel.importSignatureImageFromUri(imgUri)
+    }
+    val pickWatermarkImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { imgUri ->
+        if (imgUri != null) editorViewModel.pickWatermarkImageFromUri(imgUri)
+    }
     val mergePdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -997,7 +1007,9 @@ fun PdfReaderScreen(
             viewModel = editorViewModel,
             onExportTextUri = { exportTxtLauncher.launch("${editorState.documentTitle.substringBeforeLast('.')}.txt") },
             onExportImagesUri = { exportImgLauncher.launch("${editorState.documentTitle.substringBeforeLast('.')}_page_${state.currentPage + 1}.jpg") },
-            onExportProtectedUri = { exportProtectedLauncher.launch("${editorState.documentTitle.substringBeforeLast('.')}_Protected.pdf") }
+            onExportProtectedUri = { exportProtectedLauncher.launch("${editorState.documentTitle.substringBeforeLast('.')}_Protected.pdf") },
+            onImportSignatureImage = { importSignatureLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onPickWatermarkImage = { pickWatermarkImageLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
         )
     }
 

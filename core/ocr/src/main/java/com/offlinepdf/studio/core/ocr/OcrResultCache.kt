@@ -74,6 +74,13 @@ class OcrResultCache @Inject constructor(
         persistToDisk(key, pagesMap)
     }
 
+    fun savePageResult(filePath: String, pageResult: PageOcrResult) {
+        val boxes = pageResult.words.map { w ->
+            OcrWordBox(w.text, w.leftNorm, w.topNorm, w.rightNorm, w.bottomNorm)
+        }
+        savePage(filePath, pageResult.pageIndex, boxes)
+    }
+
     fun getFullTextIfCached(filePath: String, pageIndex: Int): String? {
         val pages = loadAllPages(filePath)
         val words = pages[pageIndex] ?: return null

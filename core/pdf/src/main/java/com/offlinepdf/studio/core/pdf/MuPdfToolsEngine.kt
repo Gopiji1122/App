@@ -8,6 +8,7 @@ import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import com.artifex.mupdf.fitz.Document
 import com.artifex.mupdf.fitz.Matrix
+import com.artifex.mupdf.fitz.Image
 import com.artifex.mupdf.fitz.PDFAnnotation
 import com.artifex.mupdf.fitz.PDFDocument
 import com.artifex.mupdf.fitz.PDFPage
@@ -486,6 +487,9 @@ class MuPdfToolsEngine @Inject constructor(
         alphaPercent: Int,
         outputPath: String,
         password: String? = null,
+        targetPages: Set<Int>? = null,
+        fontScale: Float = 1.0f,
+        fontFamily: String = "Helv",
         onProgress: (Int, Int) -> Unit = { _, _ -> }
     ): Result<PdfToolExecutionSummary> = withContext(ioDispatcher) {
         runCatching {
@@ -495,11 +499,17 @@ class MuPdfToolsEngine @Inject constructor(
             val outFile = File(outputPath).apply { parentFile?.mkdirs() }
             val rgb = PdfAnnotationCoordinateMath.argbToRgbFloats(colorArgb)
             val opacity = (alphaPercent.coerceIn(10, 85) / 100f)
+            val pdfFont = when (fontFamily) {
+                "Serif" -> "TiRo"
+                "Mono" -> "Cour"
+                else -> "Helv"
+            }
             try {
                 val count = src.countPages()
                 for (i in 0 until count) {
                     coroutineContext.ensureActive()
                     onProgress(i + 1, count)
+                    if (targetPages != null && i !in targetPages) continue
                     val page = src.loadPage(i)
                     val pdfPage = page as? PDFPage
                     try {
@@ -507,15 +517,15 @@ class MuPdfToolsEngine @Inject constructor(
                             val b = pdfPage.bounds
                             val w = max(1f, b.x1 - b.x0)
                             val h = max(1f, b.y1 - b.y0)
-                            val fontSize = (min(w, h) * 0.085f).coerceIn(22f, 54f)
-                            val boxW = (w * 0.76f).coerceAtLeast(120f)
+                            val fontSize = (min(w, h) * 0.085f * fontScale.coerceIn(0.6f, 1.8f)).coerceIn(16f, 84f)
+                            val boxW = (w * 0.80f).coerceAtLeast(120f)
                             val boxH = (fontSize * 1.6f).coerceAtLeast(36f)
                             val l = b.x0 + (w - boxW) / 2f
                             val t = b.y0 + (h - boxH) / 2f
                             val annot = pdfPage.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
                             try {
                                 annot.setRect(FitzRect(l, t, l + boxW, t + boxH))
-                                annot.setDefaultAppearance("Helv", fontSize, rgb)
+                                annot.setDefaultAppearance(pdfFont, fontSize, rgb)
                                 annot.setOpacity(opacity)
                                 annot.setContents(cleanText)
                                 annot.setAuthor("Aura PDF Editz Watermark")
@@ -752,6 +762,70 @@ class MuPdfToolsEngine @Inject constructor(
      * Adds 100% VECTOR (non-rasterizing) page numbers, header, and footer annotations via MuPDF —
      * preserves original selectable text, links, forms, and bookmarks completely!
      */
+    suspend fun addImageWatermark(
+        sourcePath: String,
+        imagePath: String,
+        alphaPercent: Int,
+        scaleFraction: Float,
+        outputPath: String,
+        password: String? = null,
+        targetPages: Set<Int>? = null,
+        onProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): Result<PdfToolExecutionSummary> = withContext(ioDispatcher) {
+        runCatching {
+            val imgFile = File(imagePath)
+            require(imgFile.exists()) { "Watermark image not found." }
+            val src = openWritablePdf(sourcePath, password)
+            val outFile = File(outputPath).apply { parentFile?.mkdirs() }
+            val opacity = (alphaPercent.coerceIn(10, 85) / 100f)
+            val frac = scaleFraction.coerceIn(0.18f, 0.85f)
+            try {
+                val count = src.countPages()
+                for (i in 0 until count) {
+                    coroutineContext.ensureActive()
+                    onProgress(i + 1, count)
+                    if (targetPages != null && i !in targetPages) continue
+                    val page = src.loadPage(i)
+                    val pdfPage = page as? PDFPage
+                    try {
+                        if (pdfPage != null) {
+                            val b = pdfPage.bounds
+                            val w = max(1f, b.x1 - b.x0)
+                            val h = max(1f, b.y1 - b.y0)
+                            val boxW = w * frac
+                            val boxH = min(h * frac, boxW)
+                            val l = b.x0 + (w - boxW) / 2f
+                            val t = b.y0 + (h - boxH) / 2f
+                            val img = Image(imgFile.absolutePath)
+                            val annot = pdfPage.createAnnotation(PDFAnnotation.TYPE_STAMP)
+                            try {
+                                annot.setRect(FitzRect(l, t, l + boxW, t + boxH))
+                                annot.setStampImage(img)
+                                annot.setOpacity(opacity)
+                                annot.setAuthor("Aura PDF Editz Watermark")
+                                annot.update()
+                            } finally {
+                                annot.destroy()
+                                img.destroy()
+                            }
+                        }
+                    } finally {
+                        page.destroy()
+                    }
+                }
+                src.save(outFile.absolutePath, "garbage=deduplicate,compress")
+                PdfToolExecutionSummary(
+                    outputPath = outFile.absolutePath,
+                    pageCount = count,
+                    outputSizeBytes = outFile.length(),
+                    inputSizeBytes = File(sourcePath).length()
+                )
+            } finally {
+                src.destroy()
+            }
+        }
+    }
+
     suspend fun addPageNumbersAndHeaderFooter(
         sourcePath: String,
         outputPath: String,
