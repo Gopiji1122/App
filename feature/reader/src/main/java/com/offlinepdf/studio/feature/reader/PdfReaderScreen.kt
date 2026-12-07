@@ -87,6 +87,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -529,6 +530,7 @@ fun PdfReaderScreen(
                                 onEditMarkupDrag = { s, e -> editorViewModel.addMarkupDragOnPage(pageIndex, s, e) },
                                 onEditShapeDrag = { s, e -> editorViewModel.addShapeDragOnPage(pageIndex, s, e) },
                                 onEditInkStroke = { pts -> editorViewModel.addInkStrokeOnPage(pageIndex, pts) },
+                                initialAspectRatio = viewModel.getCachedAspectRatio(pageIndex),
                                 aspectRatioProvider = { viewModel.getPageAspectRatio(pageIndex) },
                                 renderProvider = { width -> viewModel.renderPage(pageIndex, width) },
                                 tileProvider = { l, t, r, b, fullW ->
@@ -597,7 +599,7 @@ fun PdfReaderScreen(
                                     BasicTextField(
                                         value = state.searchQuery,
                                         onValueChange = { q ->
-                                            viewModel.searchText(q) { firstPage -> jumpToPage(firstPage) }
+                                            viewModel.searchText(q)
                                         },
                                         singleLine = true,
                                         textStyle = TextStyle(color = headerFg, fontSize = 14.sp),
@@ -609,7 +611,8 @@ fun PdfReaderScreen(
 
                             if (state.searchQuery.isNotBlank()) {
                                 val matchText = if (state.searchHits.isNotEmpty()) {
-                                    "${state.activeHitIndex + 1}/${state.searchHits.size} (${state.totalMatchCount})"
+                                    val shown = if (state.activeHitIndex >= 0) state.activeHitIndex + 1 else 0
+                                    "$shown/${state.searchHits.size}"
                                 } else if (state.isSearching) {
                                     "..."
                                 } else {
@@ -675,7 +678,10 @@ fun PdfReaderScreen(
                             )
 
                             IconButton(
-                                onClick = { isSearchMode = true },
+                                onClick = {
+                                    isSearchMode = true
+                                    viewModel.onSearchOpened()
+                                },
                                 modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(Icons.Outlined.Search, contentDescription = "Search", tint = headerFg, modifier = Modifier.size(21.dp))
@@ -719,6 +725,14 @@ fun PdfReaderScreen(
                                             showOverflowMenu = false
                                             val suggested = state.documentTitle.ifBlank { "Document.pdf" }
                                             saveDocumentLauncher.launch(suggested)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Print") },
+                                        leadingIcon = { Icon(Icons.Outlined.Print, null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            viewModel.requestPrintCurrentPdf()
                                         }
                                     )
                                     DropdownMenuItem(
@@ -1117,6 +1131,39 @@ fun PdfReaderScreen(
  * under the user's thumb—never jumping back to page 1.
  */
 @Composable
+private fun ScrubberPagePill(
+    listState: LazyListState,
+    isDragging: Boolean,
+    dragFractionProvider: () -> Float,
+    pageCount: Int
+) {
+    val livePage by remember(listState, pageCount) {
+        derivedStateOf { listState.firstVisibleItemIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0)) }
+    }
+    val displayedPage = if (isDragging) {
+        (dragFractionProvider() * (pageCount - 1).coerceAtLeast(1)).roundToInt().coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+    } else {
+        livePage
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xEB1D1F26),
+        contentColor = Color(0xFFF9FAFB),
+        shadowElevation = 5.dp,
+        modifier = Modifier
+            .padding(end = 6.dp)
+            .border(0.8.dp, Color(0x33FFFFFF), RoundedCornerShape(14.dp))
+    ) {
+        Text(
+            text = "${displayedPage + 1}/$pageCount",
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
 private fun GoogleDriveVerticalScrubber(
     visible: Boolean,
     listState: LazyListState,
@@ -1148,7 +1195,6 @@ private fun GoogleDriveVerticalScrubber(
             val latestOnDragState by rememberUpdatedState(onDragStateChanged)
             var dragFraction by remember { mutableFloatStateOf(0f) }
 
-            // Conflating collectLatest while dragging — drops stale frames for instant 90Hz tracking!
             LaunchedEffect(isDragging) {
                 if (isDragging) {
                     snapshotFlow { dragFraction }.collectLatest { frac ->
@@ -1160,20 +1206,15 @@ private fun GoogleDriveVerticalScrubber(
             fun computeLiveScrollFraction(): Float {
                 if (pageCount <= 1) return 0f
                 val info = listState.layoutInfo
-                val firstItem = info.visibleItemsInfo.firstOrNull() ?: return (currentPage.toFloat() / (pageCount - 1).toFloat()).coerceIn(0f, 1f)
+                val firstItem = info.visibleItemsInfo.firstOrNull()
+                    ?: return (currentPage.toFloat() / (pageCount - 1).toFloat()).coerceIn(0f, 1f)
                 val itemStep = (firstItem.size + info.mainAxisItemSpacing).coerceAtLeast(1).toFloat()
-                val exactIdx = firstItem.index.toFloat() + (listState.firstVisibleItemScrollOffset.toFloat() / itemStep)
+                val rawScroll = (-firstItem.offset).coerceAtLeast(0).toFloat()
+                val exactIdx = firstItem.index.toFloat() + (rawScroll / itemStep).coerceIn(0f, 1f)
                 return (exactIdx / (pageCount - 1).toFloat()).coerceIn(0f, 1f)
             }
 
-            val liveFirstVisiblePage by remember { derivedStateOf { listState.firstVisibleItemIndex } }
-            val displayedPage = if (isDragging) {
-                (dragFraction * (pageCount - 1).coerceAtLeast(1)).roundToInt().coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-            } else {
-                liveFirstVisiblePage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-            }
-
-            // ZERO Compose recomposition per scroll pixel — reads listState strictly inside GPU graphicsLayer!
+            // ZERO recomposition on page boundary crossing: translationY runs strictly on GPU layer!
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.graphicsLayer {
@@ -1181,22 +1222,12 @@ private fun GoogleDriveVerticalScrubber(
                     translationY = frac * trackHeightPx
                 }
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xEB1D1F26),
-                    contentColor = Color(0xFFF9FAFB),
-                    shadowElevation = 5.dp,
-                    modifier = Modifier
-                        .padding(end = 6.dp)
-                        .border(0.8.dp, Color(0x33FFFFFF), RoundedCornerShape(14.dp))
-                ) {
-                    Text(
-                        text = "${displayedPage + 1}/$pageCount",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                    )
-                }
+                ScrubberPagePill(
+                    listState = listState,
+                    isDragging = isDragging,
+                    dragFractionProvider = { dragFraction },
+                    pageCount = pageCount
+                )
 
                 val thumbShape = RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp)
                 Surface(
@@ -1284,11 +1315,12 @@ private fun SmoothPdfPageItem(
     onEditMarkupDrag: (PdfNormPoint, PdfNormPoint) -> Unit = { _, _ -> },
     onEditShapeDrag: (PdfNormPoint, PdfNormPoint) -> Unit = { _, _ -> },
     onEditInkStroke: (List<PdfNormPoint>) -> Unit = {},
+    initialAspectRatio: Float = 0.707f,
     aspectRatioProvider: suspend () -> Float,
     renderProvider: suspend (Int) -> Bitmap?,
     tileProvider: suspend (Float, Float, Float, Float, Int) -> Bitmap?
 ) {
-    var aspectRatio by remember(pageIndex) { mutableFloatStateOf(0.707f) }
+    var aspectRatio by remember(pageIndex, initialAspectRatio) { mutableFloatStateOf(initialAspectRatio) }
     var bitmap by remember(pageIndex, canvasTheme, draftRenderVersion) { mutableStateOf<Bitmap?>(null) }
     var loadedWidthPx by remember(pageIndex, canvasTheme, draftRenderVersion) { mutableStateOf(0) }
     var zoomedTile by remember(pageIndex, canvasTheme, draftRenderVersion) { mutableStateOf<Bitmap?>(null) }

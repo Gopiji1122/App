@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 54
-        versionName = "11.5.0-pro-5tab-polish"
+        versionCode = 56
+        versionName = "11.6.1-ondemand-ocr-search"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

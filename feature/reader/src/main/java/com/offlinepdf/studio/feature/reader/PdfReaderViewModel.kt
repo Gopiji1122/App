@@ -3,19 +3,14 @@ package com.offlinepdf.studio.feature.reader
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
-import com.offlinepdf.studio.core.pdf.DetectedSignatureWidget
-import com.offlinepdf.studio.core.pdf.PdfSignatureInspectionItem
-import com.offlinepdf.studio.core.pdf.PdfSignatureVerificationReport
-import com.offlinepdf.studio.core.pdf.PdfSignatureVerifier
-import com.offlinepdf.studio.core.pdf.SignatureTrustStatus
-import com.offlinepdf.studio.core.pdf.VerifiedSignatureWidgetPlacement
-import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.File
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.offlinepdf.studio.core.common.IoDispatcher
 import com.offlinepdf.studio.core.database.BookmarkEntity
 import com.offlinepdf.studio.core.database.DocumentDao
+import com.offlinepdf.studio.core.ocr.OcrWordBox
+import com.offlinepdf.studio.core.ocr.TesseractOcrEngine
+import com.offlinepdf.studio.core.pdf.DetectedSignatureWidget
 import com.offlinepdf.studio.core.pdf.PdfDocumentHandle
 import com.offlinepdf.studio.core.pdf.PdfEngine
 import com.offlinepdf.studio.core.pdf.PdfGeometryHelper
@@ -23,9 +18,15 @@ import com.offlinepdf.studio.core.pdf.PdfMetadata
 import com.offlinepdf.studio.core.pdf.PdfOpenResult
 import com.offlinepdf.studio.core.pdf.PdfSearchBox
 import com.offlinepdf.studio.core.pdf.PdfSearchHit
+import com.offlinepdf.studio.core.pdf.PdfSignatureInspectionItem
+import com.offlinepdf.studio.core.pdf.PdfSignatureVerificationReport
+import com.offlinepdf.studio.core.pdf.PdfSignatureVerifier
 import com.offlinepdf.studio.core.pdf.ReadingCanvasTheme
+import com.offlinepdf.studio.core.pdf.SignatureTrustStatus
+import com.offlinepdf.studio.core.pdf.VerifiedSignatureWidgetPlacement
 import com.offlinepdf.studio.core.storage.SafDocumentRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -36,6 +37,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 data class ReaderUiState(
@@ -84,6 +87,7 @@ class PdfReaderViewModel @Inject constructor(
     private val storageRepository: SafDocumentRepository,
     private val documentDao: DocumentDao,
     private val signatureVerifier: PdfSignatureVerifier,
+    private val ocrEngine: TesseractOcrEngine,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher
 ) : ViewModel() {
 
@@ -94,19 +98,24 @@ class PdfReaderViewModel @Inject constructor(
     private var activeUriString: String? = null
     private var localPdfPath: String? = null
     private var activePassword: String? = null
+
     private var openDocumentJob: Job? = null
     private var bookmarkJob: Job? = null
-    private var openRequestId: Long = 0L
     private var searchJob: Job? = null
     private var prefetchJob: Job? = null
+    private var backgroundOcrJob: Job? = null
+    private var openRequestId: Long = 0L
     private var lastScrollPage: Int = 0
+
+    // Per-document caches: pre-warmed aspect ratios prevent height jumps during fast scroll;
+    // silent background OCR word boxes power instant scanned-PDF search & highlighting.
+    private val aspectRatioCache = ConcurrentHashMap<Int, Float>()
+    private val ocrWordIndex = ConcurrentHashMap<Int, List<OcrWordBox>>()
+    private var ocrStartedForCurrentDoc: Boolean = false
 
     fun openUri(uriString: String) {
         if (activeUriString == uriString && activeHandle != null) return
-        openDocumentJob?.cancel()
-        bookmarkJob?.cancel()
-        searchJob?.cancel()
-        prefetchJob?.cancel()
+        cancelBackgroundJobs()
         val requestId = ++openRequestId
         activeUriString = uriString
         closeHandle()
@@ -130,6 +139,7 @@ class PdfReaderViewModel @Inject constructor(
                             return@launch
                         }
                         activeHandle = result.handle
+                        prewarmAspectRatios(result.handle, result.metadata.pageCount)
                         val resumePage = entity.lastReadPage.coerceIn(
                             0,
                             (result.metadata.pageCount - 1).coerceAtLeast(0)
@@ -171,9 +181,7 @@ class PdfReaderViewModel @Inject constructor(
                         }
                     }
                     is PdfOpenResult.Error -> {
-                        _uiState.update {
-                            it.copy(isLoading = false, errorMessage = result.message)
-                        }
+                        _uiState.update { it.copy(isLoading = false, errorMessage = result.message) }
                     }
                 }
             } catch (t: Throwable) {
@@ -195,6 +203,7 @@ class PdfReaderViewModel @Inject constructor(
             if (ok) {
                 activePassword = password
                 val meta = withContext(ioDispatcher) { handle.getMetadata() }
+                prewarmAspectRatios(handle, meta.pageCount)
                 storageRepository.updatePageCountAndProgress(uri, meta.pageCount, 0)
                 _uiState.update {
                     it.copy(
@@ -211,24 +220,41 @@ class PdfReaderViewModel @Inject constructor(
         }
     }
 
+    private suspend fun prewarmAspectRatios(handle: PdfDocumentHandle, pageCount: Int) {
+        aspectRatioCache.clear()
+        withContext(ioDispatcher) {
+            val limit = minOf(pageCount, 200)
+            for (i in 0 until limit) {
+                val ratio = runCatching { handle.getPageSize(i).aspectRatio.coerceIn(0.4f, 2.2f) }
+                    .getOrDefault(0.707f)
+                aspectRatioCache[i] = ratio
+            }
+        }
+    }
+
+    fun getCachedAspectRatio(pageIndex: Int): Float = aspectRatioCache[pageIndex] ?: 0.707f
+
     suspend fun getPageAspectRatio(pageIndex: Int): Float {
+        aspectRatioCache[pageIndex]?.let { return it }
         val handle = activeHandle ?: return 0.707f
         return withContext(ioDispatcher) {
-            runCatching { handle.getPageSize(pageIndex).aspectRatio.coerceIn(0.4f, 2.2f) }
+            val ratio = runCatching { handle.getPageSize(pageIndex).aspectRatio.coerceIn(0.4f, 2.2f) }
                 .getOrDefault(0.707f)
+            aspectRatioCache[pageIndex] = ratio
+            ratio
         }
     }
 
     suspend fun renderPage(pageIndex: Int, targetWidthPx: Int): Bitmap? {
         val handle = activeHandle ?: return null
-        val state = _uiState.value
+        val invert = _uiState.value.canvasTheme == ReadingCanvasTheme.NIGHT_INVERTED
         return withContext(ioDispatcher) {
             runCatching {
                 handle.renderPage(
                     pageIndex = pageIndex,
                     targetWidthPx = targetWidthPx,
                     rotationDegrees = 0,
-                    invertColors = state.canvasTheme == ReadingCanvasTheme.NIGHT_INVERTED
+                    invertColors = invert
                 )
             }.getOrNull()
         }
@@ -241,12 +267,6 @@ class PdfReaderViewModel @Inject constructor(
         }
     }
 
-
-    /**
-     * Directional predictive pre-rendering scheduler:
-     * Prioritizes next 2 pages in scroll direction + previous 1 page in background,
-     * cancelling obsolete jobs immediately when the user scrolls fast.
-     */
     fun schedulePredictivePrefetch(currentPage: Int, crispWidthPx: Int) {
         val handle = activeHandle ?: return
         val total = _uiState.value.pageCount
@@ -265,6 +285,7 @@ class PdfReaderViewModel @Inject constructor(
         prefetchJob = viewModelScope.launch(ioDispatcher) {
             val invert = _uiState.value.canvasTheme == ReadingCanvasTheme.NIGHT_INVERTED
             for (idx in targets) {
+                ensureActive()
                 runCatching {
                     handle.renderPage(idx, crispWidthPx, rotationDegrees = 0, invertColors = invert)
                 }
@@ -294,6 +315,70 @@ class PdfReaderViewModel @Inject constructor(
                     invertColors = invert
                 )
             }.getOrNull()
+        }
+    }
+
+    /**
+     * Silent automatic background OCR:
+     * Waits briefly until the viewer finishes initial rendering, skips pages that already have
+     * native searchable PDF text, and indexes scanned/image pages page-by-page with word-level
+     * bounding boxes so Viewer Search highlights matches directly on scanned pages with zero menus.
+     */
+    /**
+     * Triggered ONLY when the user taps the Search icon in the Viewer.
+     * Starts silent background OCR on scanned pages (zero load before Search is opened).
+     */
+    fun onSearchOpened() {
+        if (ocrStartedForCurrentDoc) return
+        val handle = activeHandle ?: return
+        val totalPages = _uiState.value.pageCount
+        if (totalPages <= 0) return
+        ocrStartedForCurrentDoc = true
+        startSilentBackgroundOcr(handle, totalPages)
+    }
+
+    private fun startSilentBackgroundOcr(handle: PdfDocumentHandle, totalPages: Int) {
+        backgroundOcrJob?.cancel()
+        ocrWordIndex.clear()
+        if (totalPages <= 0) return
+
+        backgroundOcrJob = viewModelScope.launch(ioDispatcher) {
+            delay(250)
+            ensureActive()
+            val scannedPages = mutableListOf<Int>()
+            for (p in 0 until totalPages) {
+                ensureActive()
+                val nativeText = runCatching { handle.extractPageText(p).trim() }.getOrDefault("")
+                if (nativeText.length < 20) {
+                    scannedPages.add(p)
+                }
+            }
+            if (scannedPages.isEmpty()) return@launch
+
+            ocrEngine.recognizeBitmapsSequentially(
+                pageIndices = scannedPages,
+                renderPageBitmap = { pIdx ->
+                    if (activeHandle !== handle) null
+                    else runCatching {
+                        handle.renderPage(
+                            pageIndex = pIdx,
+                            targetWidthPx = 1100,
+                            rotationDegrees = 0,
+                            invertColors = false
+                        )
+                    }.getOrNull()
+                },
+                onPageIndexed = { pIdx, words ->
+                    if (words.isNotEmpty()) {
+                        ocrWordIndex[pIdx] = words
+                        // If the user is actively searching right now, refresh hits live!
+                        val activeQuery = _uiState.value.searchQuery
+                        if (activeQuery.isNotBlank()) {
+                            searchText(activeQuery)
+                        }
+                    }
+                }
+            )
         }
     }
 
@@ -359,11 +444,21 @@ class PdfReaderViewModel @Inject constructor(
         }
     }
 
+    fun requestPrintCurrentPdf() {
+        val path = localPdfPath ?: return
+        _uiState.update { it.copy(pendingPrintFilePath = path) }
+    }
+
     fun clearStatusToast() {
         _uiState.update { it.copy(statusToast = null) }
     }
 
-    fun searchText(query: String, onFirstMatchPage: (Int) -> Unit = {}) {
+    /**
+     * Hybrid Native + Silent-OCR Search:
+     * Matches both native PDF text and background-indexed OCR words (single word & multi-word phrases)
+     * and returns exact normalized bounding boxes to highlight directly on the Viewer page.
+     */
+    fun searchText(query: String) {
         val handle = activeHandle ?: return
         searchJob?.cancel()
         prefetchJob?.cancel()
@@ -373,24 +468,63 @@ class PdfReaderViewModel @Inject constructor(
             return
         }
         searchJob = viewModelScope.launch {
-            delay(220)
+            delay(300)
             val hits = withContext(ioDispatcher) {
                 val results = mutableListOf<PdfSearchHit>()
+                val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
                 for (i in 0 until handle.pageCount) {
                     ensureActive()
-                    handle.searchPage(i, query)?.let { results.add(it) }
+                    val nativeBoxes = runCatching { handle.searchPage(i, query)?.boxes }.getOrNull().orEmpty()
+                    val ocrBoxes = findOcrBoxesForPage(i, tokens)
+                    val merged = if (nativeBoxes.isNotEmpty()) nativeBoxes else ocrBoxes
+                    if (merged.isNotEmpty()) {
+                        results.add(PdfSearchHit(pageIndex = i, boxes = merged))
+                    }
                 }
                 results
             }
-            _uiState.update {
-                it.copy(
+            // Google Drive behavior: show match count only; do NOT auto-jump until user taps Up/Down arrow!
+            _uiState.update { prev ->
+                val keptIndex = if (prev.activeHitIndex in hits.indices && prev.searchQuery == query) prev.activeHitIndex else -1
+                prev.copy(
                     searchHits = hits,
-                    activeHitIndex = if (hits.isNotEmpty()) 0 else -1,
+                    activeHitIndex = keptIndex,
                     isSearching = false
                 )
             }
-            hits.firstOrNull()?.let { onFirstMatchPage(it.pageIndex) }
         }
+    }
+
+    private fun findOcrBoxesForPage(pageIndex: Int, queryTokens: List<String>): List<PdfSearchBox> {
+        if (queryTokens.isEmpty()) return emptyList()
+        val words = ocrWordIndex[pageIndex] ?: return emptyList()
+        val matched = mutableListOf<PdfSearchBox>()
+        if (queryTokens.size == 1) {
+            val needle = queryTokens[0]
+            for (w in words) {
+                if (w.text.lowercase().contains(needle)) {
+                    matched.add(PdfSearchBox(w.leftNorm, w.topNorm, w.rightNorm, w.bottomNorm))
+                }
+            }
+        } else {
+            val maxStart = words.size - queryTokens.size
+            for (start in 0..maxStart) {
+                var allMatch = true
+                for (offset in queryTokens.indices) {
+                    if (!words[start + offset].text.lowercase().contains(queryTokens[offset])) {
+                        allMatch = false
+                        break
+                    }
+                }
+                if (allMatch) {
+                    for (offset in queryTokens.indices) {
+                        val w = words[start + offset]
+                        matched.add(PdfSearchBox(w.leftNorm, w.topNorm, w.rightNorm, w.bottomNorm))
+                    }
+                }
+            }
+        }
+        return matched
     }
 
     fun clearSearch() {
@@ -404,7 +538,8 @@ class PdfReaderViewModel @Inject constructor(
     fun selectNextHit(): Int? {
         val hits = _uiState.value.searchHits
         if (hits.isEmpty()) return null
-        val next = PdfGeometryHelper.nextHitIndex(_uiState.value.activeHitIndex, hits.size)
+        val cur = _uiState.value.activeHitIndex
+        val next = if (cur < 0) 0 else PdfGeometryHelper.nextHitIndex(cur, hits.size)
         _uiState.update { it.copy(activeHitIndex = next) }
         return hits[next].pageIndex
     }
@@ -412,7 +547,8 @@ class PdfReaderViewModel @Inject constructor(
     fun selectPreviousHit(): Int? {
         val hits = _uiState.value.searchHits
         if (hits.isEmpty()) return null
-        val prev = PdfGeometryHelper.previousHitIndex(_uiState.value.activeHitIndex, hits.size)
+        val cur = _uiState.value.activeHitIndex
+        val prev = if (cur < 0) hits.lastIndex else PdfGeometryHelper.previousHitIndex(cur, hits.size)
         _uiState.update { it.copy(activeHitIndex = prev) }
         return hits[prev].pageIndex
     }
@@ -446,12 +582,7 @@ class PdfReaderViewModel @Inject constructor(
     fun openSignatureVerifySheet() {
         val path = localPdfPath ?: return
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isBusySignature = true,
-                    activeValidateWidget = null
-                )
-            }
+            _uiState.update { it.copy(isBusySignature = true, activeValidateWidget = null) }
             val cas = signatureVerifier.listImportedTrustedCaNames()
             val report = signatureVerifier.inspectPdfSignatures(path, _uiState.value.documentTitle).getOrNull()
             val placements = if (report != null && report.signatures.isNotEmpty()) {
@@ -554,10 +685,6 @@ class PdfReaderViewModel @Inject constructor(
 
     fun consumePendingPrintFile() = _uiState.update { it.copy(pendingPrintFilePath = null) }
 
-    /**
-     * Smoothly refreshes the Reader handle from an updated working draft (e.g., after Organize,
-     * Blank Page, Merge, Split, Watermark, or Permanent Redact) while preserving the user's current page.
-     */
     fun reloadFromLocalFile(filePath: String, keepPage: Int) {
         viewModelScope.launch {
             val file = File(filePath)
@@ -568,6 +695,7 @@ class PdfReaderViewModel @Inject constructor(
                     activeHandle = result.handle
                     localPdfPath = file.absolutePath
                     runCatching { oldHandle?.close() }
+                    prewarmAspectRatios(result.handle, result.metadata.pageCount)
                     val safePage = keepPage.coerceIn(0, (result.metadata.pageCount - 1).coerceAtLeast(0))
                     _uiState.update {
                         it.copy(
@@ -578,6 +706,8 @@ class PdfReaderViewModel @Inject constructor(
                             draftRenderVersion = it.draftRenderVersion + 1
                         )
                     }
+                    ocrWordIndex.clear()
+                    ocrStartedForCurrentDoc = false
                     detectSignaturesInBackground(file.absolutePath, activePassword)
                 }
                 else -> Unit
@@ -585,14 +715,27 @@ class PdfReaderViewModel @Inject constructor(
         }
     }
 
+    private fun cancelBackgroundJobs() {
+        openDocumentJob?.cancel()
+        bookmarkJob?.cancel()
+        searchJob?.cancel()
+        prefetchJob?.cancel()
+        backgroundOcrJob?.cancel()
+    }
+
     private fun closeHandle() {
         searchJob?.cancel()
         prefetchJob?.cancel()
+        backgroundOcrJob?.cancel()
+        ocrWordIndex.clear()
+        ocrStartedForCurrentDoc = false
+        aspectRatioCache.clear()
         runCatching { activeHandle?.close() }
         activeHandle = null
     }
 
     override fun onCleared() {
+        cancelBackgroundJobs()
         closeHandle()
         super.onCleared()
     }

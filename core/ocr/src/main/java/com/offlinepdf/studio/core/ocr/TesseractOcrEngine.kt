@@ -1,6 +1,7 @@
 package com.offlinepdf.studio.core.ocr
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import com.googlecode.tesseract.android.TessBaseAPI
 import com.offlinepdf.studio.core.common.DefaultDispatcher
@@ -28,6 +29,14 @@ data class OcrLanguageStatus(
         else -> engAvailable
     }
 }
+
+data class OcrWordBox(
+    val text: String,
+    val leftNorm: Float,
+    val topNorm: Float,
+    val rightNorm: Float,
+    val bottomNorm: Float
+)
 
 data class PageOcrResult(
     val pageIndex: Int,
@@ -149,6 +158,56 @@ class TesseractOcrEngine @Inject constructor(
             OcrRunResult.Error(t.localizedMessage ?: "OCR cancelled or failed.")
         } finally {
             activeTessApi = null
+            runCatching { tess.recycle() }
+        }
+    }
+
+    /**
+     * Silent background OCR indexer for scanned PDF pages in the Viewer:
+     * Reuses a single TessBaseAPI instance across all target pages, recycles each rendered
+     * bitmap immediately, and streams word-level normalized bounding boxes page-by-page.
+     */
+    suspend fun recognizeBitmapsSequentially(
+        pageIndices: List<Int>,
+        renderPageBitmap: suspend (Int) -> Bitmap?,
+        onPageIndexed: (pageIndex: Int, words: List<OcrWordBox>) -> Unit
+    ) = withContext(defaultDispatcher) {
+        if (pageIndices.isEmpty()) return@withContext
+        val status = checkLanguageAvailability()
+        val langCode = when {
+            status.engAvailable && status.hinAvailable -> "eng+hin"
+            status.engAvailable -> "eng"
+            status.hinAvailable -> "hin"
+            else -> return@withContext
+        }
+        val tess = TessBaseAPI()
+        try {
+            if (!tess.init(tessRootDir.absolutePath, langCode)) return@withContext
+            for (pageIdx in pageIndices) {
+                coroutineContext.ensureActive()
+                val bmp = runCatching { renderPageBitmap(pageIdx) }.getOrNull() ?: continue
+                try {
+                    if (bmp.isRecycled || bmp.width <= 2 || bmp.height <= 2) continue
+                    tess.setImage(bmp)
+                    // Trigger recognition before iterating word bounding boxes
+                    tess.getUTF8Text()
+                    val words = extractWordBoxes(tess, bmp.width.toFloat(), bmp.height.toFloat()).map { w ->
+                        OcrWordBox(
+                            text = w.text,
+                            leftNorm = w.leftNorm,
+                            topNorm = w.topNorm,
+                            rightNorm = w.rightNorm,
+                            bottomNorm = w.bottomNorm
+                        )
+                    }
+                    onPageIndexed(pageIdx, words)
+                } finally {
+                    runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                }
+            }
+        } catch (_: Throwable) {
+            // Cancelled or background OCR interrupted cleanly
+        } finally {
             runCatching { tess.recycle() }
         }
     }
