@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.offlinepdf.studio.core.common.IoDispatcher
 import com.offlinepdf.studio.core.database.BookmarkEntity
 import com.offlinepdf.studio.core.database.DocumentDao
+import com.offlinepdf.studio.core.ocr.OcrResultCache
 import com.offlinepdf.studio.core.ocr.OcrWordBox
 import com.offlinepdf.studio.core.ocr.TesseractOcrEngine
 import com.offlinepdf.studio.core.pdf.DetectedSignatureWidget
@@ -88,6 +89,7 @@ class PdfReaderViewModel @Inject constructor(
     private val documentDao: DocumentDao,
     private val signatureVerifier: PdfSignatureVerifier,
     private val ocrEngine: TesseractOcrEngine,
+    private val ocrResultCache: OcrResultCache,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher
 ) : ViewModel() {
 
@@ -339,15 +341,30 @@ class PdfReaderViewModel @Inject constructor(
 
     private fun startSilentBackgroundOcr(handle: PdfDocumentHandle, totalPages: Int) {
         backgroundOcrJob?.cancel()
-        ocrWordIndex.clear()
         if (totalPages <= 0) return
+        val filePath = localPdfPath
 
         backgroundOcrJob = viewModelScope.launch(ioDispatcher) {
-            delay(250)
+            delay(180)
             ensureActive()
+
+            // 1. Load any already-cached OCR pages immediately (never re-run OCR from zero!)
+            if (filePath != null) {
+                val cached = ocrResultCache.loadAllPages(filePath)
+                if (cached.isNotEmpty()) {
+                    ocrWordIndex.putAll(cached)
+                    val activeQuery = _uiState.value.searchQuery
+                    if (activeQuery.isNotBlank()) {
+                        searchText(activeQuery)
+                    }
+                }
+            }
+
+            // 2. Only OCR pages that lack native text AND are NOT already in shared OcrResultCache
             val scannedPages = mutableListOf<Int>()
             for (p in 0 until totalPages) {
                 ensureActive()
+                if (ocrWordIndex.containsKey(p)) continue
                 val nativeText = runCatching { handle.extractPageText(p).trim() }.getOrDefault("")
                 if (nativeText.length < 20) {
                     scannedPages.add(p)
@@ -369,9 +386,11 @@ class PdfReaderViewModel @Inject constructor(
                     }.getOrNull()
                 },
                 onPageIndexed = { pIdx, words ->
+                    ocrWordIndex[pIdx] = words
+                    if (filePath != null) {
+                        ocrResultCache.savePage(filePath, pIdx, words)
+                    }
                     if (words.isNotEmpty()) {
-                        ocrWordIndex[pIdx] = words
-                        // If the user is actively searching right now, refresh hits live!
                         val activeQuery = _uiState.value.searchQuery
                         if (activeQuery.isNotBlank()) {
                             searchText(activeQuery)

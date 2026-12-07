@@ -15,6 +15,8 @@ import com.offlinepdf.studio.core.pdf.MuPdfToolsEngine
 import com.offlinepdf.studio.core.pdf.OrganizerPageSpec
 import com.offlinepdf.studio.core.pdf.PdfCompressPreset
 import com.offlinepdf.studio.core.ocr.OcrRunResult
+import com.offlinepdf.studio.core.ocr.OcrResultCache
+import com.offlinepdf.studio.core.ocr.OcrWordBox
 import com.offlinepdf.studio.core.ocr.TesseractOcrEngine
 import com.offlinepdf.studio.core.pdf.PdfMetadataInfo
 import com.offlinepdf.studio.core.pdf.PdfSignatureInspectionItem
@@ -58,6 +60,13 @@ import java.io.File
 import java.io.FileInputStream
 import javax.inject.Inject
 
+enum class EditorPenType(val label: String, val widthMultiplier: Float, val opacity: Float) {
+    PENCIL("Pencil", 0.8f, 0.90f),
+    PEN("Pen", 1.0f, 1.0f),
+    MARKER("Marker", 2.4f, 0.42f),
+    BRUSH("Brush", 1.85f, 0.85f)
+}
+
 enum class EditorCategory(val label: String) {
     EDIT("Edit"),
     PAGES("Pages"),
@@ -85,6 +94,7 @@ data class PdfEditorUiState(
     val activeTool: PdfAnnotationTool = PdfAnnotationTool.PAN,
     val activeColorArgb: Int = Color.parseColor("#FFEB3B"),
     val strokeWidthPt: Float = 2.6f,
+    val activePenType: EditorPenType = EditorPenType.PEN,
     val fontSizePt: Float = 14f,
     val annotations: List<PdfEditAnnotation> = emptyList(),
     val canUndo: Boolean = false,
@@ -143,7 +153,7 @@ data class PdfEditorUiState(
     val draftRevision: Int = 0,
     val workingDraftPath: String? = null,
     val inlineEditingTextId: String? = null,
-    val isEditExistingTextMode: Boolean = false,
+    val isEditExistingTextMode: Boolean = true,
     val pageTextBlocksByPage: Map<Int, List<ExistingPdfTextBlock>> = emptyMap(),
     val scannedPageHintVisible: Boolean = false,
     val pendingShareFilePath: String? = null,
@@ -170,6 +180,7 @@ class PdfEditorViewModel @Inject constructor(
     private val toolsEngine: MuPdfToolsEngine,
     private val signatureVerifier: PdfSignatureVerifier,
     private val ocrEngine: TesseractOcrEngine,
+    private val ocrResultCache: OcrResultCache,
     private val acroFormEngine: MuPdfAcroFormAndRedactionEngine,
     private val existingTextEngine: MuPdfExistingTextEngine,
     private val checkpointStore: EditSessionCheckpointStore,
@@ -437,9 +448,14 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun selectTool(tool: PdfAnnotationTool) {
-        // Spec §5: Tapping an already-active tool deselects it and returns to Select (PAN) mode
+        // Tapping an already-active tool deselects it and returns to Select/Auto-Edit mode
         if (tool != PdfAnnotationTool.PAN && _uiState.value.activeTool == tool) {
-            _uiState.update { it.copy(activeTool = PdfAnnotationTool.PAN) }
+            _uiState.update {
+                it.copy(
+                    activeTool = PdfAnnotationTool.PAN,
+                    isEditExistingTextMode = it.activeCategory == EditorCategory.EDIT
+                )
+            }
             return
         }
         if (tool == PdfAnnotationTool.SIGNATURE && !_uiState.value.hasSavedSignature) {
@@ -534,8 +550,8 @@ class PdfEditorViewModel @Inject constructor(
         val item = PdfEditAnnotation.Ink(
             pageIndex = s.currentPage,
             colorArgb = s.activeColorArgb,
-            strokeWidthPt = s.strokeWidthPt,
-            opacity = 1.0f,
+            strokeWidthPt = (s.strokeWidthPt * s.activePenType.widthMultiplier).coerceIn(1f, 24f),
+            opacity = s.activePenType.opacity,
             strokes = listOf(points)
         )
         commitAnnotationList(s.annotations + item)
@@ -1493,6 +1509,23 @@ class PdfEditorViewModel @Inject constructor(
     fun runOfflineOcrInPlace(langCode: String) {
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
+            val cached = withContext(ioDispatcher) { ocrResultCache.loadAllPages(draft.absolutePath) }
+            val totalPages = _uiState.value.pageCount
+            if (totalPages > 0 && cached.size >= totalPages) {
+                val combined = (0 until totalPages).joinToString("\n\n") { idx ->
+                    val txt = cached[idx].orEmpty().joinToString(" ") { it.text }.trim()
+                    "--- Page ${idx + 1} ---\n$txt"
+                }
+                _uiState.update {
+                    it.copy(
+                        isBusyTool = false,
+                        extractedTextOutput = combined.ifBlank { "(No text detected)" },
+                        statusMessage = "Loaded cached OCR (${totalPages} pages)"
+                    )
+                }
+                return@launch
+            }
+
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Running offline OCR ($langCode)...", ocrLangCode = langCode) }
             val imgs = toolsEngine.renderPdfPagesToTempImages(draft.absolutePath, dpi = 200).getOrNull()
             if (imgs.isNullOrEmpty()) {
@@ -1504,12 +1537,20 @@ class PdfEditorViewModel @Inject constructor(
                     _uiState.update { it.copy(busyMessage = "OCR page $cur / $tot...") }
                 }) {
                     is OcrRunResult.Success -> {
+                        withContext(ioDispatcher) {
+                            res.pages.forEach { p ->
+                                val boxes = p.words.map { w ->
+                                    OcrWordBox(w.text, w.leftNorm, w.topNorm, w.rightNorm, w.bottomNorm)
+                                }
+                                ocrResultCache.savePage(draft.absolutePath, p.pageIndex, boxes)
+                            }
+                        }
                         val combined = res.pages.joinToString("\n\n") { p -> "--- Page ${p.pageIndex + 1} ---\n${p.fullText}" }
                         _uiState.update {
                             it.copy(
                                 isBusyTool = false,
                                 extractedTextOutput = combined.ifBlank { "(No text detected)" },
-                                statusMessage = "OCR finished (${res.pages.size} pages)"
+                                statusMessage = "OCR finished & cached (${res.pages.size} pages)"
                             )
                         }
                     }
@@ -2216,6 +2257,42 @@ class PdfEditorViewModel @Inject constructor(
                     )
                 }
             }
+        }
+    }
+
+    fun selectPenType(type: EditorPenType) {
+        _uiState.update { it.copy(activePenType = type, activeTool = PdfAnnotationTool.PEN, isEditExistingTextMode = false) }
+    }
+
+    fun replaceSelectedImageFromUri(imageUri: Uri) {
+        val sel = _uiState.value.selectedAnnotation as? PdfEditAnnotation.ImageStamp ?: return
+        viewModelScope.launch {
+            val savedPath = withContext(ioDispatcher) {
+                runCatching {
+                    val imgDir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+                    val dest = File(imgDir, "img_rep_${System.currentTimeMillis()}.png")
+                    context.contentResolver.openInputStream(imageUri)?.use { input ->
+                        val decoded = BitmapFactory.decodeStream(input) ?: return@runCatching null
+                        try {
+                            FileOutputStream(dest).use { out -> decoded.compress(Bitmap.CompressFormat.PNG, 95, out) }
+                        } finally {
+                            decoded.recycle()
+                        }
+                    } ?: return@runCatching null
+                    dest.absolutePath
+                }.getOrNull()
+            } ?: run {
+                _uiState.update { it.copy(errorMessage = "Could not load replacement image.") }
+                return@launch
+            }
+            val bmp = withContext(ioDispatcher) { runCatching { BitmapFactory.decodeFile(savedPath) }.getOrNull() }
+            if (bmp != null) {
+                _uiState.update { it.copy(imageBitmaps = it.imageBitmaps + (savedPath to bmp)) }
+            }
+            updateSelectedAnnotation { annot ->
+                if (annot is PdfEditAnnotation.ImageStamp) annot.copy(imagePath = savedPath) else annot
+            }
+            _uiState.update { it.copy(statusMessage = "Image replaced cleanly") }
         }
     }
 

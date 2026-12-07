@@ -184,11 +184,11 @@ fun PdfReaderScreen(
     val latestActiveValidateWidget by rememberUpdatedState(state.activeValidateWidget)
     val latestIsSearchMode by rememberUpdatedState(isSearchMode)
 
-    LaunchedEffect(state.currentPage, editorState.isEditExistingTextMode) {
+    LaunchedEffect(isEditOverlayOpen, state.currentPage, editorState.activeCategory, editorState.isEditExistingTextMode, editorState.workingDraftPath) {
         viewModel.dismissValidatePill()
         if (isEditOverlayOpen) {
             editorViewModel.syncCurrentPage(state.currentPage)
-            if (editorState.isEditExistingTextMode) {
+            if (editorState.isEditExistingTextMode && editorState.activeCategory == EditorCategory.EDIT) {
                 editorViewModel.loadExistingTextBlocksForPage(state.currentPage)
             }
         }
@@ -223,6 +223,11 @@ fun PdfReaderScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { imgUri ->
         if (imgUri != null) editorViewModel.insertImageOntoCurrentPage(imgUri)
+    }
+    val replaceImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { imgUri ->
+        if (imgUri != null) editorViewModel.replaceSelectedImageFromUri(imgUri)
     }
     val mergePdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -844,7 +849,9 @@ fun PdfReaderScreen(
                     onCloseEditMode = { isEditOverlayOpen = false },
                     onUndo = { editorViewModel.undo() },
                     onRedo = { editorViewModel.redo() },
-                    onSave = { saveEditedPdfLauncher.launch(editorViewModel.suggestedSaveFileName()) }
+                    onSave = { saveEditedPdfLauncher.launch(editorViewModel.suggestedSaveFileName()) },
+                    onShare = { sharePdfUri(context, uriString, state.documentTitle) },
+                    onShowInfo = { showInfoDialog = true }
                 )
                 // Signed-PDF Edit Warning Banner (non-destructive: warns that editing a copy may invalidate signatures)
                 if (state.detectedSignatureWidgets.isNotEmpty() && !signedWarningDismissed) {
@@ -954,6 +961,7 @@ fun PdfReaderScreen(
                 state = editorState,
                 viewModel = editorViewModel,
                 onPickImage = { insertImageLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onReplaceImage = { replaceImageLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onPickMergePdf = { mergePdfLauncher.launch(arrayOf("application/pdf")) },
                 onVerifySignature = { viewModel.openSignatureVerifySheet() }
             )
