@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 73
-        versionName = "12.3.0-edit-scan-first-and-font-match"
+        versionCode = 74
+        versionName = "12.3.1-param-name-fix"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

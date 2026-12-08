@@ -393,7 +393,7 @@ class MuPdfExistingTextEngine @Inject constructor(
                                 isBold = first.isBold,
                                 isItalic = first.isItalic,
                                 colorArgb = first.colorArgb,
-                                hasNativeFont = first.hasNativeFont
+                                hasNativeFontMetadata = first.hasNativeFont
                             )
                         }
                     } finally {
