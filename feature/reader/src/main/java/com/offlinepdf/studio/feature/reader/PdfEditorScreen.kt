@@ -697,6 +697,7 @@ fun PdfEditorScreen(
                         EditorToolChip(Icons.Outlined.Circle, "Circle", state.activeTool == PdfAnnotationTool.CIRCLE) { viewModel.selectTool(PdfAnnotationTool.CIRCLE) }
                         EditorToolChip(Icons.Outlined.StickyNote2, "Note", state.activeTool == PdfAnnotationTool.NOTE) { viewModel.selectTool(PdfAnnotationTool.NOTE) }
                     }
+                    null -> Unit
                     EditorCategory.EDIT -> {
                         EditorToolChip(Icons.Outlined.OpenWith, "Select", state.activeTool == PdfAnnotationTool.PAN) { viewModel.selectTool(PdfAnnotationTool.PAN) }
                         EditorToolChip(Icons.Outlined.Edit, "Edit Text", state.activeTool == PdfAnnotationTool.FILL_TEXT) { viewModel.selectTool(PdfAnnotationTool.FILL_TEXT) }

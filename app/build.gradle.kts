@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 59
-        versionName = "11.8.1-pro-insert-section"
+        versionCode = 63
+        versionName = "12.0.1-clean-menu-deselect"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

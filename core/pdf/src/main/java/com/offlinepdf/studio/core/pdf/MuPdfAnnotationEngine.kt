@@ -2,7 +2,9 @@ package com.offlinepdf.studio.core.pdf
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Matrix as AndroidMatrix
+import android.graphics.Paint
 import com.artifex.mupdf.fitz.Document
 import com.artifex.mupdf.fitz.Image
 import com.artifex.mupdf.fitz.PDFAnnotation
@@ -11,6 +13,7 @@ import com.artifex.mupdf.fitz.PDFPage
 import com.artifex.mupdf.fitz.Point
 import com.artifex.mupdf.fitz.Quad
 import com.artifex.mupdf.fitz.Rect
+import com.offlinepdf.studio.core.common.GoogleFontsPackManager
 import com.offlinepdf.studio.core.common.IoDispatcher
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -28,6 +31,7 @@ import kotlin.math.min
  */
 @Singleton
 class MuPdfAnnotationEngine @Inject constructor(
+    private val fontPackManager: GoogleFontsPackManager,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher
 ) {
     suspend fun saveAnnotatedCopy(
@@ -173,21 +177,45 @@ class MuPdfAnnotationEngine @Inject constructor(
                 val t = PdfAnnotationCoordinateMath.toPdfY(item.yNorm, y0, h)
                 val r = PdfAnnotationCoordinateMath.toPdfX((item.xNorm + item.widthNorm).coerceAtMost(0.98f), x0, w)
                 val b = PdfAnnotationCoordinateMath.toPdfY((item.yNorm + item.heightNorm).coerceAtMost(0.98f), y0, h)
-                val fontName = MuPdfExistingTextEngine.resolvePdfBase14Font(item.fontFamily, item.isBold, item.isItalic)
-                val annot = page.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
-                try {
-                    annot.setRect(Rect(l, t, max(r, l + 48f), max(b, t + item.fontSizePt * 1.4f)))
-                    annot.setDefaultAppearance(fontName, item.fontSizePt.coerceIn(8f, 56f), rgb)
-                    if (item.bgColorArgb != 0) {
-                        annot.setColor(PdfAnnotationCoordinateMath.argbToRgbFloats(item.bgColorArgb))
+                val boxW = max(r - l, 48f)
+                val boxH = max(b - t, item.fontSizePt * 1.45f)
+                val needsCustomGlyphRender = GoogleFontsPackManager.isCustomOrNonBase14Font(item.fontFamily) ||
+                    item.text.any { it.code > 127 } || item.isUnderline
+
+                val renderedPng = if (needsCustomGlyphRender) {
+                    renderHighDpiFreeTextPng(item, boxW, boxH)?.also { tempFiles.add(it) }
+                } else null
+
+                if (renderedPng != null && renderedPng.exists()) {
+                    val annot = page.createAnnotation(PDFAnnotation.TYPE_STAMP)
+                    val fitzImg = Image(renderedPng.absolutePath)
+                    try {
+                        annot.setRect(Rect(l, t - item.fontSizePt * 0.95f, l + boxW, t - item.fontSizePt * 0.95f + boxH))
+                        annot.setStampImage(fitzImg)
+                        annot.setOpacity(item.opacity.coerceIn(0.1f, 1.0f))
+                        annot.setAuthor("Aura PDF Editz")
+                        annot.update()
+                    } finally {
+                        fitzImg.destroy()
+                        annot.destroy()
                     }
-                    annot.setOpacity(item.opacity.coerceIn(0.1f, 1.0f))
-                    runCatching { annot.javaClass.getMethod("setQuadding", Int::class.javaPrimitiveType).invoke(annot, item.alignment.coerceIn(0, 2)) }
-                    annot.setContents(item.text)
-                    annot.setAuthor("Aura PDF Editz")
-                    annot.update()
-                } finally {
-                    annot.destroy()
+                } else {
+                    val fontName = MuPdfExistingTextEngine.resolvePdfBase14Font(item.fontFamily, item.isBold, item.isItalic)
+                    val annot = page.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
+                    try {
+                        annot.setRect(Rect(l, t, l + boxW, t + boxH))
+                        annot.setDefaultAppearance(fontName, item.fontSizePt.coerceIn(8f, 56f), rgb)
+                        if (item.bgColorArgb != 0) {
+                            annot.setColor(PdfAnnotationCoordinateMath.argbToRgbFloats(item.bgColorArgb))
+                        }
+                        annot.setOpacity(item.opacity.coerceIn(0.1f, 1.0f))
+                        runCatching { annot.javaClass.getMethod("setQuadding", Int::class.javaPrimitiveType).invoke(annot, item.alignment.coerceIn(0, 2)) }
+                        annot.setContents(item.text)
+                        annot.setAuthor("Aura PDF Editz")
+                        annot.update()
+                    } finally {
+                        annot.destroy()
+                    }
                 }
             }
 
@@ -247,6 +275,55 @@ class MuPdfAnnotationEngine @Inject constructor(
             }
         }
     }
+
+
+    private fun renderHighDpiFreeTextPng(
+        item: PdfEditAnnotation.FreeText,
+        boxWPt: Float,
+        boxHPt: Float
+    ): File? = runCatching {
+        val dpiScale = 3.5f // ~252 DPI crisp glyph rendering
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            color = item.colorArgb
+            textSize = item.fontSizePt.coerceIn(8f, 56f) * dpiScale
+            typeface = fontPackManager.resolveTypeface(item.fontFamily, item.isBold, item.isItalic)
+            isUnderlineText = item.isUnderline
+            textAlign = when (item.alignment) {
+                1 -> Paint.Align.CENTER
+                2 -> Paint.Align.RIGHT
+                else -> Paint.Align.LEFT
+            }
+        }
+        val lines = item.text.split("\n")
+        val fm = paint.fontMetrics
+        val lineHeight = (fm.descent - fm.ascent) * 1.15f
+        val maxLineW = lines.maxOfOrNull { paint.measureText(it) } ?: 32f
+        val bmpW = max((boxWPt * dpiScale).toInt(), (maxLineW + 16f).toInt()).coerceIn(32, 3200)
+        val bmpH = max((boxHPt * dpiScale).toInt(), (lines.size * lineHeight + 16f).toInt()).coerceIn(24, 2400)
+
+        val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bmp)
+            if (item.bgColorArgb != 0) {
+                canvas.drawColor(item.bgColorArgb)
+            }
+            val drawX = when (item.alignment) {
+                1 -> bmpW * 0.5f
+                2 -> bmpW - 6f
+                else -> 4f
+            }
+            var baseline = -fm.ascent + 4f
+            for (line in lines) {
+                canvas.drawText(line, drawX, baseline, paint)
+                baseline += lineHeight
+            }
+            val out = File.createTempFile("freetext_hd_", ".png")
+            FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            out
+        } finally {
+            bmp.recycle()
+        }
+    }.getOrNull()
 
     private fun createRotatedImageTemp(src: File, deg: Float): File? = runCatching {
         val bmp = BitmapFactory.decodeFile(src.absolutePath) ?: return null

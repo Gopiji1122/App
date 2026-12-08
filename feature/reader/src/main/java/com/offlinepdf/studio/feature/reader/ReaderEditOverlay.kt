@@ -84,6 +84,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -276,6 +277,11 @@ internal fun ReaderEditBottomDock(
     var activePenGroup by remember { mutableStateOf(PenOptionGroup.NONE) }
     var showShapePicker by remember { mutableStateOf(false) }
 
+    LaunchedEffect(state.activeCategory) {
+        showShapePicker = false
+        activePenGroup = PenOptionGroup.NONE
+    }
+
     val shapeTools = setOf(
         PdfAnnotationTool.ARROW, PdfAnnotationTool.LINE,
         PdfAnnotationTool.RECTANGLE, PdfAnnotationTool.CIRCLE,
@@ -425,7 +431,8 @@ internal fun ReaderEditBottomDock(
                                 OverlayMiniPill("Align", showAlignRow) { showAlignRow = !showAlignRow }
                                 OverlayMiniPill(if (selObj.bgColorArgb == 0) "BG: Off" else "BG: On", selObj.bgColorArgb != 0) { viewModel.cycleSelectedTextBg() }
                             } else if (selObj is PdfEditAnnotation.ImageStamp) {
-                                OverlayMiniPill("Replace", true) { onReplaceImage() }
+                                OverlayMiniPill("Edit Scan Text", true) { viewModel.makeScanTextEditableOnCurrentPage() }
+                                OverlayMiniPill("Replace", false) { onReplaceImage() }
                                 OverlayMiniPill("↺ -90°", false) { viewModel.rotateSelectedObject(-90f) }
                                 OverlayMiniPill("↻ +90°", false) { viewModel.rotateSelectedObject(90f) }
                                 OverlayMiniPill("Fit Width", false) { viewModel.fitSelectedImageToWidth() }
@@ -578,7 +585,7 @@ internal fun ReaderEditBottomDock(
         }
 
         // 3. 72dp Horizontally Scrollable Sub-Menu Tool Strip (auto-hides while keyboard is open)
-        AnimatedVisibility(visible = !isTypingInline) {
+        AnimatedVisibility(visible = !isTypingInline && state.activeCategory != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -619,26 +626,24 @@ internal fun ReaderEditBottomDock(
                             viewModel.selectTool(PdfAnnotationTool.TEXT)
                         }
                         OverlayToolChip(Icons.Outlined.Image, "Image", false) {
-                            showShapePicker = false
+                            showShapePicker = false; viewModel.clearActiveTool()
                             onPickImage()
                         }
                         OverlayToolChip(Icons.Outlined.CropSquare, "Shape", isShapeActive) {
-                            if (showShapePicker) {
+                            if (showShapePicker || state.activeTool in shapeTools) {
                                 showShapePicker = false
-                                viewModel.selectTool(PdfAnnotationTool.PAN)
+                                viewModel.clearActiveTool()
                             } else {
+                                viewModel.clearActiveTool()
                                 showShapePicker = true
-                                if (state.activeTool !in shapeTools) {
-                                    viewModel.selectTool(PdfAnnotationTool.ARROW)
-                                }
                             }
                         }
                         OverlayToolChip(Icons.Outlined.Gesture, "Sign", state.showSignaturePad) {
-                            showShapePicker = false
+                            showShapePicker = false; viewModel.clearActiveTool()
                             viewModel.openSignaturePad(true)
                         }
                         OverlayToolChip(Icons.Outlined.DateRange, "Date", false) {
-                            showShapePicker = false
+                            showShapePicker = false; viewModel.clearActiveTool()
                             viewModel.insertTodayDateStamp()
                         }
                         OverlayToolChip(Icons.Outlined.StickyNote2, "Note", state.activeTool == PdfAnnotationTool.NOTE) {
@@ -646,32 +651,34 @@ internal fun ReaderEditBottomDock(
                             viewModel.selectTool(PdfAnnotationTool.NOTE)
                         }
                         OverlayToolChip(Icons.Outlined.BrandingWatermark, "Watermark", state.hasActiveWatermark) {
-                            showShapePicker = false
+                            showShapePicker = false; viewModel.clearActiveTool()
                             viewModel.showWatermarkDialog(true)
                         }
                     }
                     EditorCategory.PAGES -> {
-                        OverlayToolChip(Icons.Outlined.GridView, "Organize", false) { showShapePicker = false; viewModel.openPagesOrganizer() }
-                        OverlayToolChip(Icons.Outlined.NoteAdd, "Blank", false) { showShapePicker = false; viewModel.appendBlankPageToDraft() }
-                        OverlayToolChip(Icons.Outlined.Layers, "Merge", false) { showShapePicker = false; onPickMergePdf() }
-                        OverlayToolChip(Icons.Outlined.ContentCut, "Split", false) { showShapePicker = false; viewModel.showSplitDialog(true) }
-                        OverlayToolChip(Icons.Outlined.FormatListNumbered, "Page Nos", false) { showShapePicker = false; viewModel.showPageNumbersDialog(true) }
+                        OverlayToolChip(Icons.Outlined.GridView, "Organize", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.openPagesOrganizer() }
+                        OverlayToolChip(Icons.Outlined.NoteAdd, "Blank", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.appendBlankPageToDraft() }
+                        OverlayToolChip(Icons.Outlined.Layers, "Merge", false) { showShapePicker = false; viewModel.clearActiveTool(); onPickMergePdf() }
+                        OverlayToolChip(Icons.Outlined.ContentCut, "Split", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.showSplitDialog(true) }
+                        OverlayToolChip(Icons.Outlined.FormatListNumbered, "Page Nos", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.showPageNumbersDialog(true) }
                     }
                     EditorCategory.PROTECT -> {
-                        OverlayToolChip(Icons.Outlined.VerifiedUser, "Verify", false) { showShapePicker = false; onVerifySignature() }
-                        OverlayToolChip(Icons.Outlined.Title, "Fill Form", false) { showShapePicker = false; viewModel.openAcroFormSheet() }
-                        OverlayToolChip(Icons.Outlined.AutoFixOff, "Redact", false) { showShapePicker = false; viewModel.showPermanentRedactDialog(true) }
-                        OverlayToolChip(Icons.Outlined.Lock, "Protect", false) { showShapePicker = false; viewModel.showProtectDialog(true) }
-                        OverlayToolChip(Icons.Outlined.LockOpen, "Unlock", false) { showShapePicker = false; viewModel.showUnlockDialog(true) }
-                        OverlayToolChip(Icons.Outlined.Info, "Metadata", false) { showShapePicker = false; viewModel.openMetadataDialog() }
+                        OverlayToolChip(Icons.Outlined.VerifiedUser, "Verify", false) { showShapePicker = false; viewModel.clearActiveTool(); onVerifySignature() }
+                        OverlayToolChip(Icons.Outlined.Title, "Fill Form", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.openAcroFormSheet() }
+                        OverlayToolChip(Icons.Outlined.AutoFixOff, "Redact", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.showPermanentRedactDialog(true) }
+                        OverlayToolChip(Icons.Outlined.Lock, "Protect", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.showProtectDialog(true) }
+                        OverlayToolChip(Icons.Outlined.LockOpen, "Unlock", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.showUnlockDialog(true) }
+                        OverlayToolChip(Icons.Outlined.Info, "Metadata", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.openMetadataDialog() }
                     }
                     EditorCategory.TOOLS -> {
-                        OverlayToolChip(Icons.Outlined.TextFields, "OCR", false) { showShapePicker = false; viewModel.openTextAndOcrSheet(autoRunOcr = true) }
-                        OverlayToolChip(Icons.Outlined.Description, "To Text", false) { showShapePicker = false; viewModel.openTextAndOcrSheet(autoRunOcr = false) }
-                        OverlayToolChip(Icons.Outlined.Compress, "Compress", false) { showShapePicker = false; viewModel.showCompressDialog(true) }
-                        OverlayToolChip(Icons.Outlined.Image, "To JPG", false) { showShapePicker = false; viewModel.showExportImagesDialog(true) }
-                        OverlayToolChip(Icons.Outlined.Print, "Print", false) { showShapePicker = false; viewModel.requestPrintCurrentPdf() }
+                        OverlayToolChip(Icons.Outlined.Edit, "Edit Scan", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.makeScanTextEditableOnCurrentPage() }
+                        OverlayToolChip(Icons.Outlined.TextFields, "OCR", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.openTextAndOcrSheet(autoRunOcr = true) }
+                        OverlayToolChip(Icons.Outlined.Description, "To Text", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.openTextAndOcrSheet(autoRunOcr = false) }
+                        OverlayToolChip(Icons.Outlined.Compress, "Compress", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.showCompressDialog(true) }
+                        OverlayToolChip(Icons.Outlined.Image, "To JPG", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.showExportImagesDialog(true) }
+                        OverlayToolChip(Icons.Outlined.Print, "Print", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.requestPrintCurrentPdf() }
                     }
+                    null -> Unit
                 }
             }
         }
@@ -795,7 +802,16 @@ internal fun DrawScope.drawPageAnnotationsOverlay(
     annotations: List<PdfEditAnnotation>,
     imageBitmaps: Map<String, Bitmap>,
     selectedAnnotationId: String?,
-    inlineEditingTextId: String? = null
+    inlineEditingTextId: String? = null,
+    resolveTypeface: (family: String, isBold: Boolean, isItalic: Boolean) -> android.graphics.Typeface = { _, b, i ->
+        val style = when {
+            b && i -> android.graphics.Typeface.BOLD_ITALIC
+            b -> android.graphics.Typeface.BOLD
+            i -> android.graphics.Typeface.ITALIC
+            else -> android.graphics.Typeface.NORMAL
+        }
+        android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, style)
+    }
 ) {
     fun px(x: Float) = x * size.width
     fun py(y: Float) = y * size.height
@@ -862,25 +878,28 @@ internal fun DrawScope.drawPageAnnotationsOverlay(
                     drawRect(Color(annot.bgColorArgb), Offset(x, y - textPx), Size(bw, bh))
                 }
                 drawContext.canvas.nativeCanvas.apply {
-                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG).apply {
                         this.color = annot.colorArgb
                         textSize = textPx
-                        isFakeBoldText = annot.isBold
-                        textSkewX = if (annot.isItalic) -0.2f else 0f
+                        typeface = resolveTypeface(annot.fontFamily, annot.isBold, annot.isItalic)
                         isUnderlineText = annot.isUnderline
+                        textAlign = when (annot.alignment) {
+                            1 -> android.graphics.Paint.Align.CENTER
+                            2 -> android.graphics.Paint.Align.RIGHT
+                            else -> android.graphics.Paint.Align.LEFT
+                        }
+                    }
+                    val bw = (annot.widthNorm * size.width).coerceAtLeast(textPx * 2f)
+                    val drawX = when (annot.alignment) {
+                        1 -> x + bw * 0.5f
+                        2 -> x + bw
+                        else -> x
                     }
                     annot.text.split("\n").forEachIndexed { idx, line ->
-                        drawText(line, x, y + idx * (textPx * 1.25f), paint)
+                        drawText(line, drawX, y + idx * (textPx * 1.25f), paint)
                     }
                 }
-                if (annot.id == selectedAnnotationId) {
-                    drawRect(
-                        OverlayAccent,
-                        Offset(x - 4f, y - textPx),
-                        Size((annot.widthNorm * size.width).coerceAtLeast(48f), (annot.heightNorm * size.height).coerceAtLeast(textPx * 1.4f)),
-                        style = Stroke(2.dp.toPx())
-                    )
-                }
+
             }
             is PdfEditAnnotation.ImageStamp -> {
                 val bmp = imageBitmaps[annot.imagePath]

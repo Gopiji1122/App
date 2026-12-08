@@ -66,6 +66,8 @@ import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import com.offlinepdf.studio.core.ocr.ScannedEditableTextBlock
+import com.offlinepdf.studio.core.pdf.ExistingPdfImageBlock
 import com.offlinepdf.studio.core.pdf.ExistingPdfTextBlock
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -183,6 +185,12 @@ fun PdfReaderScreen(
     var isSearchMode by remember { mutableStateOf(false) }
     val latestActiveValidateWidget by rememberUpdatedState(state.activeValidateWidget)
     val latestIsSearchMode by rememberUpdatedState(isSearchMode)
+
+    LaunchedEffect(isEditOverlayOpen) {
+        if (isEditOverlayOpen) {
+            editorViewModel.resetEditMenuSelection()
+        }
+    }
 
     LaunchedEffect(isEditOverlayOpen, state.currentPage, editorState.activeCategory, editorState.isEditExistingTextMode, editorState.workingDraftPath) {
         viewModel.dismissValidatePill()
@@ -364,7 +372,7 @@ fun PdfReaderScreen(
     LaunchedEffect(isScrolling, isDraggingScrollbar, state.pageCount) {
         if (state.pageCount > 0 && !isScrolling && !isDraggingScrollbar) {
             delay(140)
-            val idx = listState.firstVisibleItemIndex
+            val idx = findDominantVisiblePage(listState, state.pageCount)
             viewModel.onPageChanged(idx)
             viewModel.schedulePredictivePrefetch(idx, prefetchWidthPx)
         }
@@ -524,6 +532,8 @@ fun PdfReaderScreen(
                                 selectedAnnotationId = editorState.selectedAnnotationId,
                                 inlineEditingTextId = editorState.inlineEditingTextId,
                                 existingTextBlocks = if (isEditOverlayOpen && editorState.isEditExistingTextMode) editorState.pageTextBlocksByPage[pageIndex].orEmpty() else emptyList(),
+                                existingImageBlocks = if (isEditOverlayOpen && editorState.isEditExistingTextMode) editorState.pageImageBlocksByPage[pageIndex].orEmpty() else emptyList(),
+                                scannedTextBlocks = if (isEditOverlayOpen && editorState.isEditExistingTextMode) editorState.scannedTextBlocksByPage[pageIndex].orEmpty() else emptyList(),
                                 activeEditTool = if (isEditOverlayOpen) editorState.activeTool else PdfAnnotationTool.PAN,
                                 activeEditColorArgb = editorState.activeColorArgb,
                                 activeEditStrokePt = editorState.strokeWidthPt,
@@ -542,6 +552,9 @@ fun PdfReaderScreen(
                                 onMoveLayer = { dx, dy -> editorViewModel.moveSelectedObjectLive(dx, dy) },
                                 onResizeLayer = { dx, dy -> editorViewModel.resizeSelectedObjectLive(dx, dy) },
                                 onTapExistingTextBlock = { blk -> editorViewModel.convertExistingTextBlockToInlineLayer(blk) },
+                                onTapExistingImageBlock = { blk -> editorViewModel.convertExistingImageBlockToLayer(blk) },
+                                onTapScannedTextBlock = { blk -> editorViewModel.convertScannedTextBlockToInlineLayer(blk) },
+                                resolveTypeface = { fam, b, i -> editorViewModel.resolveFontTypeface(fam, b, i) },
                                 onEditMarkupDrag = { s, e -> editorViewModel.addMarkupDragOnPage(pageIndex, s, e) },
                                 onEditShapeDrag = { s, e -> editorViewModel.addShapeDragOnPage(pageIndex, s, e) },
                                 onEditInkStroke = { pts -> editorViewModel.addInkStrokeOnPage(pageIndex, pts) },
@@ -885,35 +898,7 @@ fun PdfReaderScreen(
                         }
                     }
                 }
-                // Scanned-Page Detection Hint with 1-tap Offline OCR
-                if (editorState.scannedPageHintVisible) {
-                    Surface(
-                        color = Color(0xEB14233C),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "This page looks scanned/image-based. Run Offline OCR to recognize text.",
-                                color = Color(0xFFBFDBFE),
-                                fontSize = 11.5.sp,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = {
-                                editorViewModel.dismissScannedPageHint()
-                                editorViewModel.openTextAndOcrSheet(autoRunOcr = true)
-                            }) {
-                                Text("Run OCR", color = Color(0xFF60A5FA), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            TextButton(onClick = { editorViewModel.dismissScannedPageHint() }) {
-                                Text("✕", color = Color(0xFF94A3B8), fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
+
             }
         }
 
@@ -1150,6 +1135,27 @@ fun PdfReaderScreen(
  * Uses rememberUpdatedState so subsequent drags ALWAYS start from the exact current page
  * under the user's thumb—never jumping back to page 1.
  */
+private fun findDominantVisiblePage(listState: LazyListState, pageCount: Int): Int {
+    if (pageCount <= 1) return 0
+    val info = listState.layoutInfo
+    val items = info.visibleItemsInfo
+    if (items.isEmpty()) return listState.firstVisibleItemIndex.coerceIn(0, pageCount - 1)
+    val vpStart = info.viewportStartOffset
+    val vpEnd = info.viewportEndOffset
+    var bestPage = items.first().index
+    var bestVisiblePx = -1
+    for (item in items) {
+        val visTop = maxOf(item.offset, vpStart)
+        val visBot = minOf(item.offset + item.size, vpEnd)
+        val visH = (visBot - visTop).coerceAtLeast(0)
+        if (visH > bestVisiblePx) {
+            bestVisiblePx = visH
+            bestPage = item.index
+        }
+    }
+    return bestPage.coerceIn(0, pageCount - 1)
+}
+
 @Composable
 private fun ScrubberPagePill(
     listState: LazyListState,
@@ -1158,7 +1164,7 @@ private fun ScrubberPagePill(
     pageCount: Int
 ) {
     val livePage by remember(listState, pageCount) {
-        derivedStateOf { listState.firstVisibleItemIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0)) }
+        derivedStateOf { findDominantVisiblePage(listState, pageCount) }
     }
     val displayedPage = if (isDragging) {
         (dragFractionProvider() * (pageCount - 1).coerceAtLeast(1)).roundToInt().coerceIn(0, (pageCount - 1).coerceAtLeast(0))
@@ -1320,6 +1326,8 @@ private fun SmoothPdfPageItem(
     selectedAnnotationId: String? = null,
     inlineEditingTextId: String? = null,
     existingTextBlocks: List<ExistingPdfTextBlock> = emptyList(),
+    existingImageBlocks: List<ExistingPdfImageBlock> = emptyList(),
+    scannedTextBlocks: List<ScannedEditableTextBlock> = emptyList(),
     activeEditTool: PdfAnnotationTool = PdfAnnotationTool.PAN,
     activeEditColorArgb: Int = android.graphics.Color.YELLOW,
     activeEditStrokePt: Float = 2.6f,
@@ -1332,6 +1340,19 @@ private fun SmoothPdfPageItem(
     onMoveLayer: (Float, Float) -> Unit = { _, _ -> },
     onResizeLayer: (Float, Float) -> Unit = { _, _ -> },
     onTapExistingTextBlock: (ExistingPdfTextBlock) -> Unit = {},
+    onTapExistingImageBlock: (ExistingPdfImageBlock) -> Unit = {},
+    onTapScannedTextBlock: (ScannedEditableTextBlock) -> Unit = {},
+    resolveTypeface: (String, Boolean, Boolean) -> android.graphics.Typeface = { _, b, i ->
+        android.graphics.Typeface.create(
+            android.graphics.Typeface.SANS_SERIF,
+            when {
+                b && i -> android.graphics.Typeface.BOLD_ITALIC
+                b -> android.graphics.Typeface.BOLD
+                i -> android.graphics.Typeface.ITALIC
+                else -> android.graphics.Typeface.NORMAL
+            }
+        )
+    },
     onEditMarkupDrag: (PdfNormPoint, PdfNormPoint) -> Unit = { _, _ -> },
     onEditShapeDrag: (PdfNormPoint, PdfNormPoint) -> Unit = { _, _ -> },
     onEditInkStroke: (List<PdfNormPoint>) -> Unit = {},
@@ -1468,7 +1489,7 @@ private fun SmoothPdfPageItem(
                     }
                     // Render all in-place editor annotations directly on this continuous-scroll page
                     if (pageAnnotations.isNotEmpty()) {
-                        drawPageAnnotationsOverlay(pageAnnotations, imageBitmaps, selectedAnnotationId, inlineEditingTextId)
+                        drawPageAnnotationsOverlay(pageAnnotations, imageBitmaps, selectedAnnotationId, inlineEditingTextId, resolveTypeface)
                     }
                     // Live preview while drawing/marking on this page
                     val ds = liveDragStart
@@ -1593,6 +1614,77 @@ private fun SmoothPdfPageItem(
                 }
             }
 
+            // Embedded Native PDF Image Boxes (amber dashed border — tap to Move / Resize / Rotate / Replace / Delete!)
+            if (isEditMode && existingImageBlocks.isNotEmpty() && scannedTextBlocks.isEmpty()) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    existingImageBlocks.forEach { blk ->
+                        val l = blk.leftNorm * size.width
+                        val t = blk.topNorm * size.height
+                        val w = max(20f, (blk.rightNorm - blk.leftNorm) * size.width)
+                        val h = max(20f, (blk.bottomNorm - blk.topNorm) * size.height)
+                        drawRect(
+                            color = Color(0x14F59E0B),
+                            topLeft = Offset(l, t),
+                            size = Size(w, h)
+                        )
+                        drawRect(
+                            color = Color(0xFFF59E0B),
+                            topLeft = Offset(l, t),
+                            size = Size(w, h),
+                            style = Stroke(
+                                width = 2.0f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 6f), 0f)
+                            )
+                        )
+                    }
+                }
+                existingImageBlocks.forEach { blk ->
+                    Box(
+                        modifier = Modifier
+                            .offset(x = pageWidthDp * blk.leftNorm, y = pageHeightDp * blk.topNorm)
+                            .width(pageWidthDp * (blk.rightNorm - blk.leftNorm).coerceAtLeast(0.06f))
+                            .height(pageHeightDp * (blk.bottomNorm - blk.topNorm).coerceAtLeast(0.05f))
+                            .clickable { onTapExistingImageBlock(blk) }
+                    )
+                }
+            }
+
+
+            // Scanned-Page OCR Editable Text Boxes (emerald dashed border — tap to Telea-inpaint & edit in matched font!)
+            if (isEditMode && scannedTextBlocks.isNotEmpty()) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    scannedTextBlocks.forEach { blk ->
+                        val l = blk.leftNorm * size.width
+                        val t = blk.topNorm * size.height
+                        val w = max(16f, (blk.rightNorm - blk.leftNorm) * size.width)
+                        val h = max(12f, (blk.bottomNorm - blk.topNorm) * size.height)
+                        drawRect(
+                            color = Color(0x1C10B981),
+                            topLeft = Offset(l, t),
+                            size = Size(w, h)
+                        )
+                        drawRect(
+                            color = Color(0xFF10B981),
+                            topLeft = Offset(l, t),
+                            size = Size(w, h),
+                            style = Stroke(
+                                width = 1.8f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f), 0f)
+                            )
+                        )
+                    }
+                }
+                scannedTextBlocks.forEach { blk ->
+                    Box(
+                        modifier = Modifier
+                            .offset(x = pageWidthDp * blk.leftNorm, y = pageHeightDp * blk.topNorm)
+                            .width(pageWidthDp * (blk.rightNorm - blk.leftNorm).coerceAtLeast(0.06f))
+                            .height(pageHeightDp * (blk.bottomNorm - blk.topNorm).coerceAtLeast(0.028f))
+                            .clickable { onTapScannedTextBlock(blk) }
+                    )
+                }
+            }
+
             // Interactive Movable, Resizable & Double-Tap-Editable Layers (FreeText & ImageStamp) in Edit Mode
             if (isEditMode && activeEditTool == PdfAnnotationTool.PAN) {
                 val pageWpx = with(LocalDensity.current) { pageWidthDp.toPx().coerceAtLeast(1f) }
@@ -1613,8 +1705,8 @@ private fun SmoothPdfPageItem(
                                     .width(boxWidthDp)
                                     .height(if (isInlineEditing) boxHeightDp.coerceAtLeast(52.dp) else boxHeightDp)
                                     .border(
-                                        width = if (isSelected || isInlineEditing) 1.5.dp else 0.7.dp,
-                                        color = if (isSelected || isInlineEditing) Color(0xFF2B84F6) else Color(0x552B84F6),
+                                        width = if (isSelected || isInlineEditing) 1.5.dp else 0.dp,
+                                        color = if (isSelected || isInlineEditing) Color(0xFF2B84F6) else Color.Transparent,
                                         shape = RoundedCornerShape(4.dp)
                                     )
                                     .background(if (isInlineEditing) Color(0xF2FFFFFF) else Color.Transparent, RoundedCornerShape(4.dp))
