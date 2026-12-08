@@ -18,6 +18,7 @@ import java.lang.reflect.Proxy
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.max
 import kotlin.math.min
 
@@ -34,7 +35,8 @@ data class ExistingPdfTextBlock(
     val isBold: Boolean = false,
     val isItalic: Boolean = false,
     val colorArgb: Int = 0xFF111827.toInt(),
-    val hasNativeFontMetadata: Boolean = false
+    val hasNativeFontMetadata: Boolean = false,
+    val rotationDeg: Float = 0f
 )
 
 data class ExistingPdfImageBlock(
@@ -43,7 +45,8 @@ data class ExistingPdfImageBlock(
     val leftNorm: Float,
     val topNorm: Float,
     val rightNorm: Float,
-    val bottomNorm: Float
+    val bottomNorm: Float,
+    val label: String = "Image"
 )
 
 /**
@@ -63,7 +66,8 @@ class MuPdfExistingTextEngine @Inject constructor(
         val isItalic: Boolean,
         val colorArgb: Int,
         val sizePt: Float,
-        val hasNativeFont: Boolean = false
+        val hasNativeFont: Boolean = false,
+        val rotationDeg: Float = 0f
     )
 
     private data class LineSpan(
@@ -77,7 +81,8 @@ class MuPdfExistingTextEngine @Inject constructor(
         val isBold: Boolean,
         val isItalic: Boolean,
         val colorArgb: Int,
-        val hasNativeFont: Boolean = false
+        val hasNativeFont: Boolean = false,
+        val rotationDeg: Float = 0f
     )
 
     private fun resolveStyleFromFontObj(fontObj: Any?, rawSize: Float, rawArgb: Int, fallbackH: Float): CharStyleInfo {
@@ -162,6 +167,8 @@ class MuPdfExistingTextEngine @Inject constructor(
                             var prevX1 = Float.NaN
                             var curStyle: CharStyleInfo? = null
                             var lineGapThreshold = 18f
+                            var rotSum = 0.0
+                            var rotCount = 0
 
                             fun flushWalkSpan() {
                                 val txt = sb.toString().trim()
@@ -180,7 +187,11 @@ class MuPdfExistingTextEngine @Inject constructor(
                                             isBold = stInfo.isBold,
                                             isItalic = stInfo.isItalic,
                                             colorArgb = stInfo.colorArgb,
-                                            hasNativeFont = stInfo.hasNativeFont
+                                            hasNativeFont = stInfo.hasNativeFont,
+                                            rotationDeg = if (rotCount > 0) {
+                                                val avg = (rotSum / rotCount).toFloat()
+                                                if (abs(avg) < 1.5f) 0f else avg
+                                            } else 0f
                                         )
                                     )
                                 }
@@ -188,6 +199,7 @@ class MuPdfExistingTextEngine @Inject constructor(
                                 curX0 = Float.MAX_VALUE; curY0 = Float.MAX_VALUE
                                 curX1 = -Float.MAX_VALUE; curY1 = -Float.MAX_VALUE
                                 curStyle = null
+                                rotSum = 0.0; rotCount = 0
                             }
 
                             val proxy = Proxy.newProxyInstance(
@@ -242,6 +254,12 @@ class MuPdfExistingTextEngine @Inject constructor(
                                                         if (cy0 < curY0) curY0 = cy0
                                                         if (cx1 > curX1) curX1 = cx1
                                                         if (cy1 > curY1) curY1 = cy1
+                                                        val dx = (q.ur_x - q.ul_x).toDouble()
+                                                        val dy = (q.ur_y - q.ul_y).toDouble()
+                                                        if (dx * dx + dy * dy > 0.25) {
+                                                            rotSum += Math.toDegrees(atan2(dy, dx))
+                                                            rotCount++
+                                                        }
                                                     }
                                                     prevX1 = cx1
                                                 }
@@ -273,6 +291,8 @@ class MuPdfExistingTextEngine @Inject constructor(
                                 var curY1 = -Float.MAX_VALUE
                                 var prevX1 = Float.NaN
                                 var curStyle: CharStyleInfo? = null
+                                var rotSum = 0.0
+                                var rotCount = 0
 
                                 fun flushSpan() {
                                     val txt = sb.toString().trim()
@@ -291,7 +311,11 @@ class MuPdfExistingTextEngine @Inject constructor(
                                                 isBold = stInfo.isBold,
                                                 isItalic = stInfo.isItalic,
                                                 colorArgb = stInfo.colorArgb,
-                                                hasNativeFont = stInfo.hasNativeFont
+                                                hasNativeFont = stInfo.hasNativeFont,
+                                                rotationDeg = if (rotCount > 0) {
+                                                    val avg = (rotSum / rotCount).toFloat()
+                                                    if (abs(avg) < 1.5f) 0f else avg
+                                                } else 0f
                                             )
                                         )
                                     }
@@ -301,6 +325,7 @@ class MuPdfExistingTextEngine @Inject constructor(
                                     curX1 = -Float.MAX_VALUE
                                     curY1 = -Float.MAX_VALUE
                                     curStyle = null
+                                    rotSum = 0.0; rotCount = 0
                                 }
 
                                 for (ch in chars) {
@@ -336,6 +361,12 @@ class MuPdfExistingTextEngine @Inject constructor(
                                         if (cy0 < curY0) curY0 = cy0
                                         if (cx1 > curX1) curX1 = cx1
                                         if (cy1 > curY1) curY1 = cy1
+                                        val dx = (q.ur_x - q.ul_x).toDouble()
+                                        val dy = (q.ur_y - q.ul_y).toDouble()
+                                        if (dx * dx + dy * dy > 0.25) {
+                                            rotSum += Math.toDegrees(atan2(dy, dx))
+                                            rotCount++
+                                        }
                                     }
                                     prevX1 = cx1
                                 }
@@ -358,7 +389,7 @@ class MuPdfExistingTextEngine @Inject constructor(
                                     sp.isBold == last.isBold &&
                                     sp.isItalic == last.isItalic &&
                                     sp.colorArgb == last.colorArgb &&
-                                    abs(sp.fontPt - last.fontPt) <= 1.2f
+                                    abs(sp.fontPt - last.fontPt) <= 1.2f && abs(sp.rotationDeg - last.rotationDeg) <= 3f
                                 vGap in -4f..(spH * 0.95f) && sameColLeft && horizOverlap && sameStyle
                             }
                             if (target != null) {
@@ -393,7 +424,8 @@ class MuPdfExistingTextEngine @Inject constructor(
                                 isBold = first.isBold,
                                 isItalic = first.isItalic,
                                 colorArgb = first.colorArgb,
-                                hasNativeFontMetadata = first.hasNativeFont
+                                hasNativeFontMetadata = first.hasNativeFont,
+                                rotationDeg = first.rotationDeg
                             )
                         }
                     } finally {
@@ -819,7 +851,26 @@ class MuPdfExistingTextEngine @Inject constructor(
                         val cy = (block.topNorm * fullBmp.height).toInt().coerceIn(0, fullBmp.height - 2)
                         val cw = ((block.rightNorm - block.leftNorm) * fullBmp.width).toInt().coerceIn(2, fullBmp.width - cx)
                         val ch = ((block.bottomNorm - block.topNorm) * fullBmp.height).toInt().coerceIn(2, fullBmp.height - cy)
-                        val cropped = Bitmap.createBitmap(fullBmp, cx, cy, cw, ch)
+                        val rawCropped = Bitmap.createBitmap(fullBmp, cx, cy, cw, ch)
+                        val cropped = if (block.label != "Image") {
+                            val mut = rawCropped.copy(Bitmap.Config.ARGB_8888, true)
+                            rawCropped.recycle()
+                            val px = IntArray(mut.width * mut.height)
+                            mut.getPixels(px, 0, mut.width, 0, 0, mut.width, mut.height)
+                            for (i in px.indices) {
+                                val c = px[i]
+                                val r = (c shr 16) and 0xFF
+                                val g = (c shr 8) and 0xFF
+                                val bl = c and 0xFF
+                                if (r >= 246 && g >= 246 && bl >= 246) {
+                                    px[i] = 0
+                                }
+                            }
+                            mut.setPixels(px, 0, mut.width, 0, 0, mut.width, mut.height)
+                            mut
+                        } else {
+                            rawCropped
+                        }
                         try {
                             val pngFile = File(outputPngPath).apply { parentFile?.mkdirs() }
                             FileOutputStream(pngFile).use { fos -> cropped.compress(Bitmap.CompressFormat.PNG, 95, fos) }

@@ -137,7 +137,8 @@ class ScannedTextStyleAnalyzer @Inject constructor(
         // 2. Analyze exact paper color, ink color, tight font size, Bold, Italic & Font Family per segment
         lineSegments.mapIndexedNotNull { idx, seg ->
             val text = seg.joinToString(" ") { it.text }.trim()
-            if (text.isEmpty()) return@mapIndexedNotNull null
+            val realChars = text.count { ch -> ch.isLetterOrDigit() || ch in '\u0900'..'\u097F' }
+            if (text.isEmpty() || realChars < 2) return@mapIndexedNotNull null
             val x0 = seg.minOf { it.x0 }
             val y0 = seg.minOf { it.y0 }
             val x1 = seg.maxOf { it.x1 }

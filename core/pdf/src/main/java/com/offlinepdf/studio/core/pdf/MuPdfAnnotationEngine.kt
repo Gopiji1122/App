@@ -21,6 +21,7 @@ import java.io.File
 import java.io.FileOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -180,7 +181,7 @@ class MuPdfAnnotationEngine @Inject constructor(
                 val boxW = max(r - l, 48f)
                 val boxH = max(b - t, item.fontSizePt * 1.45f)
                 val needsCustomGlyphRender = GoogleFontsPackManager.isCustomOrNonBase14Font(item.fontFamily) ||
-                    item.text.any { it.code > 127 } || item.isUnderline
+                    item.text.any { it.code > 127 } || item.isUnderline || abs(item.rotationDeg) > 1.5f
 
                 val renderedPng = if (needsCustomGlyphRender) {
                     renderHighDpiFreeTextPng(item, boxW, boxH)?.also { tempFiles.add(it) }
@@ -317,9 +318,17 @@ class MuPdfAnnotationEngine @Inject constructor(
                 canvas.drawText(line, drawX, baseline, paint)
                 baseline += lineHeight
             }
-            val out = File.createTempFile("freetext_hd_", ".png")
-            FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            out
+            val finalBmp = if (abs(item.rotationDeg) > 1.5f) {
+                val m = AndroidMatrix().apply { postRotate(item.rotationDeg) }
+                Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+            } else bmp
+            try {
+                val out = File.createTempFile("freetext_hd_", ".png")
+                FileOutputStream(out).use { finalBmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                out
+            } finally {
+                if (finalBmp !== bmp) finalBmp.recycle()
+            }
         } finally {
             bmp.recycle()
         }

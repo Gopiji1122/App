@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 74
-        versionName = "12.3.1-param-name-fix"
+        versionCode = 77
+        versionName = "12.4.1-dashed-border-and-ocr-filter"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

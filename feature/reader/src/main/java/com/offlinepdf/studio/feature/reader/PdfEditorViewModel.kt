@@ -23,6 +23,7 @@ import com.offlinepdf.studio.core.ocr.OcrRunResult
 import com.offlinepdf.studio.core.ocr.OcrResultCache
 import com.offlinepdf.studio.core.ocr.OcrWordBox
 import com.offlinepdf.studio.core.ocr.ScannedEditableTextBlock
+import com.offlinepdf.studio.core.ocr.PdfGraphicObjectDetector
 import com.offlinepdf.studio.core.ocr.ScannedTextStyleAnalyzer
 import com.offlinepdf.studio.core.ocr.TesseractOcrEngine
 import com.offlinepdf.studio.core.pdf.PdfMetadataInfo
@@ -192,6 +193,7 @@ class PdfEditorViewModel @Inject constructor(
     private val ocrEngine: TesseractOcrEngine,
     private val ocrResultCache: OcrResultCache,
     private val scannedTextStyleAnalyzer: ScannedTextStyleAnalyzer,
+    private val graphicObjectDetector: PdfGraphicObjectDetector,
     private val fontPackManager: GoogleFontsPackManager,
     private val acroFormEngine: MuPdfAcroFormAndRedactionEngine,
     private val existingTextEngine: MuPdfExistingTextEngine,
@@ -995,7 +997,7 @@ class PdfEditorViewModel @Inject constructor(
                 }
                 val pageIdx = _uiState.value.currentPage
                 val updatedTextBlocks = if (restored) existingTextEngine.extractTextBlocks(draft.absolutePath, pageIdx, activePassword).getOrDefault(emptyList()) else null
-                val updatedImgBlocks = if (restored) existingTextEngine.extractImageBlocks(draft.absolutePath, pageIdx, activePassword).getOrDefault(emptyList()) else null
+                val updatedImgBlocks = if (restored) extractCombinedImageAndGraphicBlocks(draft.absolutePath, pageIdx, updatedTextBlocks.orEmpty()) else null
                 _uiState.update { st ->
                     st.copy(
                         annotations = prev.annotations,
@@ -1046,7 +1048,7 @@ class PdfEditorViewModel @Inject constructor(
                 }
                 val pageIdx = _uiState.value.currentPage
                 val updatedTextBlocks = if (restored) existingTextEngine.extractTextBlocks(draft.absolutePath, pageIdx, activePassword).getOrDefault(emptyList()) else null
-                val updatedImgBlocks = if (restored) existingTextEngine.extractImageBlocks(draft.absolutePath, pageIdx, activePassword).getOrDefault(emptyList()) else null
+                val updatedImgBlocks = if (restored) extractCombinedImageAndGraphicBlocks(draft.absolutePath, pageIdx, updatedTextBlocks.orEmpty()) else null
                 _uiState.update { st ->
                     st.copy(
                         annotations = next.annotations,
@@ -2319,11 +2321,41 @@ class PdfEditorViewModel @Inject constructor(
         }
     }
 
+    private suspend fun extractCombinedImageAndGraphicBlocks(
+        draftPath: String,
+        pageIndex: Int,
+        textBlocks: List<ExistingPdfTextBlock>
+    ): List<ExistingPdfImageBlock> {
+        val nativeImgs = existingTextEngine.extractImageBlocks(draftPath, pageIndex, activePassword).getOrDefault(emptyList())
+        val rendered = existingTextEngine.renderPageBitmapForAnalysis(draftPath, pageIndex, maxSidePx = 1000, password = activePassword)
+            ?: return nativeImgs
+        val (bmp, _, _) = rendered
+        return try {
+            val textRects = textBlocks.map { floatArrayOf(it.leftNorm, it.topNorm, it.rightNorm, it.bottomNorm) }
+            val existingRects = nativeImgs.map { floatArrayOf(it.leftNorm, it.topNorm, it.rightNorm, it.bottomNorm) }
+            val cvObjs = graphicObjectDetector.detectGraphicObjects(bmp, pageIndex, textRects, existingRects)
+            val mapped = cvObjs.map { obj ->
+                ExistingPdfImageBlock(
+                    id = obj.id,
+                    pageIndex = obj.pageIndex,
+                    leftNorm = obj.leftNorm,
+                    topNorm = obj.topNorm,
+                    rightNorm = obj.rightNorm,
+                    bottomNorm = obj.bottomNorm,
+                    label = obj.kindLabel
+                )
+            }
+            nativeImgs + mapped
+        } finally {
+            runCatching { if (!bmp.isRecycled) bmp.recycle() }
+        }
+    }
+
     fun loadExistingTextBlocksForPage(pageIndex: Int) {
         val draftPath = workingDraftFile?.absolutePath ?: return
         viewModelScope.launch {
             val blocks = existingTextEngine.extractTextBlocks(draftPath, pageIndex, activePassword).getOrDefault(emptyList())
-            val imgBlocks = existingTextEngine.extractImageBlocks(draftPath, pageIndex, activePassword).getOrDefault(emptyList())
+            val imgBlocks = extractCombinedImageAndGraphicBlocks(draftPath, pageIndex, blocks)
             _uiState.update { st ->
                 st.copy(
                     pageTextBlocks = if (st.currentPage == pageIndex) blocks else st.pageTextBlocks,
@@ -2778,7 +2810,8 @@ class PdfEditorViewModel @Inject constructor(
                     bottomNorm = block.bottomNorm
                 )
                 commitAnnotationList(_uiState.value.annotations + imgLayer, draftBackupPath = preImgBackup)
-                val updatedImgs = existingTextEngine.extractImageBlocks(draft.absolutePath, block.pageIndex, activePassword).getOrDefault(emptyList())
+                val curTexts = _uiState.value.pageTextBlocksByPage[block.pageIndex].orEmpty()
+                val updatedImgs = extractCombinedImageAndGraphicBlocks(draft.absolutePath, block.pageIndex, curTexts)
                 _uiState.update { st ->
                     st.copy(
                         isBusyTool = false,
@@ -2788,7 +2821,7 @@ class PdfEditorViewModel @Inject constructor(
                         draftRevision = st.draftRevision + 1,
                         workingDraftPath = draft.absolutePath,
                         pageImageBlocksByPage = st.pageImageBlocksByPage + (block.pageIndex to updatedImgs),
-                        statusMessage = "Image selected — drag to move, resize, rotate, replace or delete"
+                        statusMessage = "${block.label} selected — drag to move, resize, rotate, replace or delete"
                     )
                 }
             } else {
@@ -2881,7 +2914,8 @@ class PdfEditorViewModel @Inject constructor(
                     isBold = matchedBold,
                     isItalic = matchedItalic,
                     fontFamily = matchedFamily,
-                    colorArgb = matchedColor
+                    colorArgb = matchedColor,
+                    rotationDeg = block.rotationDeg
                 )
                 commitAnnotationList(_uiState.value.annotations + layer, draftBackupPath = preEditBackup)
                 val updatedBlocks = existingTextEngine.extractTextBlocks(draft.absolutePath, block.pageIndex, activePassword).getOrDefault(emptyList())

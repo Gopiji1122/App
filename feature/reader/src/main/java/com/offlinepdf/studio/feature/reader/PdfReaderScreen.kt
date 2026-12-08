@@ -1758,6 +1758,7 @@ private fun SmoothPdfPageItem(
                                     .graphicsLayer {
                                         translationX = dragDeltaPx.x
                                         translationY = dragDeltaPx.y
+                                        rotationZ = annot.rotationDeg
                                     }
                                     .width(boxWidthDp)
                                     .wrapContentHeight()
