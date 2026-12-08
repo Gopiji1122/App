@@ -282,7 +282,7 @@ class MuPdfExistingTextEngine @Inject constructor(
             if (resObj == null) return emptySet()
             val xobjects = getStrMethod.invoke(resObj, "XObject") ?: return emptySet()
             val dictStr = xobjects.toString()
-            val keys = Regex("/([^\s/<>\[\]()]+)").findAll(dictStr).map { it.groupValues[1] }.toSet()
+            val keys = Regex("""/([^\s/<>\[\]()]+)""").findAll(dictStr).map { it.groupValues[1] }.toSet()
             val imgNames = mutableSetOf<String>()
             for (k in keys) {
                 val entry = runCatching { getStrMethod.invoke(xobjects, k) }.getOrNull() ?: continue
@@ -301,7 +301,7 @@ class MuPdfExistingTextEngine @Inject constructor(
         // Also check Form XObjects (1 level deep) in case an image is wrapped inside a Form XObject
         val formStreams = mutableMapOf<String, Pair<String, Set<String>>>()
         if (xobjectsDict != null) {
-            val allKeys = Regex("/([^\s/<>\[\]()]+)").findAll(xobjectsDict.toString()).map { it.groupValues[1] }.toSet()
+            val allKeys = Regex("""/([^\s/<>\[\]()]+)""").findAll(xobjectsDict.toString()).map { it.groupValues[1] }.toSet()
             for (k in allKeys) {
                 if (k in imageNames) continue
                 val entry = runCatching { getStrMethod.invoke(xobjectsDict, k) }.getOrNull() ?: continue
