@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 68
-        versionName = "12.0.6-regex-escape-fix"
+        versionCode = 71
+        versionName = "12.2.0-per-image-ocr-and-scroll"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

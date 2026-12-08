@@ -507,7 +507,7 @@ fun PdfReaderScreen(
 
                     LazyColumn(
                         state = listState,
-                        userScrollEnabled = !isEditOverlayOpen,
+                        userScrollEnabled = !isEditOverlayOpen || editorState.activeCategory == null,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer(
@@ -1857,6 +1857,7 @@ private fun SmoothPdfPageItem(
                                     .graphicsLayer {
                                         translationX = imgDragDeltaPx.x
                                         translationY = imgDragDeltaPx.y
+                                        rotationZ = annot.rotationDeg
                                     }
                                     .width(boxWidthDp)
                                     .height(boxHeightDp)

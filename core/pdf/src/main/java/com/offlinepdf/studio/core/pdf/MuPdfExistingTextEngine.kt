@@ -28,7 +28,11 @@ data class ExistingPdfTextBlock(
     val rightNorm: Float,
     val bottomNorm: Float,
     val text: String,
-    val estimatedFontPt: Float
+    val estimatedFontPt: Float,
+    val fontFamily: String = "Carlito",
+    val isBold: Boolean = false,
+    val isItalic: Boolean = false,
+    val colorArgb: Int = 0xFF111827.toInt()
 )
 
 data class ExistingPdfImageBlock(
@@ -51,14 +55,59 @@ data class ExistingPdfImageBlock(
 class MuPdfExistingTextEngine @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher
 ) {
+    private data class CharStyleInfo(
+        val fontFamily: String,
+        val isBold: Boolean,
+        val isItalic: Boolean,
+        val colorArgb: Int,
+        val sizePt: Float
+    )
+
     private data class LineSpan(
         val x0: Float,
         val y0: Float,
         val x1: Float,
         val y1: Float,
         val text: String,
-        val fontPt: Float
+        val fontPt: Float,
+        val fontFamily: String,
+        val isBold: Boolean,
+        val isItalic: Boolean,
+        val colorArgb: Int
     )
+
+    private fun readCharStyle(ch: Any, fallbackH: Float): CharStyleInfo {
+        val cls = ch.javaClass
+        val rawArgb = runCatching { cls.getField("argb").getInt(ch) }.getOrNull()
+            ?: runCatching { cls.getField("color").getInt(ch) }.getOrNull()
+            ?: 0xFF111827.toInt()
+        val colorArgb = if ((rawArgb ushr 24) == 0) (rawArgb or (0xFF shl 24)) else rawArgb
+
+        val rawSize = runCatching { cls.getField("size").getFloat(ch) }.getOrNull() ?: 0f
+        val sizePt = (if (rawSize in 4f..96f) rawSize else fallbackH * 0.96f).coerceIn(7f, 48f)
+
+        val fontObj = runCatching { cls.getField("font").get(ch) }.getOrNull()
+        val fontName = if (fontObj != null) {
+            runCatching { fontObj.javaClass.getMethod("getName").invoke(fontObj) as? String }.getOrNull()
+                ?: runCatching { fontObj.toString() }.getOrNull()
+                ?: ""
+        } else ""
+
+        val lower = fontName.lowercase()
+        val isBold = lower.contains("bold") || lower.contains("black") || lower.contains("heavy") ||
+            lower.contains("semibold") || lower.contains("demi") || lower.endsWith("-bd") || lower.contains("bo")
+        val isItalic = lower.contains("italic") || lower.contains("oblique") || lower.contains("slant") ||
+            lower.endsWith("-it") || lower.endsWith("ob")
+        val family = when {
+            lower.contains("courier") || lower.contains("mono") || lower.contains("consolas") || lower.contains("cousine") -> "Cousine"
+            lower.contains("times") || lower.contains("serif") || lower.contains("georgia") ||
+                lower.contains("cambria") || lower.contains("garamond") || lower.contains("tinos") -> "Tinos"
+            lower.contains("devanagari") || lower.contains("mangal") || lower.contains("hind") -> "Hind"
+            lower.contains("helvetica") || lower.contains("arial") || lower.contains("lato") -> "Lato"
+            else -> "Carlito"
+        }
+        return CharStyleInfo(family, isBold, isItalic, colorArgb, sizePt)
+    }
 
     suspend fun extractTextBlocks(
         pdfPath: String,
@@ -96,10 +145,13 @@ class MuPdfExistingTextEngine @Inject constructor(
                                 var curX1 = -Float.MAX_VALUE
                                 var curY1 = -Float.MAX_VALUE
                                 var prevX1 = Float.NaN
+                                var curStyle: CharStyleInfo? = null
 
                                 fun flushSpan() {
                                     val txt = sb.toString().trim()
-                                    if (txt.isNotEmpty() && curX1 > curX0 && curY1 > curY0) {
+                                    val stInfo = curStyle
+                                    if (txt.isNotEmpty() && curX1 > curX0 && curY1 > curY0 && stInfo != null) {
+                                        val isDev = txt.any { it in '\u0900'..'\u097F' }
                                         spans.add(
                                             LineSpan(
                                                 x0 = curX0,
@@ -107,7 +159,11 @@ class MuPdfExistingTextEngine @Inject constructor(
                                                 x1 = curX1,
                                                 y1 = curY1,
                                                 text = txt,
-                                                fontPt = ((curY1 - curY0) * 0.98f).coerceIn(8f, 44f)
+                                                fontPt = stInfo.sizePt,
+                                                fontFamily = if (isDev) "Hind" else stInfo.fontFamily,
+                                                isBold = stInfo.isBold,
+                                                isItalic = stInfo.isItalic,
+                                                colorArgb = stInfo.colorArgb
                                             )
                                         )
                                     }
@@ -116,6 +172,7 @@ class MuPdfExistingTextEngine @Inject constructor(
                                     curY0 = Float.MAX_VALUE
                                     curX1 = -Float.MAX_VALUE
                                     curY1 = -Float.MAX_VALUE
+                                    curStyle = null
                                 }
 
                                 for (ch in chars) {
@@ -125,12 +182,28 @@ class MuPdfExistingTextEngine @Inject constructor(
                                     val cx1 = max(max(q.ul_x, q.ll_x), max(q.ur_x, q.lr_x))
                                     val cy0 = min(min(q.ul_y, q.ur_y), min(q.ll_y, q.lr_y))
                                     val cy1 = max(max(q.ul_y, q.ur_y), max(q.ll_y, q.lr_y))
+                                    val isWs = Character.isWhitespace(ch.c)
 
                                     if (!prevX1.isNaN() && (cx0 - prevX1) > gapThreshold) {
                                         flushSpan()
                                     }
+                                    if (!isWs) {
+                                        val stInfo = readCharStyle(ch, max(6f, cy1 - cy0))
+                                        val prev = curStyle
+                                        if (prev != null) {
+                                            val styleChanged = prev.fontFamily != stInfo.fontFamily ||
+                                                prev.isBold != stInfo.isBold ||
+                                                prev.isItalic != stInfo.isItalic ||
+                                                prev.colorArgb != stInfo.colorArgb ||
+                                                abs(prev.sizePt - stInfo.sizePt) > 1.2f
+                                            if (styleChanged) {
+                                                flushSpan()
+                                            }
+                                        }
+                                        if (curStyle == null) curStyle = stInfo
+                                    }
                                     sb.append(Character.toChars(ch.c))
-                                    if (!Character.isWhitespace(ch.c)) {
+                                    if (!isWs) {
                                         if (cx0 < curX0) curX0 = cx0
                                         if (cy0 < curY0) curY0 = cy0
                                         if (cx1 > curX1) curX1 = cx1
@@ -142,7 +215,7 @@ class MuPdfExistingTextEngine @Inject constructor(
                             }
                         }
 
-                        // Group vertically adjacent spans in the same column into clean paragraph/cell blocks
+                        // Group vertically adjacent spans ONLY when font, bold, italic, color & size all match identically!
                         val sorted = spans.sortedWith(compareBy<LineSpan> { it.y0 }.thenBy { it.x0 })
                         val grouped = mutableListOf<MutableList<LineSpan>>()
                         for (sp in sorted) {
@@ -152,8 +225,12 @@ class MuPdfExistingTextEngine @Inject constructor(
                                 val spH = max(8f, sp.y1 - sp.y0)
                                 val sameColLeft = abs(sp.x0 - grp.first().x0) <= max(18f, spH * 1.6f)
                                 val horizOverlap = min(sp.x1, last.x1) > max(sp.x0, last.x0)
-                                val similarFont = abs(sp.fontPt - last.fontPt) <= 3.5f
-                                vGap in -4f..(spH * 0.95f) && sameColLeft && horizOverlap && similarFont
+                                val sameStyle = sp.fontFamily == last.fontFamily &&
+                                    sp.isBold == last.isBold &&
+                                    sp.isItalic == last.isItalic &&
+                                    sp.colorArgb == last.colorArgb &&
+                                    abs(sp.fontPt - last.fontPt) <= 1.2f
+                                vGap in -4f..(spH * 0.95f) && sameColLeft && horizOverlap && sameStyle
                             }
                             if (target != null) {
                                 target.add(sp)
@@ -163,6 +240,7 @@ class MuPdfExistingTextEngine @Inject constructor(
                         }
 
                         grouped.mapIndexed { idx, grp ->
+                            val first = grp.first()
                             val x0 = grp.minOf { it.x0 }
                             val y0 = grp.minOf { it.y0 }
                             val x1 = grp.maxOf { it.x1 }
@@ -172,7 +250,7 @@ class MuPdfExistingTextEngine @Inject constructor(
                             val r = ((x1 - bounds.x0) / pw).coerceIn(l + 0.015f, 1f)
                             val b = ((y1 - bounds.y0) / ph).coerceIn(t + 0.012f, 1f)
                             val txt = grp.joinToString("\n") { it.text }
-                            val avgPt = grp.map { it.fontPt }.average().toFloat().coerceIn(8f, 44f)
+                            val avgPt = grp.map { it.fontPt }.average().toFloat().coerceIn(7f, 48f)
                             ExistingPdfTextBlock(
                                 id = "tb_${pageIndex}_$idx",
                                 pageIndex = pageIndex,
@@ -181,7 +259,11 @@ class MuPdfExistingTextEngine @Inject constructor(
                                 rightNorm = r,
                                 bottomNorm = b,
                                 text = txt,
-                                estimatedFontPt = avgPt
+                                estimatedFontPt = avgPt,
+                                fontFamily = first.fontFamily,
+                                isBold = first.isBold,
+                                isItalic = first.isItalic,
+                                colorArgb = first.colorArgb
                             )
                         }
                     } finally {
@@ -270,7 +352,13 @@ class MuPdfExistingTextEngine @Inject constructor(
         pageIndex: Int,
         bounds: Rect
     ): List<ExistingPdfImageBlock> = runCatching {
-        val pageObj = pdfDoc.findPage(pageIndex) ?: return@runCatching emptyList()
+        val rawPageObj = pdfDoc.findPage(pageIndex) ?: return@runCatching emptyList()
+        val resolveMethod = runCatching { rawPageObj.javaClass.getMethod("resolve") }.getOrNull()
+        fun res(obj: Any?): Any? = if (obj != null && resolveMethod != null) {
+            runCatching { resolveMethod.invoke(obj) }.getOrDefault(obj)
+        } else obj
+
+        val pageObj = res(rawPageObj) ?: return@runCatching emptyList()
         val getStrMethod = pageObj.javaClass.getMethod("get", String::class.java)
         val isArrayMethod = pageObj.javaClass.getMethod("isArray")
         val isStreamMethod = pageObj.javaClass.getMethod("isStream")
@@ -279,14 +367,14 @@ class MuPdfExistingTextEngine @Inject constructor(
         val sizeMethod = pageObj.javaClass.getMethod("size")
 
         fun collectImageNames(resObj: Any?): Set<String> {
-            if (resObj == null) return emptySet()
-            val xobjects = getStrMethod.invoke(resObj, "XObject") ?: return emptySet()
+            val resolvedRes = res(resObj) ?: return emptySet()
+            val xobjects = res(getStrMethod.invoke(resolvedRes, "XObject")) ?: return emptySet()
             val dictStr = xobjects.toString()
             val keys = Regex("""/([^\s/<>\[\]()]+)""").findAll(dictStr).map { it.groupValues[1] }.toSet()
             val imgNames = mutableSetOf<String>()
             for (k in keys) {
-                val entry = runCatching { getStrMethod.invoke(xobjects, k) }.getOrNull() ?: continue
-                val subtype = runCatching { getStrMethod.invoke(entry, "Subtype")?.toString() }.getOrNull() ?: ""
+                val entry = res(runCatching { getStrMethod.invoke(xobjects, k) }.getOrNull()) ?: continue
+                val subtype = runCatching { res(getStrMethod.invoke(entry, "Subtype"))?.toString() }.getOrNull() ?: ""
                 if (subtype == "/Image" || subtype == "Image") {
                     imgNames.add(k)
                 }
@@ -294,9 +382,9 @@ class MuPdfExistingTextEngine @Inject constructor(
             return imgNames
         }
 
-        val resources = getStrMethod.invoke(pageObj, "Resources")
+        val resources = res(getStrMethod.invoke(pageObj, "Resources"))
         val imageNames = collectImageNames(resources)
-        val xobjectsDict = if (resources != null) getStrMethod.invoke(resources, "XObject") else null
+        val xobjectsDict = if (resources != null) res(getStrMethod.invoke(resources, "XObject")) else null
 
         // Also check Form XObjects (1 level deep) in case an image is wrapped inside a Form XObject
         val formStreams = mutableMapOf<String, Pair<String, Set<String>>>()
@@ -304,7 +392,7 @@ class MuPdfExistingTextEngine @Inject constructor(
             val allKeys = Regex("""/([^\s/<>\[\]()]+)""").findAll(xobjectsDict.toString()).map { it.groupValues[1] }.toSet()
             for (k in allKeys) {
                 if (k in imageNames) continue
-                val entry = runCatching { getStrMethod.invoke(xobjectsDict, k) }.getOrNull() ?: continue
+                val entry = res(runCatching { getStrMethod.invoke(xobjectsDict, k) }.getOrNull()) ?: continue
                 val subtype = runCatching { getStrMethod.invoke(entry, "Subtype")?.toString() }.getOrNull() ?: ""
                 if ((subtype == "/Form" || subtype == "Form") && (isStreamMethod.invoke(entry) as? Boolean) == true) {
                     val fRes = runCatching { getStrMethod.invoke(entry, "Resources") }.getOrNull()
@@ -322,12 +410,12 @@ class MuPdfExistingTextEngine @Inject constructor(
         if (imageNames.isEmpty() && formStreams.isEmpty()) return@runCatching emptyList()
 
         // Read uncompressed page content stream(s)
-        val contentsObj = getStrMethod.invoke(pageObj, "Contents") ?: return@runCatching emptyList()
+        val contentsObj = res(getStrMethod.invoke(pageObj, "Contents")) ?: return@runCatching emptyList()
         val sb = StringBuilder()
         if ((isArrayMethod.invoke(contentsObj) as? Boolean) == true) {
             val arrLen = (sizeMethod.invoke(contentsObj) as? Int) ?: 0
             for (i in 0 until arrLen) {
-                val item = getIdxMethod.invoke(contentsObj, i) ?: continue
+                val item = res(getIdxMethod.invoke(contentsObj, i)) ?: continue
                 if ((isStreamMethod.invoke(item) as? Boolean) == true) {
                     val bytes = readStreamMethod.invoke(item) as? ByteArray ?: continue
                     sb.append(String(bytes, Charsets.ISO_8859_1)).append('\n')

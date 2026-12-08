@@ -102,6 +102,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -418,7 +419,7 @@ internal fun ReaderEditBottomDock(
                                 OverlayMiniPill("Align", showAlignRow) { showAlignRow = !showAlignRow }
                                 OverlayMiniPill(if (selObj.bgColorArgb == 0) "BG: Off" else "BG: On", selObj.bgColorArgb != 0) { viewModel.cycleSelectedTextBg() }
                             } else if (selObj is PdfEditAnnotation.ImageStamp) {
-                                OverlayMiniPill("Edit Scan Text", true) { viewModel.makeScanTextEditableOnCurrentPage() }
+                                OverlayMiniPill("Edit Scan Text", true) { viewModel.editScanTextOnSelectedImage() }
                                 OverlayMiniPill("Replace", false) { onReplaceImage() }
                                 OverlayMiniPill("↺ -90°", false) { viewModel.rotateSelectedObject(-90f) }
                                 OverlayMiniPill("↻ +90°", false) { viewModel.rotateSelectedObject(90f) }
@@ -896,12 +897,18 @@ internal fun DrawScope.drawPageAnnotationsOverlay(
                     val t = py(annot.topNorm).roundToInt()
                     val w = max(12, (px(annot.rightNorm) - l).roundToInt())
                     val h = max(12, (py(annot.bottomNorm) - t).roundToInt())
-                    drawImage(
-                        image = bmp.asImageBitmap(),
-                        dstOffset = IntOffset(l, t),
-                        dstSize = IntSize(w, h),
-                        alpha = annot.opacity
-                    )
+                    withTransform({
+                        if (annot.rotationDeg % 360f != 0f) {
+                            rotate(degrees = annot.rotationDeg, pivot = Offset(l + w / 2f, t + h / 2f))
+                        }
+                    }) {
+                        drawImage(
+                            image = bmp.asImageBitmap(),
+                            dstOffset = IntOffset(l, t),
+                            dstSize = IntSize(w, h),
+                            alpha = annot.opacity
+                        )
+                    }
                 }
             }
         }

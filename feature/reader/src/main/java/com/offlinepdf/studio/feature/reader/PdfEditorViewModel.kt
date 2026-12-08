@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix as AndroidMatrix
 import android.graphics.Typeface
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -2250,6 +2251,152 @@ class PdfEditorViewModel @Inject constructor(
      * 3. Runs OpenCV per-line style analysis (paper RGB, ink RGB, tight font size, Bold, Italic, Serif/Sans/Hindi).
      * 4. Highlights all editable scanned lines with emerald boxes ready for seamless Telea inpainting!
      */
+
+    /**
+     * Runs high-precision OCR & OpenCV style analysis STRICTLY inside the currently selected ImageStamp
+     * (baking any user rotation first), ignoring native PDF text outside the image.
+     */
+    fun editScanTextOnSelectedImage() {
+        val sel = _uiState.value.selectedAnnotation as? PdfEditAnnotation.ImageStamp ?: run {
+            makeScanTextEditableOnCurrentPage()
+            return
+        }
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusyTool = true,
+                    busyMessage = if (fontPackManager.isPackReady()) {
+                        "Scanning text inside selected image..."
+                    } else {
+                        "Downloading free fonts & scanning selected image..."
+                    }
+                )
+            }
+            if (!fontPackManager.isPackReady()) {
+                runCatching { fontPackManager.ensureFontPackDownloaded() }
+            }
+            var langStatus = ocrEngine.checkLanguageAvailability()
+            if (!langStatus.engAvailable) {
+                _uiState.update { it.copy(busyMessage = "Downloading free offline OCR pack (one-time)...") }
+                langStatus = ocrEngine.ensureLanguageDataAvailable(listOf("eng", "hin"))
+            }
+            if (!langStatus.engAvailable && !langStatus.hinAvailable) {
+                _uiState.update {
+                    it.copy(
+                        isBusyTool = false,
+                        errorMessage = "OCR language data missing. Check internet or import eng.traineddata in Tools -> OCR."
+                    )
+                }
+                return@launch
+            }
+
+            // Decode selected image & bake rotation upright if user rotated it
+            var activeImagePath = sel.imagePath
+            var activeSel = sel
+            val rawBmp = withContext(ioDispatcher) { runCatching { BitmapFactory.decodeFile(sel.imagePath) }.getOrNull() }
+            if (rawBmp == null || rawBmp.width < 16 || rawBmp.height < 16) {
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = "Could not decode selected image.") }
+                return@launch
+            }
+
+            val uprightBmp: Bitmap = if (sel.rotationDeg % 360f != 0f) {
+                val m = AndroidMatrix().apply { postRotate(sel.rotationDeg) }
+                val rot = Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, m, true)
+                rawBmp.recycle()
+                val rotFile = File(File(context.cacheDir, "editor_images").apply { mkdirs() }, "upright_${System.currentTimeMillis()}.png")
+                withContext(ioDispatcher) {
+                    FileOutputStream(rotFile).use { fos -> rot.compress(Bitmap.CompressFormat.PNG, 95, fos) }
+                }
+                activeImagePath = rotFile.absolutePath
+                activeSel = sel.copy(imagePath = activeImagePath, rotationDeg = 0f)
+                val updatedAnnots = _uiState.value.annotations.map { if (it.id == sel.id) activeSel else it }
+                commitAnnotationList(updatedAnnots)
+                _uiState.update { st -> st.copy(imageBitmaps = st.imageBitmaps + (activeImagePath to rot.copy(Bitmap.Config.ARGB_8888, false))) }
+                rot
+            } else {
+                rawBmp
+            }
+
+            try {
+                // Determine exact PDF page point dimensions so fontSizePt matches PDF scale accurately
+                val pageDims = existingTextEngine.renderPageBitmapForAnalysis(draft.absolutePath, activeSel.pageIndex, 600, activePassword)
+                val pageWPt = pageDims?.second ?: 595f
+                val pageHPt = pageDims?.third ?: 842f
+                pageDims?.first?.let { runCatching { if (!it.isRecycled) it.recycle() } }
+
+                val imgWPt = ((activeSel.rightNorm - activeSel.leftNorm).coerceAtLeast(0.05f)) * pageWPt
+                val imgHPt = ((activeSel.bottomNorm - activeSel.topNorm).coerceAtLeast(0.05f)) * pageHPt
+
+                // Inset 4px from outer border so card border lines never confuse Tesseract
+                val inset = if (uprightBmp.width > 80 && uprightBmp.height > 80) 4 else 0
+                val cropBmp = if (inset > 0) {
+                    Bitmap.createBitmap(uprightBmp, inset, inset, uprightBmp.width - inset * 2, uprightBmp.height - inset * 2)
+                } else {
+                    uprightBmp
+                }
+                val words = try {
+                    ocrEngine.recognizeScannedPageWords(cropBmp)
+                } finally {
+                    if (cropBmp !== uprightBmp) runCatching { cropBmp.recycle() }
+                }
+
+                // Filter out noise/garbage symbols (require >= 2 real letters/digits across line)
+                val localBlocks = scannedTextStyleAnalyzer.analyzeScannedPage(
+                    pageBitmap = uprightBmp,
+                    pageIndex = activeSel.pageIndex,
+                    pageWidthPt = imgWPt,
+                    pageHeightPt = imgHPt,
+                    ocrWords = words
+                ).filter { blk ->
+                    blk.text.count { ch -> ch.isLetterOrDigit() || ch in '\u0900'..'\u097F' } >= 2
+                }
+
+                if (localBlocks.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            isBusyTool = false,
+                            statusMessage = "No readable text found inside this image."
+                        )
+                    }
+                    return@launch
+                }
+
+                // Map local image coordinates [0..1] into page normalized coordinates!
+                val imgW = (activeSel.rightNorm - activeSel.leftNorm).coerceAtLeast(0.01f)
+                val imgH = (activeSel.bottomNorm - activeSel.topNorm).coerceAtLeast(0.01f)
+                val mappedBlocks = localBlocks.mapIndexed { idx, blk ->
+                    blk.copy(
+                        id = "imgscan_${activeSel.id}_$idx",
+                        leftNorm = (activeSel.leftNorm + blk.leftNorm * imgW).coerceIn(0f, 0.98f),
+                        topNorm = (activeSel.topNorm + blk.topNorm * imgH).coerceIn(0f, 0.98f),
+                        rightNorm = (activeSel.leftNorm + blk.rightNorm * imgW).coerceIn(0.02f, 1f),
+                        bottomNorm = (activeSel.topNorm + blk.bottomNorm * imgH).coerceIn(0.015f, 1f),
+                        sourceImageStampId = activeSel.id,
+                        localLeftNorm = blk.leftNorm,
+                        localTopNorm = blk.topNorm,
+                        localRightNorm = blk.rightNorm,
+                        localBottomNorm = blk.bottomNorm
+                    )
+                }
+
+                _uiState.update { st ->
+                    st.copy(
+                        isBusyTool = false,
+                        isEditExistingTextMode = true,
+                        selectedAnnotationId = null,
+                        inlineEditingTextId = null,
+                        activeTool = PdfAnnotationTool.PAN,
+                        scannedTextBlocksByPage = st.scannedTextBlocksByPage + (activeSel.pageIndex to mappedBlocks),
+                        statusMessage = "${mappedBlocks.size} editable text lines found in image — tap any green box"
+                    )
+                }
+            } finally {
+                runCatching { if (!uprightBmp.isRecycled) uprightBmp.recycle() }
+            }
+        }
+    }
+
     fun makeScanTextEditableOnCurrentPage() {
         val draft = workingDraftFile ?: return
         val pageIndex = _uiState.value.currentPage
@@ -2282,35 +2429,25 @@ class PdfEditorViewModel @Inject constructor(
             }
             val (pageBmp, pageWPt, pageHPt) = rendered
             try {
-                // Step 3: Check persistent OCR cache first; otherwise run Tesseract on this page
-                val cachedMap = ocrResultCache.loadAllPages(draft.absolutePath)
-                var words: List<OcrWordBox> = cachedMap[pageIndex].orEmpty()
-                if (words.isEmpty()) {
-                    var langStatus = ocrEngine.checkLanguageAvailability()
-                    if (!langStatus.engAvailable) {
-                        _uiState.update { it.copy(busyMessage = "Downloading free offline OCR pack (one-time)...") }
-                        langStatus = ocrEngine.ensureLanguageDataAvailable(listOf("eng", "hin"))
+                // Step 3: Ensure offline OCR language pack is ready & run high-recall sparse scan OCR
+                var langStatus = ocrEngine.checkLanguageAvailability()
+                if (!langStatus.engAvailable) {
+                    _uiState.update { it.copy(busyMessage = "Downloading free offline OCR pack (one-time)...") }
+                    langStatus = ocrEngine.ensureLanguageDataAvailable(listOf("eng", "hin"))
+                }
+                if (!langStatus.engAvailable && !langStatus.hinAvailable) {
+                    _uiState.update {
+                        it.copy(
+                            isBusyTool = false,
+                            errorMessage = "OCR language data missing. Import eng.traineddata in Tools -> OCR first."
+                        )
                     }
-                    if (!langStatus.engAvailable && !langStatus.hinAvailable) {
-                        _uiState.update {
-                            it.copy(
-                                isBusyTool = false,
-                                errorMessage = "OCR language data missing. Import eng.traineddata in Tools -> OCR first."
-                            )
-                        }
-                        return@launch
-                    }
-                    _uiState.update { it.copy(busyMessage = "Running OCR on Page ${pageIndex + 1}...") }
-                    var recognized: List<OcrWordBox> = emptyList()
-                    ocrEngine.recognizeBitmapsSequentially(
-                        pageIndices = listOf(pageIndex),
-                        renderPageBitmap = { pageBmp.copy(Bitmap.Config.ARGB_8888, false) },
-                        onPageIndexed = { _, foundWords -> recognized = foundWords }
-                    )
-                    words = recognized
-                    if (words.isNotEmpty()) {
-                        ocrResultCache.savePage(draft.absolutePath, pageIndex, words)
-                    }
+                    return@launch
+                }
+                _uiState.update { it.copy(busyMessage = "Running high-precision scan OCR on Page ${pageIndex + 1}...") }
+                val words: List<OcrWordBox> = ocrEngine.recognizeScannedPageWords(pageBmp)
+                if (words.isNotEmpty()) {
+                    ocrResultCache.savePage(draft.absolutePath, pageIndex, words)
                 }
 
                 if (words.isEmpty()) {
@@ -2325,13 +2462,23 @@ class PdfEditorViewModel @Inject constructor(
 
                 // Step 4: OpenCV per-line ink/paper color, font size, Bold, Italic & font family analysis
                 _uiState.update { it.copy(busyMessage = "Matching font, size, color & paper tone...") }
-                val scanBlocks = scannedTextStyleAnalyzer.analyzeScannedPage(
+                val nativeBlocks = existingTextEngine.extractTextBlocks(draft.absolutePath, pageIndex, activePassword).getOrDefault(emptyList())
+                val rawScanBlocks = scannedTextStyleAnalyzer.analyzeScannedPage(
                     pageBitmap = pageBmp,
                     pageIndex = pageIndex,
                     pageWidthPt = pageWPt,
                     pageHeightPt = pageHPt,
                     ocrWords = words
                 )
+                // Keep native PDF text as blue boxes and show emerald boxes strictly on scanned-image lines
+                val scanBlocks = rawScanBlocks.filter { sb ->
+                    val cx = (sb.leftNorm + sb.rightNorm) * 0.5f
+                    val cy = (sb.topNorm + sb.bottomNorm) * 0.5f
+                    nativeBlocks.none { nb ->
+                        cx in (nb.leftNorm - 0.01f)..(nb.rightNorm + 0.01f) &&
+                            cy in (nb.topNorm - 0.01f)..(nb.bottomNorm + 0.01f)
+                    }
+                }.ifEmpty { rawScanBlocks }
 
                 _uiState.update { st ->
                     st.copy(
@@ -2366,6 +2513,61 @@ class PdfEditorViewModel @Inject constructor(
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Inpainting paper background & matching font...") }
+            // Case A: Scanned text came from a lifted ImageStamp -> inpaint DIRECTLY inside that ImageStamp PNG!
+            val imgId = block.sourceImageStampId
+            if (imgId != null) {
+                val targetStamp = _uiState.value.annotations.firstOrNull { it.id == imgId } as? PdfEditAnnotation.ImageStamp
+                if (targetStamp != null) {
+                    val outDir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+                    val updatedPng = File(outDir, "inpainted_img_${System.currentTimeMillis()}.png")
+                    val ok = scannedTextStyleAnalyzer.inpaintRegionDirectlyInsideImage(
+                        imageFile = File(targetStamp.imagePath),
+                        localLeftNorm = block.localLeftNorm,
+                        localTopNorm = block.localTopNorm,
+                        localRightNorm = block.localRightNorm,
+                        localBottomNorm = block.localBottomNorm,
+                        paperColorArgb = block.paperColorArgb,
+                        outputFile = updatedPng
+                    )
+                    if (ok && updatedPng.exists()) {
+                        val updatedBmp = withContext(ioDispatcher) { runCatching { BitmapFactory.decodeFile(updatedPng.absolutePath) }.getOrNull() }
+                        val layer = PdfEditAnnotation.FreeText(
+                            pageIndex = block.pageIndex,
+                            xNorm = block.leftNorm.coerceIn(0.005f, 0.94f),
+                            yNorm = block.topNorm.coerceIn(0.005f, 0.95f),
+                            widthNorm = (block.rightNorm - block.leftNorm + 0.03f).coerceIn(0.10f, 0.95f),
+                            heightNorm = (block.bottomNorm - block.topNorm + 0.01f).coerceIn(0.02f, 0.35f),
+                            text = block.text,
+                            fontSizePt = block.estimatedFontPt.coerceIn(8f, 44f),
+                            isBold = block.isBold,
+                            isItalic = block.isItalic,
+                            bgColorArgb = 0,
+                            fontFamily = block.fontFamily,
+                            colorArgb = block.inkColorArgb,
+                            alignment = block.alignment
+                        )
+                        val updatedAnnots = _uiState.value.annotations.map { annot ->
+                            if (annot.id == imgId && annot is PdfEditAnnotation.ImageStamp) {
+                                annot.copy(imagePath = updatedPng.absolutePath)
+                            } else annot
+                        } + layer
+                        commitAnnotationList(updatedAnnots)
+                        _uiState.update { st ->
+                            val remaining = st.scannedTextBlocksByPage[block.pageIndex].orEmpty().filterNot { it.id == block.id }
+                            st.copy(
+                                isBusyTool = false,
+                                imageBitmaps = if (updatedBmp != null) st.imageBitmaps + (updatedPng.absolutePath to updatedBmp) else st.imageBitmaps,
+                                selectedAnnotationId = layer.id,
+                                inlineEditingTextId = layer.id,
+                                activeTool = PdfAnnotationTool.PAN,
+                                scannedTextBlocksByPage = st.scannedTextBlocksByPage + (block.pageIndex to remaining),
+                                statusMessage = "Matched ${block.fontFamily} ${block.estimatedFontPt.toInt()}pt — type to edit"
+                            )
+                        }
+                        return@launch
+                    }
+                }
+            }
             val rendered = existingTextEngine.renderPageBitmapForAnalysis(
                 pdfPath = draft.absolutePath,
                 pageIndex = block.pageIndex,
@@ -2524,11 +2726,11 @@ class PdfEditorViewModel @Inject constructor(
                 targetTopNorm = block.topNorm,
                 targetRightNorm = block.rightNorm,
                 targetBottomNorm = block.bottomNorm,
-                fontFamily = "Sans",
-                fontSizePt = block.estimatedFontPt.coerceIn(9f, 36f),
-                isBold = false,
-                isItalic = false,
-                colorArgb = Color.parseColor("#111827"),
+                fontFamily = block.fontFamily,
+                fontSizePt = block.estimatedFontPt.coerceIn(7f, 48f),
+                isBold = block.isBold,
+                isItalic = block.isItalic,
+                colorArgb = block.colorArgb,
                 alignment = 0,
                 password = activePassword
             )
@@ -2542,8 +2744,11 @@ class PdfEditorViewModel @Inject constructor(
                     widthNorm = (block.rightNorm - block.leftNorm + 0.02f).coerceIn(0.08f, 0.95f),
                     heightNorm = blockH.coerceIn(0.016f, 0.45f),
                     text = block.text,
-                    fontSizePt = block.estimatedFontPt.coerceIn(8.5f, 36f),
-                    colorArgb = Color.parseColor("#111827")
+                    fontSizePt = block.estimatedFontPt.coerceIn(7f, 48f),
+                    isBold = block.isBold,
+                    isItalic = block.isItalic,
+                    fontFamily = block.fontFamily,
+                    colorArgb = block.colorArgb
                 )
                 commitAnnotationList(_uiState.value.annotations + layer)
                 val updatedBlocks = existingTextEngine.extractTextBlocks(draft.absolutePath, block.pageIndex, activePassword).getOrDefault(emptyList())
@@ -2552,7 +2757,7 @@ class PdfEditorViewModel @Inject constructor(
                         isBusyTool = false,
                         selectedAnnotationId = layer.id,
                         inlineEditingTextId = layer.id,
-                        isEditExistingTextMode = false,
+                        isEditExistingTextMode = (st.activeCategory == EditorCategory.EDIT),
                         activeTool = PdfAnnotationTool.PAN,
                         draftRevision = st.draftRevision + 1,
                         workingDraftPath = draft.absolutePath,

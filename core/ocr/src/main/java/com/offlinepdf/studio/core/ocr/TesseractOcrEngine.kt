@@ -7,6 +7,10 @@ import com.googlecode.tesseract.android.TessBaseAPI
 import com.offlinepdf.studio.core.common.DefaultDispatcher
 import com.offlinepdf.studio.core.common.IoDispatcher
 import com.offlinepdf.studio.core.imageprocessing.OpenCvDocumentProcessor
+import com.offlinepdf.studio.core.imageprocessing.OpenCvInitializer
+import org.opencv.android.Utils
+import org.opencv.core.Mat
+import org.opencv.imgproc.Imgproc
 import com.offlinepdf.studio.core.imageprocessing.PositionedOcrWord
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
@@ -262,6 +266,81 @@ class TesseractOcrEngine @Inject constructor(
             // Cancelled or background OCR interrupted cleanly
         } finally {
             runCatching { tess.recycle() }
+        }
+    }
+
+
+    /**
+     * High-recall OCR specifically tuned for scanned PDF pages & bordered/cream document cards:
+     * 1. Preprocesses with OpenCV adaptive thresholding so tinted/cream paper & outer card borders
+     *    never trick Tesseract's layout analyzer into skipping the entire scanned region.
+     * 2. Uses PSM_SPARSE_TEXT (11) to detect every line inside boxes, tables, and forms.
+     */
+    suspend fun recognizeScannedPageWords(pageBitmap: Bitmap): List<OcrWordBox> = withContext(defaultDispatcher) {
+        if (pageBitmap.isRecycled || pageBitmap.width < 16 || pageBitmap.height < 16) return@withContext emptyList()
+        val status = checkLanguageAvailability()
+        val langCode = when {
+            status.engAvailable && status.hinAvailable -> "eng+hin"
+            status.engAvailable -> "eng"
+            status.hinAvailable -> "hin"
+            else -> return@withContext emptyList()
+        }
+
+        val ocrBitmap: Bitmap = runCatching {
+            if (OpenCvInitializer.ensureInitialized()) {
+                val rgba = Mat()
+                val gray = Mat()
+                val binary = Mat()
+                val outRgba = Mat()
+                try {
+                    Utils.bitmapToMat(pageBitmap, rgba)
+                    Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
+                    // Adaptive Gaussian threshold cleanly removes cream/tinted boxes & shadows while keeping text crisp
+                    Imgproc.adaptiveThreshold(
+                        gray,
+                        binary,
+                        255.0,
+                        Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C,
+                        Imgproc.THRESH_BINARY,
+                        31,
+                        14.0
+                    )
+                    Imgproc.cvtColor(binary, outRgba, Imgproc.COLOR_GRAY2RGBA)
+                    Bitmap.createBitmap(pageBitmap.width, pageBitmap.height, Bitmap.Config.ARGB_8888).also {
+                        Utils.matToBitmap(outRgba, it)
+                    }
+                } finally {
+                    rgba.release(); gray.release(); binary.release(); outRgba.release()
+                }
+            } else {
+                pageBitmap.copy(Bitmap.Config.ARGB_8888, false)
+            }
+        }.getOrElse { pageBitmap.copy(Bitmap.Config.ARGB_8888, false) }
+
+        val tess = TessBaseAPI()
+        try {
+            val inited = tess.init(tessRootDir.absolutePath, langCode) ||
+                (langCode != "eng" && status.engAvailable && tess.init(tessRootDir.absolutePath, "eng"))
+            if (!inited) return@withContext emptyList()
+
+            // PSM_SPARSE_TEXT finds all text lines inside bordered/shaded scanned boxes & tables
+            tess.pageSegMode = TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT
+            tess.setImage(ocrBitmap)
+            tess.getUTF8Text()
+            extractWordBoxes(tess, ocrBitmap.width.toFloat(), ocrBitmap.height.toFloat()).map { w ->
+                OcrWordBox(
+                    text = w.text,
+                    leftNorm = w.leftNorm,
+                    topNorm = w.topNorm,
+                    rightNorm = w.rightNorm,
+                    bottomNorm = w.bottomNorm
+                )
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        } finally {
+            runCatching { tess.recycle() }
+            runCatching { if (!ocrBitmap.isRecycled) ocrBitmap.recycle() }
         }
     }
 

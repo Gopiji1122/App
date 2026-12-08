@@ -1,6 +1,9 @@
 package com.offlinepdf.studio.core.ocr
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Color
 import com.offlinepdf.studio.core.common.DefaultDispatcher
 import com.offlinepdf.studio.core.imageprocessing.OpenCvInitializer
@@ -36,7 +39,12 @@ data class ScannedEditableTextBlock(
     val isBold: Boolean,
     val isItalic: Boolean,
     val isDevanagari: Boolean,
-    val alignment: Int = 0
+    val alignment: Int = 0,
+    val sourceImageStampId: String? = null,
+    val localLeftNorm: Float = 0f,
+    val localTopNorm: Float = 0f,
+    val localRightNorm: Float = 1f,
+    val localBottomNorm: Float = 1f
 )
 
 /**
@@ -456,6 +464,78 @@ class ScannedTextStyleAnalyzer @Inject constructor(
             }
         } finally {
             crop.recycle()
+        }
+    }
+
+
+    /**
+     * Erases a single text line directly inside a lifted ImageStamp PNG using OpenCV Telea inpainting
+     * and writes the updated full image to outputFile (never modifying the original in place).
+     */
+    suspend fun inpaintRegionDirectlyInsideImage(
+        imageFile: File,
+        localLeftNorm: Float,
+        localTopNorm: Float,
+        localRightNorm: Float,
+        localBottomNorm: Float,
+        paperColorArgb: Int,
+        outputFile: File
+    ): Boolean = withContext(defaultDispatcher) {
+        if (!imageFile.exists()) return@withContext false
+        val src = BitmapFactory.decodeFile(imageFile.absolutePath) ?: return@withContext false
+        try {
+            val w = src.width
+            val h = src.height
+            if (w < 8 || h < 8) return@withContext false
+
+            val pad = 8
+            val x0 = ((localLeftNorm * w).toInt() - pad).coerceIn(0, w - 4)
+            val y0 = ((localTopNorm * h).toInt() - pad).coerceIn(0, h - 4)
+            val x1 = ((localRightNorm * w).toInt() + pad).coerceIn(x0 + 4, w)
+            val y1 = ((localBottomNorm * h).toInt() + pad).coerceIn(y0 + 4, h)
+            val cw = x1 - x0
+            val ch = y1 - y0
+
+            val dummyBlock = ScannedEditableTextBlock(
+                id = "tmp",
+                pageIndex = 0,
+                leftNorm = localLeftNorm,
+                topNorm = localTopNorm,
+                rightNorm = localRightNorm,
+                bottomNorm = localBottomNorm,
+                text = "",
+                estimatedFontPt = 12f,
+                inkColorArgb = Color.BLACK,
+                paperColorArgb = paperColorArgb,
+                fontFamily = "Carlito",
+                isBold = false,
+                isItalic = false,
+                isDevanagari = false
+            )
+            val tmpPatch = File.createTempFile("img_inpaint_patch_", ".png", outputFile.parentFile)
+            try {
+                val ok = createInpaintedPatchPng(src, dummyBlock, tmpPatch)
+                if (!ok) return@withContext false
+                val patchBmp = BitmapFactory.decodeFile(tmpPatch.absolutePath) ?: return@withContext false
+                val mutable = src.copy(Bitmap.Config.ARGB_8888, true)
+                try {
+                    val canvas = Canvas(mutable)
+                    val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+                    canvas.drawBitmap(patchBmp, x0.toFloat(), y0.toFloat(), paint)
+                    outputFile.parentFile?.mkdirs()
+                    FileOutputStream(outputFile).use { fos ->
+                        mutable.compress(Bitmap.CompressFormat.PNG, 95, fos)
+                    }
+                    outputFile.exists() && outputFile.length() > 0L
+                } finally {
+                    patchBmp.recycle()
+                    mutable.recycle()
+                }
+            } finally {
+                runCatching { tmpPatch.delete() }
+            }
+        } finally {
+            src.recycle()
         }
     }
 
