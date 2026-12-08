@@ -379,16 +379,22 @@ class TesseractOcrEngine @Inject constructor(
             do {
                 val word = iter.getUTF8Text(TessBaseAPI.PageIteratorLevel.RIL_WORD)?.trim()
                 val rect = iter.getBoundingRect(TessBaseAPI.PageIteratorLevel.RIL_WORD)
-                if (!word.isNullOrBlank() && rect != null) {
-                    out.add(
-                        PositionedOcrWord(
-                            text = word,
-                            leftNorm = (rect.left / imgW).coerceIn(0f, 1f),
-                            topNorm = (rect.top / imgH).coerceIn(0f, 1f),
-                            rightNorm = (rect.right / imgW).coerceIn(0f, 1f),
-                            bottomNorm = (rect.bottom / imgH).coerceIn(0f, 1f)
+                val conf = runCatching { iter.confidence(TessBaseAPI.PageIteratorLevel.RIL_WORD) }.getOrDefault(100f)
+                if (!word.isNullOrBlank() && rect != null && conf >= 42f) {
+                    val rw = (rect.right - rect.left).toFloat()
+                    val rh = (rect.bottom - rect.top).toFloat()
+                    // Reject huge non-text graphic/stamp/signature boxes (> 5.5% page height or > 55% width)
+                    if (rw >= 3f && rh >= 5f && rh <= imgH * 0.055f && rw <= imgW * 0.55f) {
+                        out.add(
+                            PositionedOcrWord(
+                                text = word,
+                                leftNorm = (rect.left / imgW).coerceIn(0f, 1f),
+                                topNorm = (rect.top / imgH).coerceIn(0f, 1f),
+                                rightNorm = (rect.right / imgW).coerceIn(0f, 1f),
+                                bottomNorm = (rect.bottom / imgH).coerceIn(0f, 1f)
+                            )
                         )
-                    )
+                    }
                 }
             } while (iter.next(TessBaseAPI.PageIteratorLevel.RIL_WORD))
         } catch (_: Throwable) {

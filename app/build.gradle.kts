@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 81
-        versionName = "12.5.0-hindi-and-symbol-ocr-pro"
+        versionCode = 83
+        versionName = "12.5.2-button-import-fix"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

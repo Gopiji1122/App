@@ -85,8 +85,8 @@ class ScannedTextStyleAnalyzer @Inject constructor(
         val bmpH = pageBitmap.height
 
         // Convert normalized OCR boxes to pixel coordinates & filter tiny noise AND oversized border/gutter garbage boxes
-        val maxWordH = (bmpH * 0.085f).toInt().coerceAtLeast(40)
-        val maxWordW = (bmpW * 0.65f).toInt().coerceAtLeast(120)
+        val maxWordH = (bmpH * 0.055f).toInt().coerceAtLeast(32)
+        val maxWordW = (bmpW * 0.55f).toInt().coerceAtLeast(120)
         val wordsPx = ocrWords.mapNotNull { w ->
             val clean = w.text.trim()
             if (clean.isEmpty()) return@mapNotNull null
@@ -110,11 +110,14 @@ class ScannedTextStyleAnalyzer @Inject constructor(
             val targetLine = rawLines.lastOrNull { line ->
                 val avgMidY = line.map { (it.y0 + it.y1) * 0.5f }.average().toFloat()
                 val avgWordH = max(8f, line.map { (it.y1 - it.y0).toFloat() }.average().toFloat())
+                val newMinY = min(line.minOf { it.y0 }, w.y0)
+                val newMaxY = max(line.maxOf { it.y1 }, w.y1)
+                val spanOk = (newMaxY - newMinY) <= avgWordH * 1.68f
                 val refH = min(avgWordH, wH)
                 val hasDev = w.text.any { it in '\u0900'..'\u097F' } || line.any { it.text.any { c -> c in '\u0900'..'\u097F' } }
-                val heightSimilar = wH <= avgWordH * 2.25f && avgWordH <= wH * 2.25f
-                val vTol = if (hasDev) 0.62f else 0.52f
-                heightSimilar && abs(wMidY - avgMidY) <= refH * vTol
+                val heightSimilar = wH <= avgWordH * 1.9f && avgWordH <= wH * 1.9f
+                val vTol = if (hasDev) 0.56f else 0.48f
+                spanOk && heightSimilar && abs(wMidY - avgMidY) <= refH * vTol
             }
             if (targetLine != null) {
                 targetLine.add(w)
@@ -354,7 +357,7 @@ class ScannedTextStyleAnalyzer @Inject constructor(
         } else 0f
         // All-caps lines have no descenders (cap-height ≈ 0.72em); mixed-case ≈ 0.85em
         val calibration = if (upperRatio > 0.75f) 1.28f else 1.12f
-        val fontPt = ((tightInkH.toFloat() / h.toFloat()) * pageHeightPt * calibration).coerceIn(8.5f, 40f)
+        val fontPt = ((tightInkH.toFloat() / h.toFloat()) * pageHeightPt * calibration).coerceIn(8.5f, 32f)
 
         // 4. Boldness estimation (ink density + core interior pixel survival ratio)
         var interiorInk = 0
