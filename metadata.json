@@ -1,6 +1,0 @@
-{
-  "name": "PDF Scanner",
-  "description": "Offline Dark Pro Camera Studio PDF Scanner with real-time quadrilateral edge detection, perspective warp cropping, adaptive auto-color for white, rough notebook, and colored paper, book two-page auto split, ID card dual-side mode, and shadow/smudge cleanup.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

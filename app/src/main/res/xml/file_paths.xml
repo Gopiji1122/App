@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <files-path name="scanned_docs" path="scans/" />
-    <files-path name="exported_pdfs" path="exports/" />
-    <cache-path name="share_cache" path="." />
+<paths>
+    <cache-path name="shared_scans" path="shared_scans/" />
+    <cache-path name="shared_pdfs" path="shared_pdfs/" />
+    <cache-path name="cache_root" path="." />
+    <files-path name="scan_sessions" path="scan_sessions/" />
+    <files-path name="active_drafts" path="active_drafts/" />
+    <files-path name="files_root" path="." />
 </paths>
