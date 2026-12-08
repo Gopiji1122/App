@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 63
-        versionName = "12.0.1-clean-menu-deselect"
+        versionCode = 64
+        versionName = "12.0.2-opencv-ocr-fix"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

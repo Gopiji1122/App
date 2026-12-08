@@ -31,6 +31,7 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.tesseract4android.openmp)
+    implementation(libs.opencv)
 
     testImplementation(libs.junit)
 }
