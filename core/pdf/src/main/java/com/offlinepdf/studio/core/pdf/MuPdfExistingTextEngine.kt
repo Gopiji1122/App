@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.reflect.Proxy
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -32,7 +33,8 @@ data class ExistingPdfTextBlock(
     val fontFamily: String = "Carlito",
     val isBold: Boolean = false,
     val isItalic: Boolean = false,
-    val colorArgb: Int = 0xFF111827.toInt()
+    val colorArgb: Int = 0xFF111827.toInt(),
+    val hasNativeFontMetadata: Boolean = false
 )
 
 data class ExistingPdfImageBlock(
@@ -60,7 +62,8 @@ class MuPdfExistingTextEngine @Inject constructor(
         val isBold: Boolean,
         val isItalic: Boolean,
         val colorArgb: Int,
-        val sizePt: Float
+        val sizePt: Float,
+        val hasNativeFont: Boolean = false
     )
 
     private data class LineSpan(
@@ -73,40 +76,56 @@ class MuPdfExistingTextEngine @Inject constructor(
         val fontFamily: String,
         val isBold: Boolean,
         val isItalic: Boolean,
-        val colorArgb: Int
+        val colorArgb: Int,
+        val hasNativeFont: Boolean = false
     )
 
-    private fun readCharStyle(ch: Any, fallbackH: Float): CharStyleInfo {
-        val cls = ch.javaClass
-        val rawArgb = runCatching { cls.getField("argb").getInt(ch) }.getOrNull()
-            ?: runCatching { cls.getField("color").getInt(ch) }.getOrNull()
-            ?: 0xFF111827.toInt()
+    private fun resolveStyleFromFontObj(fontObj: Any?, rawSize: Float, rawArgb: Int, fallbackH: Float): CharStyleInfo {
         val colorArgb = if ((rawArgb ushr 24) == 0) (rawArgb or (0xFF shl 24)) else rawArgb
-
-        val rawSize = runCatching { cls.getField("size").getFloat(ch) }.getOrNull() ?: 0f
         val sizePt = (if (rawSize in 4f..96f) rawSize else fallbackH * 0.96f).coerceIn(7f, 48f)
 
-        val fontObj = runCatching { cls.getField("font").get(ch) }.getOrNull()
         val fontName = if (fontObj != null) {
             runCatching { fontObj.javaClass.getMethod("getName").invoke(fontObj) as? String }.getOrNull()
-                ?: runCatching { fontObj.toString() }.getOrNull()
+                ?: (readFieldAny(fontObj, "name") as? String)
+                ?: runCatching { fontObj.toString() }.getOrNull()?.takeIf { !it.contains("@") }
                 ?: ""
         } else ""
 
+        val nativeBold = fontObj?.let { f -> runCatching { f.javaClass.getMethod("isBold").invoke(f) as? Boolean }.getOrNull() } ?: false
+        val nativeItalic = fontObj?.let { f -> runCatching { f.javaClass.getMethod("isItalic").invoke(f) as? Boolean }.getOrNull() } ?: false
+        val nativeSerif = fontObj?.let { f -> runCatching { f.javaClass.getMethod("isSerif").invoke(f) as? Boolean }.getOrNull() } ?: false
+        val nativeMono = fontObj?.let { f -> runCatching { f.javaClass.getMethod("isMono").invoke(f) as? Boolean }.getOrNull() } ?: false
+
         val lower = fontName.lowercase()
-        val isBold = lower.contains("bold") || lower.contains("black") || lower.contains("heavy") ||
-            lower.contains("semibold") || lower.contains("demi") || lower.endsWith("-bd") || lower.contains("bo")
-        val isItalic = lower.contains("italic") || lower.contains("oblique") || lower.contains("slant") ||
-            lower.endsWith("-it") || lower.endsWith("ob")
+        val isBold = nativeBold || lower.contains("bold") || lower.contains("black") || lower.contains("heavy") ||
+            lower.contains("semibold") || lower.contains("demi") || lower.endsWith("-bd") || lower.contains("hebo") || lower.contains("tibo") || lower.contains("cobo")
+        val isItalic = nativeItalic || lower.contains("italic") || lower.contains("oblique") || lower.contains("slant") ||
+            lower.endsWith("-it") || lower.contains("heob") || lower.contains("tiit") || lower.contains("coob")
         val family = when {
-            lower.contains("courier") || lower.contains("mono") || lower.contains("consolas") || lower.contains("cousine") -> "Cousine"
-            lower.contains("times") || lower.contains("serif") || lower.contains("georgia") ||
+            nativeMono || lower.contains("courier") || lower.contains("mono") || lower.contains("consolas") || lower.contains("cousine") -> "Cousine"
+            nativeSerif || lower.contains("times") || lower.contains("serif") || lower.contains("georgia") ||
                 lower.contains("cambria") || lower.contains("garamond") || lower.contains("tinos") -> "Tinos"
             lower.contains("devanagari") || lower.contains("mangal") || lower.contains("hind") -> "Hind"
             lower.contains("helvetica") || lower.contains("arial") || lower.contains("lato") -> "Lato"
             else -> "Carlito"
         }
-        return CharStyleInfo(family, isBold, isItalic, colorArgb, sizePt)
+        val hasNative = fontName.isNotBlank() || nativeBold || nativeItalic || nativeSerif || nativeMono
+        return CharStyleInfo(family, isBold, isItalic, colorArgb, sizePt, hasNative)
+    }
+
+    private fun readFieldAny(obj: Any, name: String): Any? {
+        val cls = obj.javaClass
+        return runCatching { cls.getField(name).get(obj) }.getOrNull()
+            ?: runCatching { cls.getDeclaredField(name).apply { isAccessible = true }.get(obj) }.getOrNull()
+    }
+
+    private fun readCharStyle(ch: Any, fallbackH: Float): CharStyleInfo {
+        val rawArgb = (readFieldAny(ch, "argb") as? Number)?.toInt()
+            ?: (readFieldAny(ch, "color") as? Number)?.toInt()
+            ?: 0xFF111827.toInt()
+        val rawSize = (readFieldAny(ch, "size") as? Number)?.toFloat() ?: 0f
+        val fontObj = readFieldAny(ch, "font")
+        return resolveStyleFromFontObj(fontObj, rawSize, rawArgb, fallbackH)
     }
 
     suspend fun extractTextBlocks(
@@ -130,6 +149,114 @@ class MuPdfExistingTextEngine @Inject constructor(
                     val st = page.toStructuredText()
                     try {
                         val spans = mutableListOf<LineSpan>()
+                        // Prefer official StructuredText.walk(StructuredTextWalker) onChar(c, origin, font, size, quad, argb)
+                        // so exact PDF Font (Bold/Italic/Serif/Mono), exact Size (pt), and exact Color (argb) are 100% preserved!
+                        val walkedOk = runCatching {
+                            val walkerCls = Class.forName("com.artifex.mupdf.fitz.StructuredTextWalker")
+                            val walkMethod = st.javaClass.getMethod("walk", walkerCls)
+                            val sb = StringBuilder()
+                            var curX0 = Float.MAX_VALUE
+                            var curY0 = Float.MAX_VALUE
+                            var curX1 = -Float.MAX_VALUE
+                            var curY1 = -Float.MAX_VALUE
+                            var prevX1 = Float.NaN
+                            var curStyle: CharStyleInfo? = null
+                            var lineGapThreshold = 18f
+
+                            fun flushWalkSpan() {
+                                val txt = sb.toString().trim()
+                                val stInfo = curStyle
+                                if (txt.isNotEmpty() && curX1 > curX0 && curY1 > curY0 && stInfo != null) {
+                                    val isDev = txt.any { it in '\u0900'..'\u097F' }
+                                    spans.add(
+                                        LineSpan(
+                                            x0 = curX0,
+                                            y0 = curY0,
+                                            x1 = curX1,
+                                            y1 = curY1,
+                                            text = txt,
+                                            fontPt = stInfo.sizePt,
+                                            fontFamily = if (isDev) "Hind" else stInfo.fontFamily,
+                                            isBold = stInfo.isBold,
+                                            isItalic = stInfo.isItalic,
+                                            colorArgb = stInfo.colorArgb,
+                                            hasNativeFont = stInfo.hasNativeFont
+                                        )
+                                    )
+                                }
+                                sb.setLength(0)
+                                curX0 = Float.MAX_VALUE; curY0 = Float.MAX_VALUE
+                                curX1 = -Float.MAX_VALUE; curY1 = -Float.MAX_VALUE
+                                curStyle = null
+                            }
+
+                            val proxy = Proxy.newProxyInstance(
+                                walkerCls.classLoader,
+                                arrayOf(walkerCls)
+                            ) { _, method, args ->
+                                when (method.name) {
+                                    "beginLine" -> {
+                                        flushWalkSpan()
+                                        prevX1 = Float.NaN
+                                        val lb = args?.getOrNull(0) as? Rect
+                                        val lh = if (lb != null) max(6f, lb.y1 - lb.y0) else 12f
+                                        lineGapThreshold = max(16f, lh * 2.15f)
+                                    }
+                                    "endLine", "endTextBlock" -> {
+                                        flushWalkSpan()
+                                        prevX1 = Float.NaN
+                                    }
+                                    "onChar" -> {
+                                        if (args != null && args.size >= 6) {
+                                            val codePoint = (args[0] as? Number)?.toInt() ?: 0
+                                            if (codePoint > 0) {
+                                                val fontObj = args[2]
+                                                val charSize = (args[3] as? Number)?.toFloat() ?: 0f
+                                                val q = args[4] as? com.artifex.mupdf.fitz.Quad
+                                                val argb = (args[5] as? Number)?.toInt() ?: 0xFF111827.toInt()
+                                                if (q != null) {
+                                                    val cx0 = min(min(q.ul_x, q.ll_x), min(q.ur_x, q.lr_x))
+                                                    val cx1 = max(max(q.ul_x, q.ll_x), max(q.ur_x, q.lr_x))
+                                                    val cy0 = min(min(q.ul_y, q.ur_y), min(q.ll_y, q.lr_y))
+                                                    val cy1 = max(max(q.ul_y, q.ur_y), max(q.ll_y, q.lr_y))
+                                                    val isWs = Character.isWhitespace(codePoint)
+                                                    if (!prevX1.isNaN() && (cx0 - prevX1) > lineGapThreshold) {
+                                                        flushWalkSpan()
+                                                    }
+                                                    if (!isWs) {
+                                                        val stInfo = resolveStyleFromFontObj(fontObj, charSize, argb, max(6f, cy1 - cy0))
+                                                        val prev = curStyle
+                                                        if (prev != null) {
+                                                            val styleChanged = prev.fontFamily != stInfo.fontFamily ||
+                                                                prev.isBold != stInfo.isBold ||
+                                                                prev.isItalic != stInfo.isItalic ||
+                                                                prev.colorArgb != stInfo.colorArgb ||
+                                                                abs(prev.sizePt - stInfo.sizePt) > 1.2f
+                                                            if (styleChanged) flushWalkSpan()
+                                                        }
+                                                        if (curStyle == null) curStyle = stInfo
+                                                    }
+                                                    sb.append(Character.toChars(codePoint))
+                                                    if (!isWs) {
+                                                        if (cx0 < curX0) curX0 = cx0
+                                                        if (cy0 < curY0) curY0 = cy0
+                                                        if (cx1 > curX1) curX1 = cx1
+                                                        if (cy1 > curY1) curY1 = cy1
+                                                    }
+                                                    prevX1 = cx1
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                null
+                            }
+                            walkMethod.invoke(st, proxy)
+                            flushWalkSpan()
+                            spans.isNotEmpty()
+                        }.getOrDefault(false)
+
+                        if (!walkedOk) {
                         val blocks = st.blocks ?: emptyArray()
                         for (block in blocks) {
                             val lines = block?.lines ?: continue
@@ -163,7 +290,8 @@ class MuPdfExistingTextEngine @Inject constructor(
                                                 fontFamily = if (isDev) "Hind" else stInfo.fontFamily,
                                                 isBold = stInfo.isBold,
                                                 isItalic = stInfo.isItalic,
-                                                colorArgb = stInfo.colorArgb
+                                                colorArgb = stInfo.colorArgb,
+                                                hasNativeFont = stInfo.hasNativeFont
                                             )
                                         )
                                     }
@@ -214,6 +342,7 @@ class MuPdfExistingTextEngine @Inject constructor(
                                 flushSpan()
                             }
                         }
+                        }
 
                         // Group vertically adjacent spans ONLY when font, bold, italic, color & size all match identically!
                         val sorted = spans.sortedWith(compareBy<LineSpan> { it.y0 }.thenBy { it.x0 })
@@ -263,7 +392,8 @@ class MuPdfExistingTextEngine @Inject constructor(
                                 fontFamily = first.fontFamily,
                                 isBold = first.isBold,
                                 isItalic = first.isItalic,
-                                colorArgb = first.colorArgb
+                                colorArgb = first.colorArgb,
+                                hasNativeFont = first.hasNativeFont
                             )
                         }
                     } finally {
@@ -303,6 +433,40 @@ class MuPdfExistingTextEngine @Inject constructor(
                     val st = page.toStructuredText("preserve-images")
                     val out = mutableListOf<ExistingPdfImageBlock>()
                     try {
+                        // 1. Official MuPDF 1.28 StructuredText.walk(StructuredTextWalker) -> onImageBlock(Rect bbox, Matrix, Image)
+                        runCatching {
+                            val walkerCls = Class.forName("com.artifex.mupdf.fitz.StructuredTextWalker")
+                            val walkMethod = st.javaClass.getMethod("walk", walkerCls)
+                            val proxy = Proxy.newProxyInstance(
+                                walkerCls.classLoader,
+                                arrayOf(walkerCls)
+                            ) { _, method, args ->
+                                if (method.name == "onImageBlock" && args != null && args.isNotEmpty()) {
+                                    val bb = args[0] as? Rect
+                                    if (bb != null) {
+                                        val l = ((bb.x0 - bounds.x0) / pw).coerceIn(0f, 0.96f)
+                                        val t = ((bb.y0 - bounds.y0) / ph).coerceIn(0f, 0.96f)
+                                        val r = ((bb.x1 - bounds.x0) / pw).coerceIn(l + 0.02f, 1f)
+                                        val b = ((bb.y1 - bounds.y0) / ph).coerceIn(t + 0.02f, 1f)
+                                        if ((r - l) >= 0.04f && (b - t) >= 0.04f) {
+                                            out.add(
+                                                ExistingPdfImageBlock(
+                                                    id = "ib_${pageIndex}_${out.size}",
+                                                    pageIndex = pageIndex,
+                                                    leftNorm = l,
+                                                    topNorm = t,
+                                                    rightNorm = r,
+                                                    bottomNorm = b
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                                null
+                            }
+                            walkMethod.invoke(st, proxy)
+                        }
+                        if (out.isEmpty()) {
                         val blocks = st.blocks ?: emptyArray()
                         blocks.forEachIndexed { idx, block ->
                             if (block != null && block.lines == null && block.bbox != null) {
@@ -324,6 +488,7 @@ class MuPdfExistingTextEngine @Inject constructor(
                                     )
                                 }
                             }
+                        }
                         }
                     } finally {
                         st.destroy()

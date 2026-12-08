@@ -214,8 +214,24 @@ class PdfEditorViewModel @Inject constructor(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Pair<Float, Bitmap>>?): Boolean = size > 5
     }
 
-    private val undoStack = mutableListOf<List<PdfEditAnnotation>>()
-    private val redoStack = mutableListOf<List<PdfEditAnnotation>>()
+    private data class EditorUndoSnapshot(
+        val annotations: List<PdfEditAnnotation>,
+        val draftBackupPath: String? = null
+    )
+
+    private val undoStack = mutableListOf<EditorUndoSnapshot>()
+    private val redoStack = mutableListOf<EditorUndoSnapshot>()
+
+    private fun snapshotDraftForUndo(): String? {
+        val draft = workingDraftFile ?: return null
+        if (!draft.exists()) return null
+        return runCatching {
+            val dir = File(context.cacheDir, "undo_drafts").apply { mkdirs() }
+            val snap = File(dir, "snap_${System.currentTimeMillis()}_${undoStack.size}.pdf")
+            draft.copyTo(snap, overwrite = true)
+            snap.absolutePath
+        }.getOrNull()
+    }
 
     private var savedSignatureStrokes: List<List<PdfNormPoint>> = emptyList()
     private val signatureFile: File by lazy {
@@ -224,6 +240,11 @@ class PdfEditorViewModel @Inject constructor(
 
     init {
         loadSavedSignature()
+        viewModelScope.launch(ioDispatcher) {
+            if (!fontPackManager.isPackReady()) {
+                runCatching { fontPackManager.ensureFontPackDownloaded() }
+            }
+        }
     }
 
     private fun loadSavedSignature() {
@@ -515,8 +536,8 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     // ---- Annotation Creation ----
-    private fun commitAnnotationList(nextList: List<PdfEditAnnotation>) {
-        undoStack.add(_uiState.value.annotations)
+    private fun commitAnnotationList(nextList: List<PdfEditAnnotation>, draftBackupPath: String? = null) {
+        undoStack.add(EditorUndoSnapshot(_uiState.value.annotations, draftBackupPath))
         redoStack.clear()
         _uiState.update {
             it.copy(
@@ -791,7 +812,7 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun beginObjectDragUndoSnapshot() {
-        undoStack.add(_uiState.value.annotations)
+        undoStack.add(EditorUndoSnapshot(_uiState.value.annotations))
         redoStack.clear()
         _uiState.update { it.copy(canUndo = undoStack.isNotEmpty(), canRedo = false, hasUnsavedChanges = true) }
     }
@@ -955,29 +976,103 @@ class PdfEditorViewModel @Inject constructor(
 
     fun undo() {
         if (undoStack.isEmpty()) return
-        redoStack.add(_uiState.value.annotations)
         val prev = undoStack.removeAt(undoStack.lastIndex)
-        _uiState.update {
-            it.copy(
-                annotations = prev,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
-                hasUnsavedChanges = prev.isNotEmpty()
-            )
+        val currentBackup = if (prev.draftBackupPath != null) snapshotDraftForUndo() else null
+        redoStack.add(EditorUndoSnapshot(_uiState.value.annotations, currentBackup))
+
+        val backupPath = prev.draftBackupPath
+        val draft = workingDraftFile
+        if (backupPath != null && draft != null) {
+            val backupFile = File(backupPath)
+            viewModelScope.launch {
+                val restored = withContext(ioDispatcher) {
+                    runCatching {
+                        if (backupFile.exists()) {
+                            backupFile.copyTo(draft, overwrite = true)
+                            true
+                        } else false
+                    }.getOrDefault(false)
+                }
+                val pageIdx = _uiState.value.currentPage
+                val updatedTextBlocks = if (restored) existingTextEngine.extractTextBlocks(draft.absolutePath, pageIdx, activePassword).getOrDefault(emptyList()) else null
+                val updatedImgBlocks = if (restored) existingTextEngine.extractImageBlocks(draft.absolutePath, pageIdx, activePassword).getOrDefault(emptyList()) else null
+                _uiState.update { st ->
+                    st.copy(
+                        annotations = prev.annotations,
+                        selectedAnnotationId = null,
+                        inlineEditingTextId = null,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty(),
+                        hasUnsavedChanges = prev.annotations.isNotEmpty() || undoStack.isNotEmpty(),
+                        draftRevision = if (restored) st.draftRevision + 1 else st.draftRevision,
+                        workingDraftPath = draft.absolutePath,
+                        pageTextBlocksByPage = if (updatedTextBlocks != null) st.pageTextBlocksByPage + (pageIdx to updatedTextBlocks) else st.pageTextBlocksByPage,
+                        pageImageBlocksByPage = if (updatedImgBlocks != null) st.pageImageBlocksByPage + (pageIdx to updatedImgBlocks) else st.pageImageBlocksByPage
+                    )
+                }
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    annotations = prev.annotations,
+                    selectedAnnotationId = null,
+                    inlineEditingTextId = null,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    hasUnsavedChanges = prev.annotations.isNotEmpty()
+                )
+            }
         }
     }
 
     fun redo() {
         if (redoStack.isEmpty()) return
-        undoStack.add(_uiState.value.annotations)
         val next = redoStack.removeAt(redoStack.lastIndex)
-        _uiState.update {
-            it.copy(
-                annotations = next,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
-                hasUnsavedChanges = true
-            )
+        val currentBackup = if (next.draftBackupPath != null) snapshotDraftForUndo() else null
+        undoStack.add(EditorUndoSnapshot(_uiState.value.annotations, currentBackup))
+
+        val backupPath = next.draftBackupPath
+        val draft = workingDraftFile
+        if (backupPath != null && draft != null) {
+            val backupFile = File(backupPath)
+            viewModelScope.launch {
+                val restored = withContext(ioDispatcher) {
+                    runCatching {
+                        if (backupFile.exists()) {
+                            backupFile.copyTo(draft, overwrite = true)
+                            true
+                        } else false
+                    }.getOrDefault(false)
+                }
+                val pageIdx = _uiState.value.currentPage
+                val updatedTextBlocks = if (restored) existingTextEngine.extractTextBlocks(draft.absolutePath, pageIdx, activePassword).getOrDefault(emptyList()) else null
+                val updatedImgBlocks = if (restored) existingTextEngine.extractImageBlocks(draft.absolutePath, pageIdx, activePassword).getOrDefault(emptyList()) else null
+                _uiState.update { st ->
+                    st.copy(
+                        annotations = next.annotations,
+                        selectedAnnotationId = null,
+                        inlineEditingTextId = null,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty(),
+                        hasUnsavedChanges = true,
+                        draftRevision = if (restored) st.draftRevision + 1 else st.draftRevision,
+                        workingDraftPath = draft.absolutePath,
+                        pageTextBlocksByPage = if (updatedTextBlocks != null) st.pageTextBlocksByPage + (pageIdx to updatedTextBlocks) else st.pageTextBlocksByPage,
+                        pageImageBlocksByPage = if (updatedImgBlocks != null) st.pageImageBlocksByPage + (pageIdx to updatedImgBlocks) else st.pageImageBlocksByPage
+                    )
+                }
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    annotations = next.annotations,
+                    selectedAnnotationId = null,
+                    inlineEditingTextId = null,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    hasUnsavedChanges = true
+                )
+            }
         }
     }
 
@@ -2580,6 +2675,7 @@ class PdfEditorViewModel @Inject constructor(
             }
             val (pageBmp, _, _) = rendered
             val patchDir = File(context.cacheDir, "scan_inpaint_patches").apply { mkdirs() }
+            val preScanBackup = withContext(ioDispatcher) { snapshotDraftForUndo() }
             val patchPng = File(patchDir, "patch_${System.currentTimeMillis()}.png")
             val tmpPdf = File(context.cacheDir, "inpaint_draft_${System.currentTimeMillis()}.pdf")
             try {
@@ -2625,7 +2721,7 @@ class PdfEditorViewModel @Inject constructor(
                         colorArgb = block.inkColorArgb,
                         alignment = block.alignment
                     )
-                    commitAnnotationList(_uiState.value.annotations + layer)
+                    commitAnnotationList(_uiState.value.annotations + layer, draftBackupPath = preScanBackup)
                     _uiState.update { st ->
                         val remaining = st.scannedTextBlocksByPage[block.pageIndex].orEmpty().filterNot { it.id == block.id }
                         st.copy(
@@ -2660,6 +2756,7 @@ class PdfEditorViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Selecting embedded PDF image...") }
             val imgDir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+            val preImgBackup = withContext(ioDispatcher) { snapshotDraftForUndo() }
             val outPng = File(imgDir, "lifted_img_${System.currentTimeMillis()}.png")
             val tmpPdf = File(context.cacheDir, "lift_img_${System.currentTimeMillis()}.pdf")
             val res = existingTextEngine.liftImageBlockToPngAndStrip(
@@ -2680,7 +2777,7 @@ class PdfEditorViewModel @Inject constructor(
                     rightNorm = block.rightNorm,
                     bottomNorm = block.bottomNorm
                 )
-                commitAnnotationList(_uiState.value.annotations + imgLayer)
+                commitAnnotationList(_uiState.value.annotations + imgLayer, draftBackupPath = preImgBackup)
                 val updatedImgs = existingTextEngine.extractImageBlocks(draft.absolutePath, block.pageIndex, activePassword).getOrDefault(emptyList())
                 _uiState.update { st ->
                     st.copy(
@@ -2716,6 +2813,42 @@ class PdfEditorViewModel @Inject constructor(
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Preparing PDF text for editing...") }
+            val preEditBackup = withContext(ioDispatcher) { snapshotDraftForUndo() }
+            // If MuPDF Java did not expose native font metadata on TextChar, visually analyze the rendered
+            // PDF pixels BEFORE redacting so Bold, Italic, Serif/Sans/Hindi, exact Color & Size are preserved!
+            var matchedFamily = block.fontFamily
+            var matchedBold = block.isBold
+            var matchedItalic = block.isItalic
+            var matchedFontPt = block.estimatedFontPt.coerceIn(7f, 48f)
+            var matchedColor = block.colorArgb
+            if (!block.hasNativeFontMetadata) {
+                val rendered = existingTextEngine.renderPageBitmapForAnalysis(draft.absolutePath, block.pageIndex, 1600, activePassword)
+                if (rendered != null) {
+                    val (bmp, _, pageHPt) = rendered
+                    try {
+                        val visual = scannedTextStyleAnalyzer.detectStyleForRect(
+                            pageBitmap = bmp,
+                            leftNorm = block.leftNorm,
+                            topNorm = block.topNorm,
+                            rightNorm = block.rightNorm,
+                            bottomNorm = block.bottomNorm,
+                            text = block.text,
+                            pageHeightPt = pageHPt
+                        )
+                        if (visual != null) {
+                            matchedFamily = visual.fontFamily
+                            matchedBold = visual.isBold
+                            matchedItalic = visual.isItalic
+                            matchedFontPt = visual.fontPt.coerceIn(7f, 48f)
+                            if (matchedColor == 0xFF111827.toInt()) {
+                                matchedColor = visual.inkColorArgb
+                            }
+                        }
+                    } finally {
+                        runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                    }
+                }
+            }
             val tmp = File(context.cacheDir, "editblk_${System.currentTimeMillis()}.pdf")
             val res = existingTextEngine.replaceExistingTextBlock(
                 sourcePath = draft.absolutePath,
@@ -2744,13 +2877,13 @@ class PdfEditorViewModel @Inject constructor(
                     widthNorm = (block.rightNorm - block.leftNorm + 0.02f).coerceIn(0.08f, 0.95f),
                     heightNorm = blockH.coerceIn(0.016f, 0.45f),
                     text = block.text,
-                    fontSizePt = block.estimatedFontPt.coerceIn(7f, 48f),
-                    isBold = block.isBold,
-                    isItalic = block.isItalic,
-                    fontFamily = block.fontFamily,
-                    colorArgb = block.colorArgb
+                    fontSizePt = matchedFontPt,
+                    isBold = matchedBold,
+                    isItalic = matchedItalic,
+                    fontFamily = matchedFamily,
+                    colorArgb = matchedColor
                 )
-                commitAnnotationList(_uiState.value.annotations + layer)
+                commitAnnotationList(_uiState.value.annotations + layer, draftBackupPath = preEditBackup)
                 val updatedBlocks = existingTextEngine.extractTextBlocks(draft.absolutePath, block.pageIndex, activePassword).getOrDefault(emptyList())
                 _uiState.update { st ->
                     st.copy(

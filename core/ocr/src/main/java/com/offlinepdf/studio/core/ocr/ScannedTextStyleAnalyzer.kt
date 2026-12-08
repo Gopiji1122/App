@@ -163,6 +163,52 @@ class ScannedTextStyleAnalyzer @Inject constructor(
         }
     }
 
+
+    data class VisualTextStyleMatch(
+        val fontPt: Float,
+        val inkColorArgb: Int,
+        val fontFamily: String,
+        val isBold: Boolean,
+        val isItalic: Boolean
+    )
+
+    /**
+     * Fast visual pixel-based style detector for any text rectangle on a rendered PDF page.
+     * Used as an automatic backup when MuPDF Java does not expose native font metadata on TextChar,
+     * detecting Bold, Italic, Serif (Tinos) vs Sans (Carlito) vs Devanagari (Hind), ink color, and size.
+     */
+    suspend fun detectStyleForRect(
+        pageBitmap: Bitmap,
+        leftNorm: Float,
+        topNorm: Float,
+        rightNorm: Float,
+        bottomNorm: Float,
+        text: String,
+        pageHeightPt: Float
+    ): VisualTextStyleMatch? = withContext(defaultDispatcher) {
+        if (pageBitmap.isRecycled || pageBitmap.width < 16 || pageBitmap.height < 16) return@withContext null
+        val w = pageBitmap.width
+        val h = pageBitmap.height
+        val x0 = (leftNorm * w).toInt().coerceIn(0, w - 4)
+        val y0 = (topNorm * h).toInt().coerceIn(0, h - 4)
+        val x1 = (rightNorm * w).toInt().coerceIn(x0 + 4, w)
+        val y1 = (bottomNorm * h).toInt().coerceIn(y0 + 4, h)
+        // For multi-line paragraphs, analyze the first line height slice so fontPt is per-line, not whole paragraph!
+        val lineCount = text.split("\n").count { it.isNotBlank() }.coerceAtLeast(1)
+        val firstLineY1 = if (lineCount > 1) {
+            (y0 + ((y1 - y0) / lineCount)).coerceIn(y0 + 6, y1)
+        } else y1
+        val firstLineText = text.lineSequence().firstOrNull { it.isNotBlank() } ?: text
+        val st = extractLineVisualStyle(pageBitmap, x0, y0, x1, firstLineY1, firstLineText, pageHeightPt)
+        VisualTextStyleMatch(
+            fontPt = st.fontPt,
+            inkColorArgb = st.inkColorArgb,
+            fontFamily = st.fontFamily,
+            isBold = st.isBold,
+            isItalic = st.isItalic
+        )
+    }
+
     private data class ExtractedStyle(
         val fontPt: Float,
         val inkColorArgb: Int,

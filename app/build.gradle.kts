@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 71
-        versionName = "12.2.0-per-image-ocr-and-scroll"
+        versionCode = 73
+        versionName = "12.3.0-edit-scan-first-and-font-match"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

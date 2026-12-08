@@ -586,6 +586,11 @@ internal fun ReaderEditBottomDock(
             ) {
                 when (state.activeCategory) {
                     EditorCategory.EDIT -> {
+                        OverlayToolChip(Icons.Outlined.Edit, "Edit Scan", false) {
+                            showShapePicker = false; activePenGroup = PenOptionGroup.NONE
+                            viewModel.clearActiveTool()
+                            viewModel.makeScanTextEditableOnCurrentPage()
+                        }
                         OverlayToolChip(Icons.Outlined.BorderColor, "Highlight", state.activeTool == PdfAnnotationTool.HIGHLIGHT) {
                             showShapePicker = false; activePenGroup = PenOptionGroup.NONE
                             viewModel.selectTool(PdfAnnotationTool.HIGHLIGHT)
@@ -659,7 +664,6 @@ internal fun ReaderEditBottomDock(
                         OverlayToolChip(Icons.Outlined.Info, "Metadata", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.openMetadataDialog() }
                     }
                     EditorCategory.TOOLS -> {
-                        OverlayToolChip(Icons.Outlined.Edit, "Edit Scan", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.makeScanTextEditableOnCurrentPage() }
                         OverlayToolChip(Icons.Outlined.TextFields, "OCR", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.openTextAndOcrSheet(autoRunOcr = true) }
                         OverlayToolChip(Icons.Outlined.Description, "To Text", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.openTextAndOcrSheet(autoRunOcr = false) }
                         OverlayToolChip(Icons.Outlined.Compress, "Compress", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.showCompressDialog(true) }
