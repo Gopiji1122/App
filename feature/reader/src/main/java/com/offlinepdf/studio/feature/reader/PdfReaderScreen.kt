@@ -1694,40 +1694,7 @@ private fun SmoothPdfPageItem(
             }
 
 
-            // Scanned-Page OCR Editable Text Boxes (emerald dashed border — tap to Telea-inpaint & edit in matched font!)
-            if (isEditMode && scannedTextBlocks.isNotEmpty()) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    scannedTextBlocks.forEach { blk ->
-                        val l = blk.leftNorm * size.width
-                        val t = blk.topNorm * size.height
-                        val w = max(16f, (blk.rightNorm - blk.leftNorm) * size.width)
-                        val h = max(12f, (blk.bottomNorm - blk.topNorm) * size.height)
-                        drawRect(
-                            color = Color(0x1C10B981),
-                            topLeft = Offset(l, t),
-                            size = Size(w, h)
-                        )
-                        drawRect(
-                            color = Color(0xFF10B981),
-                            topLeft = Offset(l, t),
-                            size = Size(w, h),
-                            style = Stroke(
-                                width = 1.8f,
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f), 0f)
-                            )
-                        )
-                    }
-                }
-                scannedTextBlocks.forEach { blk ->
-                    Box(
-                        modifier = Modifier
-                            .offset(x = pageWidthDp * blk.leftNorm, y = pageHeightDp * blk.topNorm)
-                            .width(pageWidthDp * (blk.rightNorm - blk.leftNorm).coerceAtLeast(0.06f))
-                            .height(pageHeightDp * (blk.bottomNorm - blk.topNorm).coerceAtLeast(0.028f))
-                            .clickable { onTapScannedTextBlock(blk) }
-                    )
-                }
-            }
+
 
             // Interactive Movable, Resizable & Double-Tap-Editable Layers (FreeText & ImageStamp) in Edit Mode
             if (isEditMode && activeEditTool == PdfAnnotationTool.PAN) {
@@ -1951,6 +1918,41 @@ private fun SmoothPdfPageItem(
                         }
                         else -> Unit
                     }
+                }
+            }
+
+            // Scanned-Page OCR Editable Text Boxes (emerald dashed border — tap to Telea-inpaint & edit in matched font!)
+            if (isEditMode && scannedTextBlocks.isNotEmpty()) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    scannedTextBlocks.forEach { blk ->
+                        val l = blk.leftNorm * size.width
+                        val t = blk.topNorm * size.height
+                        val w = max(16f, (blk.rightNorm - blk.leftNorm) * size.width)
+                        val h = max(12f, (blk.bottomNorm - blk.topNorm) * size.height)
+                        drawRect(
+                            color = Color(0x1C10B981),
+                            topLeft = Offset(l, t),
+                            size = Size(w, h)
+                        )
+                        drawRect(
+                            color = Color(0xFF10B981),
+                            topLeft = Offset(l, t),
+                            size = Size(w, h),
+                            style = Stroke(
+                                width = 1.8f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f), 0f)
+                            )
+                        )
+                    }
+                }
+                scannedTextBlocks.forEach { blk ->
+                    Box(
+                        modifier = Modifier
+                            .offset(x = pageWidthDp * blk.leftNorm, y = pageHeightDp * blk.topNorm)
+                            .width(pageWidthDp * (blk.rightNorm - blk.leftNorm).coerceAtLeast(0.06f))
+                            .height(pageHeightDp * (blk.bottomNorm - blk.topNorm).coerceAtLeast(0.028f))
+                            .clickable { onTapScannedTextBlock(blk) }
+                    )
                 }
             }
 

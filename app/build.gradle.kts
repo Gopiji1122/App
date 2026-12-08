@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 83
-        versionName = "12.5.2-button-import-fix"
+        versionCode = 84
+        versionName = "12.5.3-scan-text-zorder-fix"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")
