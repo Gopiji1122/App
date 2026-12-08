@@ -1,24 +1,22 @@
-# Aura PDF Editz (v10.1)
+<div align="center">
+<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
+</div>
 
-**100% Offline, Private, On-Device Android PDF Workspace & Neural Document Scanner**
-Built with Kotlin, Jetpack Compose, Material 3, Clean Architecture + MVVM, Hilt, Room, DataStore, and Android SAF. Zero `INTERNET` permission, zero ads, zero trackers, zero cloud uploads.
+# Run and deploy your AI Studio app
 
-## Implemented Features (Live)
-- **AMOLED Black Home & Recent Drafts**: Pitch-black `#000000` UI, inline header search (`☰ | Aura PDF Editz | 🔍`), live Page-1 PDF thumbnails, `Recent` & `Starred` filters, floating `+` speed-dial (`Scan document`, `From storage`, `JPG to PDF`, `Blank PDF`), and categorized Left Drawer with Theme toggle (`AMOLED Black / Dark Slate / Light`).
-- **MuPDF 1.28.5 Reader**: Smooth scrolling, pinch & double-tap zoom, search highlights, bookmarks, night reading inversion, and floating `Edit` entry.
-- **Unified Single-Place PDF Workspace (`PdfEditorScreen`)**:
-  - **Live Working Drafts**: Create from JPGs or Blank PDFs or open any PDF and perform multiple edits freely without forced Save dialogs; drafts auto-sync to Recent PDFs; manual `Save` exports a clean copy via SAF (originals never overwritten).
-  - **8-Category Strip**: `Select`, `Text` (direct finger drag, corner-handle resize, re-edit, Bold, Italic, Background, Rotate, Color), `Image` (live interactive `ImageStamp` drag, corner resize, rotate, opacity), `Annotate` (Highlight, Underline, Strike, Sticky Note, Shapes), `Draw` (Pen, Highlighter, Eraser), `Signature` (Visual drawn signature pad + Date stamp + Check/Cross), `Forms`, and `Pages`.
-  - **100% In-Place Tools (No Separate Redirects)**:
-    - **Vector (Non-Rasterizing)** Organize Pages (reorder, rotate, duplicate, delete, + blank page), Split/Extract, Merge PDF, Watermarks, Page Numbers & Header/Footer, Edit/Strip Metadata, Lossless Vector Compress, Protect (AES-256), and Unlock.
-    - **Real Cryptographic Digital Signature Verification (BouncyCastle CMS/PKCS#7)**: Streams `/ByteRange` slices from disk, verifies the actual SHA digest & RSA/ECDSA signature against the leaf certificate, validates signing time, checks Android's system CAs + local offline Trusted Root CA store (`.cer`/`.crt`/`.pem`), and honestly reports CRL/OCSP revocation as *Not checked (offline)*.
-    - **Offline OCR (Tesseract 4.9.0 EN + HI)** & Selectable PDF-to-Text extraction + Export to Images.
-- **Neural Document Scanner**: CameraX + ONNX DocAligner LCNet100 + 14-stage OpenCV CIELAB Auto Colour + Telea Cleanup + Adjust + Resize + Curved Rotation Dial + HD PDF Export.
+This contains everything you need to run your app locally.
 
-## Honest Engine Limitations
-- **Cryptographic PDF Signing (PKCS#12)** and **AcroForm native field editing / true content-stream redaction** are planned for a future release.
-- **CRL/OCSP Revocation** cannot be checked without internet access and is explicitly labeled as not checked.
-- **Raster Image Flattening** occurs only when explicitly selecting `Flatten & Compress (150/110 DPI)` or exporting `ImageStamp` / styled rotated text overlays.
+View your app in AI Studio: https://ai.studio/apps/7c03449d-3a0a-49e4-8b05-90ff2739d096
 
-## Build Instructions (GitHub Actions)
-Push the root-flattened project to GitHub. `.github/workflows/android-ci.yml` runs unit tests (`./gradlew testDebugUnitTest`), bundles the DocAligner ONNX model and English+Hindi Tesseract models, and compiles the `arm64-v8a` APK.
+## Run Locally
+
+**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
+
+
+1. Open Android Studio
+2. Select **Open** and choose the directory containing this project
+3. Allow Android Studio to fix any incompatibilities as it imports the project.
+4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
+5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
+6. Run the app on an emulator or physical device
+7. If you have already published your app in AI Studio, please [request upload key reset](https://support.google.com/googleplay/android-developer/answer/9842756#zippy=%2Crequest-an-upload-key-reset) in Google Play Console.

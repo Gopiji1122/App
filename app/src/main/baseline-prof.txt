@@ -1,8 +1,0 @@
-HSPLcom/offlinepdf/studio/MainActivity;->onCreate(Landroid/os/Bundle;)V
-HSPLcom/offlinepdf/studio/OfflinePdfApplication;->onCreate()V
-HSPLcom/offlinepdf/studio/core/pdf/MuPdfEngine;->openDocument(Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-HSPLcom/offlinepdf/studio/core/pdf/MuPdfDocumentHandle;->renderPage(IIZZ)Landroid/graphics/Bitmap;
-HSPLcom/offlinepdf/studio/core/pdf/MuPdfAnnotationEngine;->commitAnnotations(Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-HSPLcom/offlinepdf/studio/core/pdf/PdfSignatureVerifier;->inspectPdfSignatures(Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-HSPLcom/offlinepdf/studio/feature/home/HomeViewModel;->refreshDocuments()V
-HSPLcom/offlinepdf/studio/feature/reader/PdfEditorViewModel;->loadDocument(Ljava/lang/String;)V
