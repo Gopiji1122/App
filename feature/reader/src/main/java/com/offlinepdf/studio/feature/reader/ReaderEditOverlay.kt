@@ -790,6 +790,7 @@ internal fun DrawScope.drawPageAnnotationsOverlay(
     imageBitmaps: Map<String, Bitmap>,
     selectedAnnotationId: String?,
     inlineEditingTextId: String? = null,
+    skipFreeText: Boolean = false,
     resolveTypeface: (family: String, isBold: Boolean, isItalic: Boolean) -> android.graphics.Typeface = { _, b, i ->
         val style = when {
             b && i -> android.graphics.Typeface.BOLD_ITALIC
@@ -856,7 +857,7 @@ internal fun DrawScope.drawPageAnnotationsOverlay(
                 drawRect(Color(0xFF111827), Offset(cx - sz / 2f, cy - sz / 2f), Size(sz, sz), style = Stroke(1.5.dp.toPx()))
             }
             is PdfEditAnnotation.FreeText -> {
-                if (annot.id == inlineEditingTextId) return@forEach
+                if (skipFreeText || annot.id == inlineEditingTextId) return@forEach
                 val x = px(annot.xNorm); val y = py(annot.yNorm)
                 val textPx = (annot.fontSizePt * (size.width / 595f)).coerceIn(11f, 64f)
                 if (annot.bgColorArgb != 0) {

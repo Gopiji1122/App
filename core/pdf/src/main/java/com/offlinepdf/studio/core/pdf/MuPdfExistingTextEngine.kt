@@ -107,7 +107,7 @@ class MuPdfExistingTextEngine @Inject constructor(
                                                 x1 = curX1,
                                                 y1 = curY1,
                                                 text = txt,
-                                                fontPt = ((curY1 - curY0) * 0.78f).coerceIn(9f, 34f)
+                                                fontPt = ((curY1 - curY0) * 0.98f).coerceIn(8f, 44f)
                                             )
                                         )
                                     }
@@ -172,7 +172,7 @@ class MuPdfExistingTextEngine @Inject constructor(
                             val r = ((x1 - bounds.x0) / pw).coerceIn(l + 0.015f, 1f)
                             val b = ((y1 - bounds.y0) / ph).coerceIn(t + 0.012f, 1f)
                             val txt = grp.joinToString("\n") { it.text }
-                            val avgPt = grp.map { it.fontPt }.average().toFloat().coerceIn(9f, 34f)
+                            val avgPt = grp.map { it.fontPt }.average().toFloat().coerceIn(8f, 44f)
                             ExistingPdfTextBlock(
                                 id = "tb_${pageIndex}_$idx",
                                 pageIndex = pageIndex,
@@ -219,8 +219,8 @@ class MuPdfExistingTextEngine @Inject constructor(
                     val pw = max(1f, bounds.x1 - bounds.x0)
                     val ph = max(1f, bounds.y1 - bounds.y0)
                     val st = page.toStructuredText("preserve-images")
+                    val out = mutableListOf<ExistingPdfImageBlock>()
                     try {
-                        val out = mutableListOf<ExistingPdfImageBlock>()
                         val blocks = st.blocks ?: emptyArray()
                         blocks.forEachIndexed { idx, block ->
                             if (block != null && block.lines == null && block.bbox != null) {
@@ -243,10 +243,18 @@ class MuPdfExistingTextEngine @Inject constructor(
                                 }
                             }
                         }
-                        out
                     } finally {
                         st.destroy()
                     }
+                    // MuPDF Java's StructuredText.getBlocks() often omits FZ_STEXT_BLOCK_IMAGE.
+                    // Fall back to exact PDF XObject /Subtype /Image + CTM (cm / Do) content-stream parsing!
+                    val pdfDoc = doc as? PDFDocument
+                    val combined = if (out.isEmpty() && pdfDoc != null) {
+                        extractImageBlocksFromPdfStream(pdfDoc, pageIndex, bounds)
+                    } else {
+                        out
+                    }
+                    combined
                 } finally {
                     page.destroy()
                 }
@@ -255,6 +263,168 @@ class MuPdfExistingTextEngine @Inject constructor(
             }
         }
     }
+
+
+    private fun extractImageBlocksFromPdfStream(
+        pdfDoc: PDFDocument,
+        pageIndex: Int,
+        bounds: Rect
+    ): List<ExistingPdfImageBlock> = runCatching {
+        val pageObj = pdfDoc.findPage(pageIndex) ?: return@runCatching emptyList()
+        val getStrMethod = pageObj.javaClass.getMethod("get", String::class.java)
+        val isArrayMethod = pageObj.javaClass.getMethod("isArray")
+        val isStreamMethod = pageObj.javaClass.getMethod("isStream")
+        val readStreamMethod = pageObj.javaClass.getMethod("readStream")
+        val getIdxMethod = pageObj.javaClass.getMethod("get", Int::class.javaPrimitiveType)
+        val sizeMethod = pageObj.javaClass.getMethod("size")
+
+        fun collectImageNames(resObj: Any?): Set<String> {
+            if (resObj == null) return emptySet()
+            val xobjects = getStrMethod.invoke(resObj, "XObject") ?: return emptySet()
+            val dictStr = xobjects.toString()
+            val keys = Regex("/([^\s/<>\[\]()]+)").findAll(dictStr).map { it.groupValues[1] }.toSet()
+            val imgNames = mutableSetOf<String>()
+            for (k in keys) {
+                val entry = runCatching { getStrMethod.invoke(xobjects, k) }.getOrNull() ?: continue
+                val subtype = runCatching { getStrMethod.invoke(entry, "Subtype")?.toString() }.getOrNull() ?: ""
+                if (subtype == "/Image" || subtype == "Image") {
+                    imgNames.add(k)
+                }
+            }
+            return imgNames
+        }
+
+        val resources = getStrMethod.invoke(pageObj, "Resources")
+        val imageNames = collectImageNames(resources)
+        val xobjectsDict = if (resources != null) getStrMethod.invoke(resources, "XObject") else null
+
+        // Also check Form XObjects (1 level deep) in case an image is wrapped inside a Form XObject
+        val formStreams = mutableMapOf<String, Pair<String, Set<String>>>()
+        if (xobjectsDict != null) {
+            val allKeys = Regex("/([^\s/<>\[\]()]+)").findAll(xobjectsDict.toString()).map { it.groupValues[1] }.toSet()
+            for (k in allKeys) {
+                if (k in imageNames) continue
+                val entry = runCatching { getStrMethod.invoke(xobjectsDict, k) }.getOrNull() ?: continue
+                val subtype = runCatching { getStrMethod.invoke(entry, "Subtype")?.toString() }.getOrNull() ?: ""
+                if ((subtype == "/Form" || subtype == "Form") && (isStreamMethod.invoke(entry) as? Boolean) == true) {
+                    val fRes = runCatching { getStrMethod.invoke(entry, "Resources") }.getOrNull()
+                    val fImgs = collectImageNames(fRes)
+                    if (fImgs.isNotEmpty()) {
+                        val bytes = runCatching { readStreamMethod.invoke(entry) as? ByteArray }.getOrNull()
+                        if (bytes != null) {
+                            formStreams[k] = String(bytes, Charsets.ISO_8859_1) to fImgs
+                        }
+                    }
+                }
+            }
+        }
+
+        if (imageNames.isEmpty() && formStreams.isEmpty()) return@runCatching emptyList()
+
+        // Read uncompressed page content stream(s)
+        val contentsObj = getStrMethod.invoke(pageObj, "Contents") ?: return@runCatching emptyList()
+        val sb = StringBuilder()
+        if ((isArrayMethod.invoke(contentsObj) as? Boolean) == true) {
+            val arrLen = (sizeMethod.invoke(contentsObj) as? Int) ?: 0
+            for (i in 0 until arrLen) {
+                val item = getIdxMethod.invoke(contentsObj, i) ?: continue
+                if ((isStreamMethod.invoke(item) as? Boolean) == true) {
+                    val bytes = readStreamMethod.invoke(item) as? ByteArray ?: continue
+                    sb.append(String(bytes, Charsets.ISO_8859_1)).append('\n')
+                }
+            }
+        } else if ((isStreamMethod.invoke(contentsObj) as? Boolean) == true) {
+            val bytes = readStreamMethod.invoke(contentsObj) as? ByteArray
+            if (bytes != null) sb.append(String(bytes, Charsets.ISO_8859_1))
+        }
+        val streamText = sb.toString()
+        if (streamText.isBlank()) return@runCatching emptyList()
+
+        val pw = max(1f, bounds.x1 - bounds.x0)
+        val ph = max(1f, bounds.y1 - bounds.y0)
+        val results = mutableListOf<ExistingPdfImageBlock>()
+
+        fun concat(m: FloatArray, cur: FloatArray): FloatArray = floatArrayOf(
+            m[0] * cur[0] + m[1] * cur[2],
+            m[0] * cur[1] + m[1] * cur[3],
+            m[2] * cur[0] + m[3] * cur[2],
+            m[2] * cur[1] + m[3] * cur[3],
+            m[4] * cur[0] + m[5] * cur[2] + cur[4],
+            m[4] * cur[1] + m[5] * cur[3] + cur[5]
+        )
+
+        val tokenRegex = Regex("""(?:/[^\s/\[\]()<>]+|[-+]?(?:\d+\.?\d*|\.\d+)|[A-Za-z*'"]+)""")
+
+        fun parseStream(text: String, initialCtm: FloatArray, validImgs: Set<String>, allowForms: Boolean) {
+            val tokens = tokenRegex.findAll(text).map { it.value }.toList()
+            val ctmStack = ArrayDeque<FloatArray>()
+            var ctm = initialCtm.copyOf()
+            val operands = mutableListOf<String>()
+            for (tok in tokens) {
+                when (tok) {
+                    "q" -> { ctmStack.addLast(ctm.copyOf()); operands.clear() }
+                    "Q" -> { if (ctmStack.isNotEmpty()) ctm = ctmStack.removeLast(); operands.clear() }
+                    "cm" -> {
+                        if (operands.size >= 6) {
+                            val n = operands.size
+                            val a = operands[n - 6].toFloatOrNull()
+                            val b = operands[n - 5].toFloatOrNull()
+                            val c = operands[n - 4].toFloatOrNull()
+                            val d = operands[n - 3].toFloatOrNull()
+                            val e = operands[n - 2].toFloatOrNull()
+                            val f = operands[n - 1].toFloatOrNull()
+                            if (a != null && b != null && c != null && d != null && e != null && f != null) {
+                                ctm = concat(floatArrayOf(a, b, c, d, e, f), ctm)
+                            }
+                        }
+                        operands.clear()
+                    }
+                    "Do" -> {
+                        val name = operands.lastOrNull()?.removePrefix("/")
+                        if (name != null && name in validImgs) {
+                            val xs = floatArrayOf(ctm[4], ctm[0] + ctm[4], ctm[2] + ctm[4], ctm[0] + ctm[2] + ctm[4])
+                            val ys = floatArrayOf(ctm[5], ctm[1] + ctm[5], ctm[3] + ctm[5], ctm[1] + ctm[3] + ctm[5])
+                            val minX = xs.minOrNull() ?: 0f
+                            val maxX = xs.maxOrNull() ?: 0f
+                            val minY = ys.minOrNull() ?: 0f
+                            val maxY = ys.maxOrNull() ?: 0f
+                            val l = ((minX - bounds.x0) / pw).coerceIn(0f, 0.96f)
+                            val r = ((maxX - bounds.x0) / pw).coerceIn(l + 0.02f, 1f)
+                            val t = (1f - (maxY - bounds.y0) / ph).coerceIn(0f, 0.96f)
+                            val b = (1f - (minY - bounds.y0) / ph).coerceIn(t + 0.02f, 1f)
+                            if ((r - l) >= 0.04f && (b - t) >= 0.04f) {
+                                results.add(
+                                    ExistingPdfImageBlock(
+                                        id = "ib_${pageIndex}_${results.size}",
+                                        pageIndex = pageIndex,
+                                        leftNorm = l,
+                                        topNorm = t,
+                                        rightNorm = r,
+                                        bottomNorm = b
+                                    )
+                                )
+                            }
+                        } else if (allowForms && name != null && name in formStreams) {
+                            formStreams[name]?.let { (fText, fImgs) -> parseStream(fText, ctm, fImgs, allowForms = false) }
+                        }
+                        operands.clear()
+                    }
+                    else -> {
+                        val isOp = tok.startsWith("/") || tok[0].isDigit() || tok[0] == '-' || tok[0] == '+' || tok[0] == '.'
+                        if (isOp) {
+                            operands.add(tok)
+                            if (operands.size > 12) operands.removeAt(0)
+                        } else {
+                            operands.clear()
+                        }
+                    }
+                }
+            }
+        }
+
+        parseStream(streamText, floatArrayOf(1f, 0f, 0f, 1f, 0f, 0f), imageNames, allowForms = true)
+        results
+    }.getOrDefault(emptyList())
 
     private fun applyCleanRedactionWithoutBlackBox(pdfPage: PDFPage, rect: Rect) {
         val redactAnnot = pdfPage.createAnnotation(PDFAnnotation.TYPE_REDACT)

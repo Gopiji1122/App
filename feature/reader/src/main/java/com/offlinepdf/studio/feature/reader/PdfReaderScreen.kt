@@ -48,7 +48,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -148,7 +147,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -1495,7 +1496,7 @@ private fun SmoothPdfPageItem(
                     }
                     // Render all in-place editor annotations directly on this continuous-scroll page
                     if (pageAnnotations.isNotEmpty()) {
-                        drawPageAnnotationsOverlay(pageAnnotations, imageBitmaps, selectedAnnotationId, inlineEditingTextId, resolveTypeface)
+                        drawPageAnnotationsOverlay(pageAnnotations, imageBitmaps, selectedAnnotationId, inlineEditingTextId, skipFreeText = isEditMode, resolveTypeface = resolveTypeface)
                     }
                     // Live preview while drawing/marking on this page
                     val ds = liveDragStart
@@ -1724,26 +1725,47 @@ private fun SmoothPdfPageItem(
                             val isInlineEditing = annot.id == inlineEditingTextId
                             val scaledTextPx = (annot.fontSizePt * (pageWpx / 595f)).coerceIn(8f, 64f)
                             val scaledFontSp = with(density) { scaledTextPx.toSp() }
-                            val textTopOffsetDp = with(density) { (scaledTextPx * 0.92f).toDp() }
-                            val boxLeftDp = (pageWidthDp * annot.xNorm.coerceIn(0f, 0.94f) - 2.dp).coerceAtLeast(0.dp)
-                            val boxTopDp = (pageHeightDp * annot.yNorm.coerceIn(0f, 0.96f) - textTopOffsetDp - 2.dp).coerceAtLeast(0.dp)
-                            val boxWidthDp = (pageWidthDp * annot.widthNorm.coerceIn(0.08f, 0.96f) + 6.dp).coerceAtLeast(48.dp)
-                            val minHeightDp = (pageHeightDp * annot.heightNorm.coerceIn(0.018f, 0.50f) + 4.dp).coerceAtLeast(18.dp)
+                            val boxLeftDp = (pageWidthDp * annot.xNorm.coerceIn(0f, 0.94f)).coerceAtLeast(0.dp)
+                            val boxTopDp = (pageHeightDp * annot.yNorm.coerceIn(0f, 0.96f)).coerceAtLeast(0.dp)
+                            val boxWidthDp = (pageWidthDp * annot.widthNorm.coerceIn(0.08f, 0.96f)).coerceAtLeast(44.dp)
+                            val resolvedFontFamily = remember(annot.fontFamily, annot.isBold, annot.isItalic) {
+                                FontFamily(resolveTypeface(annot.fontFamily, annot.isBold, annot.isItalic))
+                            }
+                            val unifiedStyle = TextStyle(
+                                color = Color(annot.colorArgb),
+                                fontSize = scaledFontSp,
+                                lineHeight = scaledFontSp * 1.2f,
+                                fontFamily = resolvedFontFamily,
+                                fontWeight = if (annot.isBold) FontWeight.Bold else FontWeight.Normal,
+                                fontStyle = if (annot.isItalic) FontStyle.Italic else FontStyle.Normal,
+                                textDecoration = if (annot.isUnderline) TextDecoration.Underline else TextDecoration.None,
+                                textAlign = when (annot.alignment) {
+                                    1 -> TextAlign.Center
+                                    2 -> TextAlign.End
+                                    else -> TextAlign.Start
+                                }
+                            )
+                            val boxBgColor = when {
+                                annot.bgColorArgb != 0 -> Color(annot.bgColorArgb)
+                                isInlineEditing -> Color(0x102B84F6)
+                                else -> Color.Transparent
+                            }
 
+                            var dragDeltaPx by remember(annot.id) { mutableStateOf(Offset.Zero) }
                             Box(
                                 modifier = Modifier
                                     .offset(x = boxLeftDp, y = boxTopDp)
+                                    .graphicsLayer {
+                                        translationX = dragDeltaPx.x
+                                        translationY = dragDeltaPx.y
+                                    }
                                     .width(boxWidthDp)
-                                    .heightIn(min = minHeightDp)
                                     .wrapContentHeight()
+                                    .background(boxBgColor, RoundedCornerShape(2.dp))
                                     .border(
                                         width = if (isSelected || isInlineEditing) 0.85.dp else 0.dp,
                                         color = if (isSelected || isInlineEditing) Color(0x992B84F6) else Color.Transparent,
                                         shape = RoundedCornerShape(2.dp)
-                                    )
-                                    .background(
-                                        if (isInlineEditing) Color(0x102B84F6) else Color.Transparent,
-                                        RoundedCornerShape(2.dp)
                                     )
                                     .pointerInput(annot.id, isInlineEditing) {
                                         if (!isInlineEditing) {
@@ -1757,13 +1779,21 @@ private fun SmoothPdfPageItem(
                                         if (!isInlineEditing) {
                                             detectDragGestures(
                                                 onDragStart = {
+                                                    dragDeltaPx = Offset.Zero
                                                     onSelectLayer(annot.id)
                                                     onBeginLayerDrag()
                                                 },
                                                 onDrag = { change, dragAmount ->
                                                     change.consume()
-                                                    onMoveLayer(dragAmount.x / pageWpx, dragAmount.y / pageHpx)
-                                                }
+                                                    dragDeltaPx += dragAmount
+                                                },
+                                                onDragEnd = {
+                                                    if (dragDeltaPx != Offset.Zero) {
+                                                        onMoveLayer(dragDeltaPx.x / pageWpx, dragDeltaPx.y / pageHpx)
+                                                        dragDeltaPx = Offset.Zero
+                                                    }
+                                                },
+                                                onDragCancel = { dragDeltaPx = Offset.Zero }
                                             )
                                         }
                                     }
@@ -1776,43 +1806,40 @@ private fun SmoothPdfPageItem(
                                     BasicTextField(
                                         value = annot.text,
                                         onValueChange = { onInlineTextChange(annot.id, it) },
-                                        textStyle = TextStyle(
-                                            color = Color(annot.colorArgb),
-                                            fontSize = scaledFontSp,
-                                            lineHeight = scaledFontSp * 1.22f,
-                                            fontWeight = if (annot.isBold) FontWeight.Bold else FontWeight.Normal,
-                                            fontStyle = if (annot.isItalic) FontStyle.Italic else FontStyle.Normal,
-                                            textAlign = when (annot.alignment) {
-                                                1 -> TextAlign.Center
-                                                2 -> TextAlign.End
-                                                else -> TextAlign.Start
-                                            }
-                                        ),
+                                        textStyle = unifiedStyle,
                                         cursorBrush = SolidColor(Color(0xFF2B84F6)),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 2.dp, vertical = 1.dp)
                                             .focusRequester(focusRequester)
                                     )
-                                } else if (isSelected) {
-                                    // Subtle corner resize dot
-                                    Box(
+                                } else {
+                                    Text(
+                                        text = annot.text,
+                                        style = unifiedStyle,
                                         modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .size(11.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xCC2B84F6))
-                                            .border(1.dp, Color.White, CircleShape)
-                                            .pointerInput(annot.id, pageWpx, pageHpx) {
-                                                detectDragGestures(
-                                                    onDragStart = { onBeginLayerDrag() },
-                                                    onDrag = { change, dragAmount ->
-                                                        change.consume()
-                                                        onResizeLayer(dragAmount.x / pageWpx, dragAmount.y / pageHpx)
-                                                    }
-                                                )
-                                            }
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 2.dp, vertical = 1.dp)
                                     )
+                                    if (isSelected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(11.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xCC2B84F6))
+                                                .border(1.dp, Color.White, CircleShape)
+                                                .pointerInput(annot.id, pageWpx, pageHpx) {
+                                                    detectDragGestures(
+                                                        onDragStart = { onBeginLayerDrag() },
+                                                        onDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            onResizeLayer(dragAmount.x / pageWpx, dragAmount.y / pageHpx)
+                                                        }
+                                                    )
+                                                }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1823,13 +1850,18 @@ private fun SmoothPdfPageItem(
                             val boxWidthDp = (pageWidthDp * (annot.rightNorm - annot.leftNorm).coerceAtLeast(0.08f)).coerceAtLeast(44.dp)
                             val boxHeightDp = (pageHeightDp * (annot.bottomNorm - annot.topNorm).coerceAtLeast(0.06f)).coerceAtLeast(44.dp)
 
+                            var imgDragDeltaPx by remember(annot.id) { mutableStateOf(Offset.Zero) }
                             Box(
                                 modifier = Modifier
                                     .offset(x = boxLeftDp, y = boxTopDp)
+                                    .graphicsLayer {
+                                        translationX = imgDragDeltaPx.x
+                                        translationY = imgDragDeltaPx.y
+                                    }
                                     .width(boxWidthDp)
                                     .height(boxHeightDp)
                                     .border(
-                                        width = if (isSelected) 2.dp else 0.8.dp,
+                                        width = if (isSelected) 1.5.dp else 0.8.dp,
                                         color = if (isSelected) Color(0xFF2B84F6) else Color(0x552B84F6),
                                         shape = RoundedCornerShape(4.dp)
                                     )
@@ -1839,13 +1871,21 @@ private fun SmoothPdfPageItem(
                                     .pointerInput(annot.id, pageWpx, pageHpx) {
                                         detectDragGestures(
                                             onDragStart = {
+                                                imgDragDeltaPx = Offset.Zero
                                                 onSelectLayer(annot.id)
                                                 onBeginLayerDrag()
                                             },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
-                                                onMoveLayer(dragAmount.x / pageWpx, dragAmount.y / pageHpx)
-                                            }
+                                                imgDragDeltaPx += dragAmount
+                                            },
+                                            onDragEnd = {
+                                                if (imgDragDeltaPx != Offset.Zero) {
+                                                    onMoveLayer(imgDragDeltaPx.x / pageWpx, imgDragDeltaPx.y / pageHpx)
+                                                    imgDragDeltaPx = Offset.Zero
+                                                }
+                                            },
+                                            onDragCancel = { imgDragDeltaPx = Offset.Zero }
                                         )
                                     }
                             ) {

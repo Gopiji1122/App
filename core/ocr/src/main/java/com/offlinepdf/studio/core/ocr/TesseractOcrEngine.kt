@@ -233,7 +233,9 @@ class TesseractOcrEngine @Inject constructor(
         }
         val tess = TessBaseAPI()
         try {
-            if (!tess.init(tessRootDir.absolutePath, langCode)) return@withContext
+            val inited = tess.init(tessRootDir.absolutePath, langCode) ||
+                (langCode != "eng" && status.engAvailable && tess.init(tessRootDir.absolutePath, "eng"))
+            if (!inited) return@withContext
             for (pageIdx in pageIndices) {
                 coroutineContext.ensureActive()
                 val bmp = runCatching { renderPageBitmap(pageIdx) }.getOrNull() ?: continue

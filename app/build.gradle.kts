@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 65
-        versionName = "12.0.3-pro-select-and-inline-fix"
+        versionCode = 67
+        versionName = "12.0.5-image-ctm-and-stable-drag"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

@@ -2411,7 +2411,7 @@ class PdfEditorViewModel @Inject constructor(
                     val layer = PdfEditAnnotation.FreeText(
                         pageIndex = block.pageIndex,
                         xNorm = block.leftNorm.coerceIn(0.005f, 0.92f),
-                        yNorm = (block.bottomNorm - (block.bottomNorm - block.topNorm) * 0.12f).coerceIn(0.02f, 0.97f),
+                        yNorm = block.topNorm.coerceIn(0.005f, 0.95f),
                         widthNorm = (block.rightNorm - block.leftNorm + 0.04f).coerceIn(0.16f, 0.95f),
                         heightNorm = (block.bottomNorm - block.topNorm + 0.01f).coerceIn(0.03f, 0.35f),
                         text = block.text,
@@ -2538,7 +2538,7 @@ class PdfEditorViewModel @Inject constructor(
                 val layer = PdfEditAnnotation.FreeText(
                     pageIndex = block.pageIndex,
                     xNorm = block.leftNorm.coerceIn(0.005f, 0.94f),
-                    yNorm = (block.bottomNorm - blockH * 0.14f).coerceIn(0.02f, 0.97f),
+                    yNorm = block.topNorm.coerceIn(0.005f, 0.95f),
                     widthNorm = (block.rightNorm - block.leftNorm + 0.02f).coerceIn(0.08f, 0.95f),
                     heightNorm = blockH.coerceIn(0.016f, 0.45f),
                     text = block.text,

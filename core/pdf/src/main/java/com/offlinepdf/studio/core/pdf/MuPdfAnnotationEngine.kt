@@ -190,7 +190,7 @@ class MuPdfAnnotationEngine @Inject constructor(
                     val annot = page.createAnnotation(PDFAnnotation.TYPE_STAMP)
                     val fitzImg = Image(renderedPng.absolutePath)
                     try {
-                        annot.setRect(Rect(l, t - item.fontSizePt * 0.95f, l + boxW, t - item.fontSizePt * 0.95f + boxH))
+                        annot.setRect(Rect(l, t, l + boxW, t + boxH))
                         annot.setStampImage(fitzImg)
                         annot.setOpacity(item.opacity.coerceIn(0.1f, 1.0f))
                         annot.setAuthor("Aura PDF Editz")
