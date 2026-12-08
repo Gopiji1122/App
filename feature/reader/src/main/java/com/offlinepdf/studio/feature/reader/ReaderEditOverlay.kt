@@ -366,20 +366,7 @@ internal fun ReaderEditBottomDock(
                             OverlayMiniPill(if (activeText.bgColorArgb == 0) "BG: Off" else "BG: On", activeText.bgColorArgb != 0) { viewModel.cycleSelectedTextBg() }
                         }
                     }
-                    Spacer(Modifier.width(6.dp))
-                    Surface(
-                        onClick = { viewModel.finishInlineTextEdit() },
-                        shape = RoundedCornerShape(10.dp),
-                        color = OverlayAccent
-                    ) {
-                        Text(
-                            text = "Done ✓",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                        )
-                    }
+
                 }
             }
         }

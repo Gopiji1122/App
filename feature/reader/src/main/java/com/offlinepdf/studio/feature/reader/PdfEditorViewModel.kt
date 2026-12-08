@@ -2286,7 +2286,11 @@ class PdfEditorViewModel @Inject constructor(
                 val cachedMap = ocrResultCache.loadAllPages(draft.absolutePath)
                 var words: List<OcrWordBox> = cachedMap[pageIndex].orEmpty()
                 if (words.isEmpty()) {
-                    val langStatus = ocrEngine.checkLanguageAvailability()
+                    var langStatus = ocrEngine.checkLanguageAvailability()
+                    if (!langStatus.engAvailable) {
+                        _uiState.update { it.copy(busyMessage = "Downloading free offline OCR pack (one-time)...") }
+                        langStatus = ocrEngine.ensureLanguageDataAvailable(listOf("eng", "hin"))
+                    }
                     if (!langStatus.engAvailable && !langStatus.hinAvailable) {
                         _uiState.update {
                             it.copy(
@@ -2530,14 +2534,15 @@ class PdfEditorViewModel @Inject constructor(
             )
             if (res.isSuccess && tmp.exists()) {
                 withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                val blockH = (block.bottomNorm - block.topNorm).coerceAtLeast(0.014f)
                 val layer = PdfEditAnnotation.FreeText(
                     pageIndex = block.pageIndex,
-                    xNorm = block.leftNorm.coerceIn(0.01f, 0.90f),
-                    yNorm = (block.topNorm + 0.02f).coerceIn(0.03f, 0.94f),
-                    widthNorm = (block.rightNorm - block.leftNorm).coerceIn(0.18f, 0.92f),
-                    heightNorm = (block.bottomNorm - block.topNorm).coerceIn(0.04f, 0.45f),
+                    xNorm = block.leftNorm.coerceIn(0.005f, 0.94f),
+                    yNorm = (block.bottomNorm - blockH * 0.14f).coerceIn(0.02f, 0.97f),
+                    widthNorm = (block.rightNorm - block.leftNorm + 0.02f).coerceIn(0.08f, 0.95f),
+                    heightNorm = blockH.coerceIn(0.016f, 0.45f),
                     text = block.text,
-                    fontSizePt = block.estimatedFontPt.coerceIn(9f, 36f),
+                    fontSizePt = block.estimatedFontPt.coerceIn(8.5f, 36f),
                     colorArgb = Color.parseColor("#111827")
                 )
                 commitAnnotationList(_uiState.value.annotations + layer)

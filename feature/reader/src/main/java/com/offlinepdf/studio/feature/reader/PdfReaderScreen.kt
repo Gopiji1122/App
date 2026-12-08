@@ -48,6 +48,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -144,7 +146,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -1687,29 +1693,58 @@ private fun SmoothPdfPageItem(
 
             // Interactive Movable, Resizable & Double-Tap-Editable Layers (FreeText & ImageStamp) in Edit Mode
             if (isEditMode && activeEditTool == PdfAnnotationTool.PAN) {
-                val pageWpx = with(LocalDensity.current) { pageWidthDp.toPx().coerceAtLeast(1f) }
-                val pageHpx = with(LocalDensity.current) { pageHeightDp.toPx().coerceAtLeast(1f) }
+                val density = LocalDensity.current
+                val focusManager = LocalFocusManager.current
+                val keyboardController = LocalSoftwareKeyboardController.current
+                val pageWpx = with(density) { pageWidthDp.toPx().coerceAtLeast(1f) }
+                val pageHpx = with(density) { pageHeightDp.toPx().coerceAtLeast(1f) }
+
+                // Tap anywhere outside the active box on empty page space -> auto-finish typing & deselect box!
+                if (selectedAnnotationId != null || inlineEditingTextId != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(selectedAnnotationId, inlineEditingTextId) {
+                                detectTapGestures {
+                                    if (inlineEditingTextId != null) {
+                                        onFinishInlineText()
+                                    }
+                                    onSelectLayer(null)
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                }
+                            }
+                    )
+                }
+
                 pageAnnotations.forEach { annot ->
                     when (annot) {
                         is PdfEditAnnotation.FreeText -> {
                             val isSelected = annot.id == selectedAnnotationId
                             val isInlineEditing = annot.id == inlineEditingTextId
-                            val boxLeftDp = pageWidthDp * annot.xNorm.coerceIn(0f, 0.92f)
-                            val boxTopDp = pageHeightDp * (annot.yNorm - 0.025f).coerceIn(0f, 0.92f)
-                            val boxWidthDp = (pageWidthDp * annot.widthNorm.coerceIn(0.20f, 0.94f)).coerceAtLeast(110.dp)
-                            val boxHeightDp = (pageHeightDp * annot.heightNorm.coerceIn(0.05f, 0.50f)).coerceAtLeast(36.dp)
+                            val scaledTextPx = (annot.fontSizePt * (pageWpx / 595f)).coerceIn(8f, 64f)
+                            val scaledFontSp = with(density) { scaledTextPx.toSp() }
+                            val textTopOffsetDp = with(density) { (scaledTextPx * 0.92f).toDp() }
+                            val boxLeftDp = (pageWidthDp * annot.xNorm.coerceIn(0f, 0.94f) - 2.dp).coerceAtLeast(0.dp)
+                            val boxTopDp = (pageHeightDp * annot.yNorm.coerceIn(0f, 0.96f) - textTopOffsetDp - 2.dp).coerceAtLeast(0.dp)
+                            val boxWidthDp = (pageWidthDp * annot.widthNorm.coerceIn(0.08f, 0.96f) + 6.dp).coerceAtLeast(48.dp)
+                            val minHeightDp = (pageHeightDp * annot.heightNorm.coerceIn(0.018f, 0.50f) + 4.dp).coerceAtLeast(18.dp)
 
                             Box(
                                 modifier = Modifier
                                     .offset(x = boxLeftDp, y = boxTopDp)
                                     .width(boxWidthDp)
-                                    .height(if (isInlineEditing) boxHeightDp.coerceAtLeast(52.dp) else boxHeightDp)
+                                    .heightIn(min = minHeightDp)
+                                    .wrapContentHeight()
                                     .border(
-                                        width = if (isSelected || isInlineEditing) 1.5.dp else 0.dp,
-                                        color = if (isSelected || isInlineEditing) Color(0xFF2B84F6) else Color.Transparent,
-                                        shape = RoundedCornerShape(4.dp)
+                                        width = if (isSelected || isInlineEditing) 0.85.dp else 0.dp,
+                                        color = if (isSelected || isInlineEditing) Color(0x992B84F6) else Color.Transparent,
+                                        shape = RoundedCornerShape(2.dp)
                                     )
-                                    .background(if (isInlineEditing) Color(0xF2FFFFFF) else Color.Transparent, RoundedCornerShape(4.dp))
+                                    .background(
+                                        if (isInlineEditing) Color(0x102B84F6) else Color.Transparent,
+                                        RoundedCornerShape(2.dp)
+                                    )
                                     .pointerInput(annot.id, isInlineEditing) {
                                         if (!isInlineEditing) {
                                             detectTapGestures(
@@ -1738,46 +1773,36 @@ private fun SmoothPdfPageItem(
                                     LaunchedEffect(annot.id) {
                                         runCatching { focusRequester.requestFocus() }
                                     }
-                                    Row(
-                                        modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        BasicTextField(
-                                            value = annot.text,
-                                            onValueChange = { onInlineTextChange(annot.id, it) },
-                                            textStyle = TextStyle(
-                                                color = Color(annot.colorArgb),
-                                                fontSize = annot.fontSizePt.coerceIn(10f, 32f).sp,
-                                                fontWeight = if (annot.isBold) FontWeight.Bold else FontWeight.Normal
-                                            ),
-                                            cursorBrush = SolidColor(Color(0xFF2B84F6)),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .focusRequester(focusRequester)
-                                        )
-                                        Surface(
-                                            onClick = onFinishInlineText,
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = Color(0xFF2B84F6)
-                                        ) {
-                                            Text(
-                                                text = "✓",
-                                                color = Color.White,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                            )
-                                        }
-                                    }
+                                    BasicTextField(
+                                        value = annot.text,
+                                        onValueChange = { onInlineTextChange(annot.id, it) },
+                                        textStyle = TextStyle(
+                                            color = Color(annot.colorArgb),
+                                            fontSize = scaledFontSp,
+                                            lineHeight = scaledFontSp * 1.22f,
+                                            fontWeight = if (annot.isBold) FontWeight.Bold else FontWeight.Normal,
+                                            fontStyle = if (annot.isItalic) FontStyle.Italic else FontStyle.Normal,
+                                            textAlign = when (annot.alignment) {
+                                                1 -> TextAlign.Center
+                                                2 -> TextAlign.End
+                                                else -> TextAlign.Start
+                                            }
+                                        ),
+                                        cursorBrush = SolidColor(Color(0xFF2B84F6)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 2.dp, vertical = 1.dp)
+                                            .focusRequester(focusRequester)
+                                    )
                                 } else if (isSelected) {
-                                    // Bottom-right resize handle
+                                    // Subtle corner resize dot
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.BottomEnd)
-                                            .size(20.dp)
+                                            .size(11.dp)
                                             .clip(CircleShape)
-                                            .background(Color(0xFF2B84F6))
-                                            .border(2.dp, Color.White, CircleShape)
+                                            .background(Color(0xCC2B84F6))
+                                            .border(1.dp, Color.White, CircleShape)
                                             .pointerInput(annot.id, pageWpx, pageHpx) {
                                                 detectDragGestures(
                                                     onDragStart = { onBeginLayerDrag() },

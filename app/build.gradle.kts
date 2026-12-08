@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 64
-        versionName = "12.0.2-opencv-ocr-fix"
+        versionCode = 65
+        versionName = "12.0.3-pro-select-and-inline-fix"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

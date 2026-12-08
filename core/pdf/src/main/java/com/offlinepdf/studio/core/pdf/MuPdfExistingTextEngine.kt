@@ -218,7 +218,7 @@ class MuPdfExistingTextEngine @Inject constructor(
                     val bounds = page.bounds
                     val pw = max(1f, bounds.x1 - bounds.x0)
                     val ph = max(1f, bounds.y1 - bounds.y0)
-                    val st = page.toStructuredText()
+                    val st = page.toStructuredText("preserve-images")
                     try {
                         val out = mutableListOf<ExistingPdfImageBlock>()
                         val blocks = st.blocks ?: emptyArray()

@@ -14,6 +14,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.coroutineContext
@@ -109,6 +111,55 @@ class TesseractOcrEngine @Inject constructor(
             tmp.renameTo(dest)
         }.getOrDefault(false)
     }
+
+
+    /**
+     * Downloads official Tesseract tessdata_fast language packs (eng ~4MB, hin ~1.1MB) on demand
+     * from GitHub when missing locally, so scanned-PDF OCR & Edit Scan Text work out-of-the-box.
+     */
+    suspend fun ensureLanguageDataAvailable(langCodes: List<String> = listOf("eng", "hin")): OcrLanguageStatus =
+        withContext(ioDispatcher) {
+            extractBundledAssetsIfPresent()
+            for (code in langCodes) {
+                val safe = if (code == "hin") "hin" else "eng"
+                val dest = File(tessDataDir, "$safe.traineddata")
+                if (dest.exists() && dest.length() > 100_000L) continue
+                val tmp = File(tessDataDir, "$safe.traineddata.tmp")
+                runCatching {
+                    val url = URL("https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/$safe.traineddata")
+                    val conn = (url.openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 8_000
+                        readTimeout = 25_000
+                        instanceFollowRedirects = true
+                        requestMethod = "GET"
+                    }
+                    try {
+                        if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+                            conn.inputStream.use { input ->
+                                FileOutputStream(tmp).use { output -> input.copyTo(output, 64 * 1024) }
+                            }
+                            if (tmp.length() > 100_000L) {
+                                if (dest.exists()) dest.delete()
+                                if (!tmp.renameTo(dest)) {
+                                    tmp.copyTo(dest, overwrite = true)
+                                    tmp.delete()
+                                }
+                            } else {
+                                tmp.delete()
+                            }
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                }.onFailure {
+                    runCatching { tmp.delete() }
+                }
+            }
+            OcrLanguageStatus(
+                engAvailable = File(tessDataDir, "eng.traineddata").let { it.exists() && it.length() > 100_000L },
+                hinAvailable = File(tessDataDir, "hin.traineddata").let { it.exists() && it.length() > 100_000L }
+            )
+        }
 
     fun cancelOngoingOcr() {
         runCatching { activeTessApi?.stop() }
