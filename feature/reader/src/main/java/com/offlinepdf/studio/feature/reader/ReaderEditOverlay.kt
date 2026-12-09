@@ -74,6 +74,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import com.offlinepdf.studio.core.common.GoogleFontsPackManager
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -264,6 +266,9 @@ internal fun ReaderEditTopBar(
 }
 
 private enum class PenOptionGroup { NONE, TYPE, SIZE, COLOR }
+private enum class TextOptionGroup { NONE, FONT, STYLE, SIZE, COLOR, ALIGN, MORE }
+private enum class ImageOptionGroup { NONE, TRANSFORM, OPACITY, MORE }
+private enum class ShapeOptionGroup { NONE, SHAPE, SIZE, COLOR }
 
 @Composable
 internal fun ReaderEditBottomDock(
@@ -276,6 +281,9 @@ internal fun ReaderEditBottomDock(
 ) {
     val isTypingInline = state.inlineEditingTextId != null
     var activePenGroup by remember { mutableStateOf(PenOptionGroup.NONE) }
+    var activeTextGroup by remember(state.selectedAnnotationId, state.inlineEditingTextId) { mutableStateOf(TextOptionGroup.NONE) }
+    var activeImageGroup by remember(state.selectedAnnotationId) { mutableStateOf(ImageOptionGroup.NONE) }
+    var activeShapeGroup by remember { mutableStateOf(ShapeOptionGroup.SHAPE) }
     var showShapePicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.activeCategory) {
@@ -297,88 +305,40 @@ internal fun ReaderEditBottomDock(
             .imePadding()
             .navigationBarsPadding()
     ) {
-        // 1. KEYBOARD-ATTACHED FULL ADOBE TEXT BAR (when typing directly on page — hides 5-tab bar!)
+        // 1. KEYBOARD-ATTACHED ADOBE ACROBAT TEXT FORMATTING BAR (with expandable sub-menus — zero clutter!)
         if (isTypingInline) {
             val activeText = state.annotations.firstOrNull { it.id == state.inlineEditingTextId } as? PdfEditAnnotation.FreeText
-            var showAlignSub by remember { mutableStateOf(false) }
-            var showColorSub by remember { mutableStateOf(false) }
-            val textPalette = listOf(
-                android.graphics.Color.parseColor("#111827"),
-                android.graphics.Color.parseColor("#FF5252"),
-                android.graphics.Color.parseColor("#2B84F6"),
-                android.graphics.Color.parseColor("#16A34A"),
-                android.graphics.Color.parseColor("#EA580C"),
-                android.graphics.Color.parseColor("#9333EA"),
-                android.graphics.Color.parseColor("#EAB308")
-            )
-            Column(modifier = Modifier.fillMaxWidth().background(OverlayOptionsBg)) {
-                if (activeText != null && showAlignSub) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
-                    ) {
-                        OverlayMiniPill("Left", activeText.alignment == 0) { viewModel.setSelectedTextAlignment(0) }
-                        OverlayMiniPill("Center", activeText.alignment == 1) { viewModel.setSelectedTextAlignment(1) }
-                        OverlayMiniPill("Right", activeText.alignment == 2) { viewModel.setSelectedTextAlignment(2) }
-                    }
-                }
-                if (showColorSub) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
-                    ) {
-                        textPalette.forEach { argb ->
-                            val sel = (activeText?.colorArgb ?: state.activeColorArgb) == argb
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(argb))
-                                    .border(if (sel) 2.5.dp else 1.dp, if (sel) Color.White else Color(0xFF64748B), CircleShape)
-                                    .clickable { viewModel.selectColor(argb) }
-                            )
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (activeText != null) {
-                            OverlayMiniPill("B", activeText.isBold) { viewModel.toggleSelectedTextBold() }
-                            OverlayMiniPill("I", activeText.isItalic) { viewModel.toggleSelectedTextItalic() }
-                            OverlayMiniPill("U", activeText.isUnderline) { viewModel.toggleSelectedTextUnderline() }
-                            OverlayMiniPill("A-", false) { viewModel.adjustSelectedTextFontSize(-2f) }
-                            OverlayMiniPill("${activeText.fontSizePt.toInt()}pt", false) { viewModel.adjustSelectedTextFontSize(2f) }
-                            OverlayMiniPill("A+", false) { viewModel.adjustSelectedTextFontSize(2f) }
-                            OverlayMiniPill(activeText.fontFamily, false) { viewModel.cycleSelectedTextFontFamily() }
-                            OverlayMiniPill("Color", showColorSub) { showColorSub = !showColorSub; showAlignSub = false }
-                            OverlayMiniPill("Align", showAlignSub) { showAlignSub = !showAlignSub; showColorSub = false }
-                            OverlayMiniPill(if (activeText.bgColorArgb == 0) "BG: Off" else "BG: On", activeText.bgColorArgb != 0) { viewModel.cycleSelectedTextBg() }
-                        }
-                    }
-
-                }
+            if (activeText != null) {
+                AdobeTextFormattingBar(
+                    annot = activeText,
+                    isTypingInline = true,
+                    activeGroup = activeTextGroup,
+                    onToggleGroup = { grp -> activeTextGroup = if (activeTextGroup == grp) TextOptionGroup.NONE else grp },
+                    onStartEdit = {},
+                    onFinishEdit = {
+                        activeTextGroup = TextOptionGroup.NONE
+                        viewModel.finishInlineTextEdit()
+                    },
+                    onSelectFont = { viewModel.setSelectedTextFontFamily(it) },
+                    onToggleBold = { viewModel.toggleSelectedTextBold() },
+                    onToggleItalic = { viewModel.toggleSelectedTextItalic() },
+                    onToggleUnderline = { viewModel.toggleSelectedTextUnderline() },
+                    onAdjustSize = { viewModel.adjustSelectedTextFontSize(it) },
+                    onSelectColor = { viewModel.selectColor(it) },
+                    onCycleBg = { viewModel.cycleSelectedTextBg() },
+                    onSetAlignment = { viewModel.setSelectedTextAlignment(it) },
+                    onDuplicate = { viewModel.duplicateSelectedObject() },
+                    onDelete = { viewModel.deleteSelectedObject() }
+                )
             }
         }
 
-        // 2. CONTEXTUAL OPTIONS BAR (Selected Layer / Pen Type|Size|Color / Shape Picker / Color Palette)
+        // 2. CONTEXTUAL OPTIONS BAR (Adobe Text Sub-Menu / Image Sub-Menu / Shape Sub-Menu / Pen Sub-Menu / Standard)
         if (!isTypingInline) {
             val selObj = state.selectedAnnotation
-            var showAlignRow by remember { mutableStateOf(false) }
             val hasSelectedFormatObj = selObj is PdfEditAnnotation.FreeText || selObj is PdfEditAnnotation.ImageStamp
             val isPenActive = state.activeTool == PdfAnnotationTool.PEN
-            val showStandardOptions = !isPenActive && state.activeTool != PdfAnnotationTool.PAN && state.activeTool != PdfAnnotationTool.ERASER
+            val showStandardOptions = !isPenActive && !isShapeActive && state.activeTool != PdfAnnotationTool.PAN && state.activeTool != PdfAnnotationTool.ERASER
 
             AnimatedVisibility(
                 visible = hasSelectedFormatObj || isPenActive || isShapeActive || showStandardOptions,
@@ -386,18 +346,80 @@ internal fun ReaderEditBottomDock(
                 exit = slideOutVertically(tween(150)) { it / 2 } + fadeOut(tween(150))
             ) {
                 Column(modifier = Modifier.fillMaxWidth().background(OverlayOptionsBg)) {
-                    // Selected Text / Image / Sign Layer Bar
-                    if (hasSelectedFormatObj) {
-                        if (selObj is PdfEditAnnotation.FreeText && showAlignRow) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
-                            ) {
-                                OverlayMiniPill("Left", selObj.alignment == 0) { viewModel.setSelectedTextAlignment(0) }
-                                OverlayMiniPill("Center", selObj.alignment == 1) { viewModel.setSelectedTextAlignment(1) }
-                                OverlayMiniPill("Right", selObj.alignment == 2) { viewModel.setSelectedTextAlignment(2) }
+                    // Selected Text Layer: Same Adobe Acrobat Sub-Menu Bar
+                    if (selObj is PdfEditAnnotation.FreeText) {
+                        AdobeTextFormattingBar(
+                            annot = selObj,
+                            isTypingInline = false,
+                            activeGroup = activeTextGroup,
+                            onToggleGroup = { grp -> activeTextGroup = if (activeTextGroup == grp) TextOptionGroup.NONE else grp },
+                            onStartEdit = {
+                                activeTextGroup = TextOptionGroup.NONE
+                                viewModel.startInlineEditOnAnnotation(selObj.id)
+                            },
+                            onFinishEdit = {},
+                            onSelectFont = { viewModel.setSelectedTextFontFamily(it) },
+                            onToggleBold = { viewModel.toggleSelectedTextBold() },
+                            onToggleItalic = { viewModel.toggleSelectedTextItalic() },
+                            onToggleUnderline = { viewModel.toggleSelectedTextUnderline() },
+                            onAdjustSize = { viewModel.adjustSelectedTextFontSize(it) },
+                            onSelectColor = { viewModel.selectColor(it) },
+                            onCycleBg = { viewModel.cycleSelectedTextBg() },
+                            onSetAlignment = { viewModel.setSelectedTextAlignment(it) },
+                            onDuplicate = {
+                                activeTextGroup = TextOptionGroup.NONE
+                                viewModel.duplicateSelectedObject()
+                            },
+                            onDelete = {
+                                activeTextGroup = TextOptionGroup.NONE
+                                viewModel.deleteSelectedObject()
+                            }
+                        )
+                    } else if (selObj is PdfEditAnnotation.ImageStamp) {
+                        // Selected Image / Signature Layer: Clean Sub-Menu Bar (Edit Scan | Replace | Rotate/Fit | Opacity | More)
+                        AnimatedVisibility(visible = activeImageGroup != ImageOptionGroup.NONE) {
+                            Column(modifier = Modifier.fillMaxWidth().background(Color(0xFF181A22))) {
+                                HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2B2F3B))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    when (activeImageGroup) {
+                                        ImageOptionGroup.TRANSFORM -> {
+                                            OverlayMiniPill("↺ -90°", false) { viewModel.rotateSelectedObject(-90f) }
+                                            OverlayMiniPill("↻ +90°", false) { viewModel.rotateSelectedObject(90f) }
+                                            OverlayMiniPill("Fit Width", false) { viewModel.fitSelectedImageToWidth() }
+                                        }
+                                        ImageOptionGroup.OPACITY -> {
+                                            OverlayMiniPill("100%", selObj.opacity >= 0.90f) { viewModel.setSelectedObjectOpacity(1.0f) }
+                                            OverlayMiniPill("75%", selObj.opacity in 0.65f..0.89f) { viewModel.setSelectedObjectOpacity(0.75f) }
+                                            OverlayMiniPill("50%", selObj.opacity in 0.38f..0.64f) { viewModel.setSelectedObjectOpacity(0.50f) }
+                                            OverlayMiniPill("25%", selObj.opacity < 0.38f) { viewModel.setSelectedObjectOpacity(0.25f) }
+                                        }
+                                        ImageOptionGroup.MORE -> {
+                                            OverlayMiniPill("All Pages", false) {
+                                                activeImageGroup = ImageOptionGroup.NONE
+                                                viewModel.applySelectedImageToAllPages()
+                                            }
+                                            OverlayMiniPill("Duplicate", false) {
+                                                activeImageGroup = ImageOptionGroup.NONE
+                                                viewModel.duplicateSelectedObject()
+                                            }
+                                            OverlayMiniPill("Delete", false, isDanger = true) {
+                                                activeImageGroup = ImageOptionGroup.NONE
+                                                viewModel.deleteSelectedObject()
+                                            }
+                                        }
+                                        ImageOptionGroup.NONE -> Unit
+                                    }
+                                }
                             }
                         }
+                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2B2F3B))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -407,55 +429,113 @@ internal fun ReaderEditBottomDock(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (selObj is PdfEditAnnotation.FreeText) {
-                                OverlayMiniPill("Edit", true) { viewModel.startInlineEditOnAnnotation(selObj.id) }
-                                OverlayMiniPill("B", selObj.isBold) { viewModel.toggleSelectedTextBold() }
-                                OverlayMiniPill("I", selObj.isItalic) { viewModel.toggleSelectedTextItalic() }
-                                OverlayMiniPill("U", selObj.isUnderline) { viewModel.toggleSelectedTextUnderline() }
-                                OverlayMiniPill("A-", false) { viewModel.adjustSelectedTextFontSize(-2f) }
-                                OverlayMiniPill("${selObj.fontSizePt.toInt()}pt", false) { viewModel.adjustSelectedTextFontSize(2f) }
-                                OverlayMiniPill("A+", false) { viewModel.adjustSelectedTextFontSize(2f) }
-                                OverlayMiniPill("Ag: ${selObj.fontFamily}", false) { viewModel.cycleSelectedTextFontFamily() }
-                                OverlayMiniPill("Align", showAlignRow) { showAlignRow = !showAlignRow }
-                                OverlayMiniPill(if (selObj.bgColorArgb == 0) "BG: Off" else "BG: On", selObj.bgColorArgb != 0) { viewModel.cycleSelectedTextBg() }
-                            } else if (selObj is PdfEditAnnotation.ImageStamp) {
-                                OverlayMiniPill("Edit Scan Text", true) { viewModel.editScanTextOnSelectedImage() }
-                                OverlayMiniPill("Replace", false) { onReplaceImage() }
-                                OverlayMiniPill("↺ -90°", false) { viewModel.rotateSelectedObject(-90f) }
-                                OverlayMiniPill("↻ +90°", false) { viewModel.rotateSelectedObject(90f) }
-                                OverlayMiniPill("Fit Width", false) { viewModel.fitSelectedImageToWidth() }
-                                OverlayMiniPill("All Pages", false) { viewModel.applySelectedImageToAllPages() }
-                                OverlayMiniPill("100%", selObj.opacity >= 0.90f) { viewModel.setSelectedObjectOpacity(1.0f) }
-                                OverlayMiniPill("75%", selObj.opacity in 0.65f..0.89f) { viewModel.setSelectedObjectOpacity(0.75f) }
-                                OverlayMiniPill("50%", selObj.opacity in 0.38f..0.64f) { viewModel.setSelectedObjectOpacity(0.50f) }
-                                OverlayMiniPill("25%", selObj.opacity < 0.38f) { viewModel.setSelectedObjectOpacity(0.25f) }
+                            OverlayMiniPill("Edit Scan", true) { viewModel.editScanTextOnSelectedImage() }
+                            OverlayMiniPill("Replace", false) { onReplaceImage() }
+                            OverlayMiniPill("Rotate / Fit", activeImageGroup == ImageOptionGroup.TRANSFORM) {
+                                activeImageGroup = if (activeImageGroup == ImageOptionGroup.TRANSFORM) ImageOptionGroup.NONE else ImageOptionGroup.TRANSFORM
                             }
-                            OverlayMiniPill("Duplicate", false) { viewModel.duplicateSelectedObject() }
-                            OverlayMiniPill("Delete", false, isDanger = true) { viewModel.deleteSelectedObject() }
+                            OverlayMiniPill("Opacity ${(selObj.opacity * 100).toInt()}%", activeImageGroup == ImageOptionGroup.OPACITY) {
+                                activeImageGroup = if (activeImageGroup == ImageOptionGroup.OPACITY) ImageOptionGroup.NONE else ImageOptionGroup.OPACITY
+                            }
+                            OverlayMiniPill("••• More", activeImageGroup == ImageOptionGroup.MORE) {
+                                activeImageGroup = if (activeImageGroup == ImageOptionGroup.MORE) ImageOptionGroup.NONE else ImageOptionGroup.MORE
+                            }
                         }
                     }
 
-                    // Shape Sub-Menu Picker (Arrow | Line | Box | Circle | Tick | Cross)
+                    // Shape Sub-Menu Bar: Shape | Size | Color (clean expandable sub-menus, no stacked clutter)
                     if (isShapeActive) {
+                        val shapePalette = listOf(
+                            android.graphics.Color.parseColor("#FF5252"),
+                            android.graphics.Color.parseColor("#2B84F6"),
+                            android.graphics.Color.parseColor("#111827"),
+                            android.graphics.Color.parseColor("#4CAF50"),
+                            android.graphics.Color.parseColor("#FF9800"),
+                            android.graphics.Color.parseColor("#9C27B0"),
+                            android.graphics.Color.parseColor("#FFEB3B")
+                        )
+                        AnimatedVisibility(visible = activeShapeGroup != ShapeOptionGroup.NONE) {
+                            Column(modifier = Modifier.fillMaxWidth().background(Color(0xFF181A22))) {
+                                HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2B2F3B))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    when (activeShapeGroup) {
+                                        ShapeOptionGroup.SHAPE -> {
+                                            listOf(
+                                                PdfAnnotationTool.ARROW to "↗ Arrow",
+                                                PdfAnnotationTool.LINE to "╱ Line",
+                                                PdfAnnotationTool.RECTANGLE to "▢ Box",
+                                                PdfAnnotationTool.CIRCLE to "◯ Circle",
+                                                PdfAnnotationTool.CHECKMARK to "✓ Tick",
+                                                PdfAnnotationTool.CROSS to "✕ Cross"
+                                            ).forEach { (tool, lbl) ->
+                                                OverlayMiniPill(lbl, state.activeTool == tool) { viewModel.selectTool(tool) }
+                                            }
+                                        }
+                                        ShapeOptionGroup.SIZE -> {
+                                            listOf("S" to 1.8f, "M" to 3.0f, "L" to 5.2f).forEach { (lbl, w) ->
+                                                OverlayMiniPill(lbl, kotlin.math.abs(state.strokeWidthPt - w) < 0.5f) { viewModel.setStrokeWidth(w) }
+                                            }
+                                        }
+                                        ShapeOptionGroup.COLOR -> {
+                                            shapePalette.forEach { argb ->
+                                                val sel = state.activeColorArgb == argb
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(28.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(argb))
+                                                        .border(if (sel) 2.5.dp else 1.dp, if (sel) Color.White else Color(0xFF64748B), CircleShape)
+                                                        .clickable { viewModel.selectColor(argb) }
+                                                )
+                                            }
+                                        }
+                                        ShapeOptionGroup.NONE -> Unit
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2B2F3B))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(46.dp)
-                                .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf(
-                                Triple(PdfAnnotationTool.ARROW, "↗ Arrow", true),
-                                Triple(PdfAnnotationTool.LINE, "╱ Line", true),
-                                Triple(PdfAnnotationTool.RECTANGLE, "▢ Box", true),
-                                Triple(PdfAnnotationTool.CIRCLE, "◯ Circle", true),
-                                Triple(PdfAnnotationTool.CHECKMARK, "✓ Tick", true),
-                                Triple(PdfAnnotationTool.CROSS, "✕ Cross", true)
-                            ).forEach { (tool, lbl, _) ->
-                                OverlayMiniPill(lbl, state.activeTool == tool) {
-                                    viewModel.selectTool(tool)
+                            OverlayMiniPill("Shape", activeShapeGroup == ShapeOptionGroup.SHAPE) {
+                                activeShapeGroup = if (activeShapeGroup == ShapeOptionGroup.SHAPE) ShapeOptionGroup.NONE else ShapeOptionGroup.SHAPE
+                            }
+                            OverlayMiniPill("Size", activeShapeGroup == ShapeOptionGroup.SIZE) {
+                                activeShapeGroup = if (activeShapeGroup == ShapeOptionGroup.SIZE) ShapeOptionGroup.NONE else ShapeOptionGroup.SIZE
+                            }
+                            Surface(
+                                onClick = {
+                                    activeShapeGroup = if (activeShapeGroup == ShapeOptionGroup.COLOR) ShapeOptionGroup.NONE else ShapeOptionGroup.COLOR
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (activeShapeGroup == ShapeOptionGroup.COLOR) OverlayAccent else Color(0xFF262933)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(state.activeColorArgb))
+                                            .border(1.dp, Color.White, CircleShape)
+                                    )
+                                    Text("Color", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 }
                             }
                         }
@@ -760,6 +840,204 @@ private fun OverlayToolChip(icon: ImageVector, label: String, selected: Boolean,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+@Composable
+private fun AdobeTextFormattingBar(
+    annot: PdfEditAnnotation.FreeText,
+    isTypingInline: Boolean,
+    activeGroup: TextOptionGroup,
+    onToggleGroup: (TextOptionGroup) -> Unit,
+    onStartEdit: () -> Unit,
+    onFinishEdit: () -> Unit,
+    onSelectFont: (String) -> Unit,
+    onToggleBold: () -> Unit,
+    onToggleItalic: () -> Unit,
+    onToggleUnderline: () -> Unit,
+    onAdjustSize: (Float) -> Unit,
+    onSelectColor: (Int) -> Unit,
+    onCycleBg: () -> Unit,
+    onSetAlignment: (Int) -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val adobeBlue = Color(0xFF1473E6)
+    val adobeSurface = Color(0xFF1C1F26)
+    val adobeSubTray = Color(0xFF15181E)
+    val adobeDivider = Color(0xFF2C303C)
+    val textPalette = listOf(
+        android.graphics.Color.parseColor("#111827"),
+        android.graphics.Color.parseColor("#FFFFFF"),
+        android.graphics.Color.parseColor("#E53935"),
+        android.graphics.Color.parseColor("#1473E6"),
+        android.graphics.Color.parseColor("#16A34A"),
+        android.graphics.Color.parseColor("#EA580C"),
+        android.graphics.Color.parseColor("#9333EA"),
+        android.graphics.Color.parseColor("#EAB308")
+    )
+
+    Column(modifier = Modifier.fillMaxWidth().background(adobeSurface)) {
+        // Expandable Sub-Menu Tray (opens cleanly above the primary Adobe row)
+        AnimatedVisibility(visible = activeGroup != TextOptionGroup.NONE) {
+            Column(modifier = Modifier.fillMaxWidth().background(adobeSubTray)) {
+                HorizontalDivider(thickness = 0.5.dp, color = adobeDivider)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    when (activeGroup) {
+                        TextOptionGroup.FONT -> {
+                            GoogleFontsPackManager.SUPPORTED_FAMILIES.forEach { family ->
+                                OverlayMiniPill(family, annot.fontFamily.equals(family, ignoreCase = true)) {
+                                    onSelectFont(family)
+                                }
+                            }
+                        }
+                        TextOptionGroup.STYLE -> {
+                            OverlayMiniPill("B  Bold", annot.isBold) { onToggleBold() }
+                            OverlayMiniPill("I  Italic", annot.isItalic) { onToggleItalic() }
+                            OverlayMiniPill("U  Underline", annot.isUnderline) { onToggleUnderline() }
+                        }
+                        TextOptionGroup.SIZE -> {
+                            OverlayMiniPill("A−", false) { onAdjustSize(-2f) }
+                            Text(
+                                text = "${annot.fontSizePt.toInt()} pt",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            )
+                            OverlayMiniPill("A+", false) { onAdjustSize(2f) }
+                        }
+                        TextOptionGroup.COLOR -> {
+                            textPalette.forEach { argb ->
+                                val sel = annot.colorArgb == argb
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(argb))
+                                        .border(if (sel) 2.5.dp else 1.dp, if (sel) adobeBlue else Color(0xFF64748B), CircleShape)
+                                        .clickable { onSelectColor(argb) }
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            OverlayMiniPill(if (annot.bgColorArgb == 0) "Fill: None" else "Fill: On", annot.bgColorArgb != 0) {
+                                onCycleBg()
+                            }
+                        }
+                        TextOptionGroup.ALIGN -> {
+                            OverlayMiniPill("Left", annot.alignment == 0) { onSetAlignment(0) }
+                            OverlayMiniPill("Center", annot.alignment == 1) { onSetAlignment(1) }
+                            OverlayMiniPill("Right", annot.alignment == 2) { onSetAlignment(2) }
+                        }
+                        TextOptionGroup.MORE -> {
+                            OverlayMiniPill("Duplicate", false) { onDuplicate() }
+                            OverlayMiniPill("Delete", false, isDanger = true) { onDelete() }
+                        }
+                        TextOptionGroup.NONE -> Unit
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(thickness = 0.5.dp, color = adobeDivider)
+
+        // Primary Adobe Acrobat Compact Row (sub-menu triggers only — zero crowding)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (!isTypingInline) {
+                    Surface(
+                        onClick = onStartEdit,
+                        shape = RoundedCornerShape(16.dp),
+                        color = adobeBlue
+                    ) {
+                        Text(
+                            text = "Edit",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                OverlayMiniPill("Aa ${annot.fontFamily}", activeGroup == TextOptionGroup.FONT) {
+                    onToggleGroup(TextOptionGroup.FONT)
+                }
+                val hasStyle = annot.isBold || annot.isItalic || annot.isUnderline
+                OverlayMiniPill(
+                    label = "B I U",
+                    selected = activeGroup == TextOptionGroup.STYLE || hasStyle
+                ) {
+                    onToggleGroup(TextOptionGroup.STYLE)
+                }
+                OverlayMiniPill("${annot.fontSizePt.toInt()}pt", activeGroup == TextOptionGroup.SIZE) {
+                    onToggleGroup(TextOptionGroup.SIZE)
+                }
+                Surface(
+                    onClick = { onToggleGroup(TextOptionGroup.COLOR) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (activeGroup == TextOptionGroup.COLOR) adobeBlue else Color(0xFF282C37)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(Color(annot.colorArgb))
+                                .border(1.dp, Color.White, CircleShape)
+                        )
+                        Text("Color", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                OverlayMiniPill("Align", activeGroup == TextOptionGroup.ALIGN) {
+                    onToggleGroup(TextOptionGroup.ALIGN)
+                }
+                if (!isTypingInline) {
+                    OverlayMiniPill("•••", activeGroup == TextOptionGroup.MORE) {
+                        onToggleGroup(TextOptionGroup.MORE)
+                    }
+                }
+            }
+
+            if (isTypingInline) {
+                Spacer(Modifier.width(6.dp))
+                Surface(
+                    onClick = onFinishEdit,
+                    shape = RoundedCornerShape(16.dp),
+                    color = adobeBlue
+                ) {
+                    Text(
+                        text = "✓ Done",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
         }
     }
 }

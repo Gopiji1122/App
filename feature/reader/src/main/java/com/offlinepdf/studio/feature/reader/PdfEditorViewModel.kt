@@ -2132,6 +2132,16 @@ fun selectTool(tool: PdfAnnotationTool) {
         commitAnnotationList(updated)
     }
 
+    fun setSelectedTextFontFamily(family: String) {
+        val selId = _uiState.value.selectedAnnotationId ?: return
+        val updated = _uiState.value.annotations.map { item ->
+            if (item.id == selId && item is PdfEditAnnotation.FreeText) {
+                item.copy(fontFamily = family)
+            } else item
+        }
+        commitAnnotationList(updated)
+    }
+
     fun setSelectedTextAlignment(alignment: Int) {
         val selId = _uiState.value.selectedAnnotationId ?: return
         val updated = _uiState.value.annotations.map { item ->

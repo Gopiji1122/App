@@ -11,6 +11,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.WindowInsets
 import com.offlinepdf.studio.core.pdf.PdfAnnotationTool
 import com.offlinepdf.studio.core.pdf.PdfEditAnnotation
 import com.offlinepdf.studio.core.pdf.PdfNormPoint
@@ -508,8 +511,35 @@ fun PdfReaderScreen(
                     )
                 }
                 state.pageCount > 0 -> {
-                    val screenWidthPx = with(LocalDensity.current) {
+                    val density = LocalDensity.current
+                    val imeBottomPx = WindowInsets.ime.getBottom(density)
+                    val imeBottomDp = with(density) { imeBottomPx.toDp() }
+                    val screenWidthPx = with(density) {
                         LocalConfiguration.current.screenWidthDp.dp.toPx().toInt()
+                    }
+
+                    // Keep inline-edited or newly inserted text smoothly above the keyboard & Adobe text bar
+                    LaunchedEffect(editorState.inlineEditingTextId, imeBottomPx) {
+                        val activeId = editorState.inlineEditingTextId ?: return@LaunchedEffect
+                        val activeAnnot = editorState.annotations.firstOrNull { it.id == activeId } as? PdfEditAnnotation.FreeText
+                            ?: return@LaunchedEffect
+                        if (imeBottomPx <= 0) return@LaunchedEffect
+                        val itemInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeAnnot.pageIndex }
+                        if (itemInfo == null) {
+                            listState.animateScrollToItem(activeAnnot.pageIndex, 0)
+                            return@LaunchedEffect
+                        }
+                        val annotScreenY = itemInfo.offset + (activeAnnot.yNorm.coerceIn(0f, 0.96f) * itemInfo.size)
+                        val toolbarReservePx = with(density) { 128.dp.toPx() }
+                        val topSafeY = with(density) { 96.dp.toPx() }
+                        val safeBottomY = (listState.layoutInfo.viewportEndOffset - imeBottomPx - toolbarReservePx)
+                            .coerceAtLeast(topSafeY + with(density) { 48.dp.toPx() })
+                        if (annotScreenY > safeBottomY) {
+                            val targetY = (topSafeY + (safeBottomY - topSafeY) * 0.55f)
+                            listState.animateScrollBy(annotScreenY - targetY)
+                        } else if (annotScreenY < topSafeY) {
+                            listState.animateScrollBy(annotScreenY - topSafeY)
+                        }
                     }
                     // Smoothness-first two-stage resolution with slightly sharper crisp cap for 7x zoom
                     val crispWidthPx = (screenWidthPx * 1.5f).toInt().coerceIn(800, 1680)
@@ -528,7 +558,7 @@ fun PdfReaderScreen(
                                 translationY = offsetY
                             ),
                         // Fixed top padding keeps page 1 cleanly below floating header with zero reflow on toggle
-                        contentPadding = PaddingValues(top = 84.dp, bottom = if (isEditOverlayOpen) 210.dp else 24.dp),
+                        contentPadding = PaddingValues(top = 84.dp, bottom = if (isEditOverlayOpen) (210.dp + imeBottomDp) else 24.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         items(state.pageCount, key = { it }) { pageIndex ->
