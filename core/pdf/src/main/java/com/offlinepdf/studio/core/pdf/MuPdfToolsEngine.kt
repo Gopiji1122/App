@@ -70,7 +70,10 @@ object PdfPageRangeParser {
 
 data class OrganizerPageSpec(
     val sourcePageIndex: Int,
-    val extraRotationDeg: Int = 0
+    val extraRotationDeg: Int = 0,
+    val isBlankInsert: Boolean = false,
+    val replacementPdfPath: String? = null,
+    val replacementPageIndex: Int = 0
 )
 
 
@@ -101,7 +104,8 @@ enum class BlankPageStyle(val label: String) {
 enum class PdfCompressPreset(val label: String, val description: String, val dpi: Int, val jpegQuality: Int) {
     LOSSLESS("Lossless Vector Optimize", "Preserves 100% vector text, links & bookmarks; deduplicates streams.", 0, 100),
     BALANCED("Flatten & Compress (150 DPI)", "Flattens pages to JPEG images — best for heavy scans.", 150, 75),
-    MAXIMUM("Max Flatten (110 DPI)", "Smallest flattened image PDF for quick sharing.", 110, 58)
+    MAXIMUM("Max Flatten (110 DPI)", "Small flattened image PDF for quick sharing.", 110, 58),
+    EXTREME("Extreme Force Compress (75 DPI)", "Smallest possible file while keeping exact page setup.", 75, 35)
 }
 
 data class PdfToolExecutionSummary(
@@ -115,6 +119,38 @@ data class PdfToolExecutionSummary(
  * 100% offline PDF manipulation engine powered by MuPDF 1.28.5 JNI (PDFDocument)
  * and Android PdfDocument. Never overwrites source files.
  */
+
+enum class PageNumberPosition(val label: String, val isTop: Boolean, val quadding: Int) {
+    TOP_LEFT("Top Left", true, 0),
+    TOP_CENTER("Top Center", true, 1),
+    TOP_RIGHT("Top Right", true, 2),
+    BOTTOM_LEFT("Bottom Left", false, 0),
+    BOTTOM_CENTER("Bottom Center", false, 1),
+    BOTTOM_RIGHT("Bottom Right", false, 2)
+}
+
+enum class PageNumberScope(val label: String) {
+    ALL("All Pages"),
+    SKIP_FIRST("Skip Cover (2..N)"),
+    ODD("Odd Pages"),
+    EVEN("Even Pages"),
+    CUSTOM("Custom Range")
+}
+
+data class PageNumbersConfig(
+    val includePageNumbers: Boolean = true,
+    val position: PageNumberPosition = PageNumberPosition.BOTTOM_CENTER,
+    val formatTemplate: String = "Page {page} of {total}",
+    val startNumber: Int = 1,
+    val scope: PageNumberScope = PageNumberScope.ALL,
+    val customRange: String = "",
+    val fontSizePt: Float = 10f,
+    val colorArgb: Int = 0xFF334155.toInt(),
+    val marginPt: Float = 24f,
+    val headerText: String = "",
+    val footerText: String = ""
+)
+
 @Singleton
 class MuPdfToolsEngine @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -139,12 +175,21 @@ class MuPdfToolsEngine @Inject constructor(
     suspend fun renderFirstPageThumbnail(
         pdfPath: String,
         maxWidthPx: Int = 160
+    ): Bitmap? = renderSinglePagePreview(pdfPath, 0, maxWidthPx)
+
+    suspend fun renderSinglePagePreview(
+        pdfPath: String,
+        pageIndex: Int,
+        maxWidthPx: Int = 720,
+        password: String? = null
     ): Bitmap? = withContext(ioDispatcher) {
         runCatching {
-            val pdf = openWritablePdf(pdfPath)
+            val pdf = openWritablePdf(pdfPath, password)
             try {
-                if (pdf.countPages() <= 0) return@runCatching null
-                val page = pdf.loadPage(0)
+                val count = pdf.countPages()
+                if (count <= 0) return@runCatching null
+                val safeIdx = pageIndex.coerceIn(0, count - 1)
+                val page = pdf.loadPage(safeIdx)
                 try {
                     val b = page.bounds
                     val wPt = max(1f, b.x1 - b.x0)
@@ -284,6 +329,96 @@ class MuPdfToolsEngine @Inject constructor(
     }
 
     /**
+     * 2b. Split PDF into multiple part files of [chunkSize] pages each.
+     */
+    suspend fun splitPdfIntoChunks(
+        sourcePath: String,
+        chunkSize: Int,
+        outputDir: File,
+        baseName: String,
+        password: String? = null
+    ): Result<List<File>> = withContext(ioDispatcher) {
+        runCatching {
+            val safeChunk = chunkSize.coerceAtLeast(1)
+            outputDir.mkdirs()
+            val src = openWritablePdf(sourcePath, password)
+            val created = mutableListOf<File>()
+            try {
+                val total = src.countPages()
+                require(total > 0) { "PDF has no pages." }
+                var startIdx = 0
+                var partNum = 1
+                while (startIdx < total) {
+                    coroutineContext.ensureActive()
+                    val endIdx = min(total - 1, startIdx + safeChunk - 1)
+                    val dst = PDFDocument()
+                    try {
+                        for (pIdx in startIdx..endIdx) {
+                            dst.graftPage(-1, src, pIdx)
+                        }
+                        val outFile = File(
+                            outputDir,
+                            "${baseName}_part${partNum}_p${startIdx + 1}-${endIdx + 1}.pdf"
+                        )
+                        dst.save(outFile.absolutePath, "garbage=deduplicate,compress")
+                        created.add(outFile)
+                    } finally {
+                        dst.destroy()
+                    }
+                    startIdx = endIdx + 1
+                    partNum++
+                }
+                created
+            } finally {
+                src.destroy()
+            }
+        }
+    }
+
+    /**
+     * 2c. Split PDF into 2 parts at [splitAfterPageOneBased] (1..splitAfter and splitAfter+1..total).
+     */
+    suspend fun splitPdfAtPage(
+        sourcePath: String,
+        splitAfterPageOneBased: Int,
+        outputDir: File,
+        baseName: String,
+        password: String? = null
+    ): Result<List<File>> = withContext(ioDispatcher) {
+        runCatching {
+            outputDir.mkdirs()
+            val src = openWritablePdf(sourcePath, password)
+            val created = mutableListOf<File>()
+            try {
+                val total = src.countPages()
+                require(total >= 2) { "Need at least 2 pages to split into two parts." }
+                val splitAt = splitAfterPageOneBased.coerceIn(1, total - 1)
+                val ranges = listOf(0 until splitAt, splitAt until total)
+                ranges.forEachIndexed { idx, range ->
+                    coroutineContext.ensureActive()
+                    val dst = PDFDocument()
+                    try {
+                        for (pIdx in range) {
+                            dst.graftPage(-1, src, pIdx)
+                        }
+                        val outFile = File(
+                            outputDir,
+                            "${baseName}_part${idx + 1}_p${range.first + 1}-${range.last + 1}.pdf"
+                        )
+                        dst.save(outFile.absolutePath, "garbage=deduplicate,compress")
+                        created.add(outFile)
+                    } finally {
+                        dst.destroy()
+                    }
+                }
+                created
+            } finally {
+                src.destroy()
+            }
+        }
+    }
+
+    /**
      * 3. Page Organizer: reorder, duplicate, delete, and rotate individual pages in one pass.
      */
     suspend fun organizePages(
@@ -296,14 +431,43 @@ class MuPdfToolsEngine @Inject constructor(
             require(specs.isNotEmpty()) { "Keep at least 1 page in the document." }
             val src = openWritablePdf(sourcePath, password)
             val dst = PDFDocument()
+            val extraDocs = mutableMapOf<String, PDFDocument>()
+            var blankDoc: PDFDocument? = null
+            var blankTempFile: File? = null
             try {
                 val srcCount = src.countPages()
                 specs.forEachIndexed { dstIdx, spec ->
                     coroutineContext.ensureActive()
-                    require(spec.sourcePageIndex in 0 until srcCount) {
-                        "Invalid page index ${spec.sourcePageIndex + 1}."
+                    when {
+                        spec.isBlankInsert -> {
+                            if (blankDoc == null) {
+                                val tmpB = File.createTempFile("org_blank_", ".pdf")
+                                blankTempFile = tmpB
+                                val bPdf = android.graphics.pdf.PdfDocument()
+                                val pInfo = android.graphics.pdf.PdfDocument.PageInfo.Builder(595, 842, 1).create()
+                                val p = bPdf.startPage(pInfo)
+                                p.canvas.drawColor(android.graphics.Color.WHITE)
+                                bPdf.finishPage(p)
+                                FileOutputStream(tmpB).use { bPdf.writeTo(it) }
+                                bPdf.close()
+                                blankDoc = openWritablePdf(tmpB.absolutePath, null)
+                            }
+                            dst.graftPage(-1, blankDoc!!, 0)
+                        }
+                        !spec.replacementPdfPath.isNullOrBlank() -> {
+                            val repDoc = extraDocs.getOrPut(spec.replacementPdfPath) {
+                                openWritablePdf(spec.replacementPdfPath, null)
+                            }
+                            val repIdx = spec.replacementPageIndex.coerceIn(0, (repDoc.countPages() - 1).coerceAtLeast(0))
+                            dst.graftPage(-1, repDoc, repIdx)
+                        }
+                        else -> {
+                            require(spec.sourcePageIndex in 0 until srcCount) {
+                                "Invalid page index ${spec.sourcePageIndex + 1}."
+                            }
+                            dst.graftPage(-1, src, spec.sourcePageIndex)
+                        }
                     }
-                    dst.graftPage(-1, src, spec.sourcePageIndex)
                     val delta = ((spec.extraRotationDeg % 360) + 360) % 360
                     if (delta != 0) {
                         val pageObj = dst.findPage(dstIdx)
@@ -321,6 +485,9 @@ class MuPdfToolsEngine @Inject constructor(
                     inputSizeBytes = File(sourcePath).length()
                 )
             } finally {
+                extraDocs.values.forEach { runCatching { it.destroy() } }
+                runCatching { blankDoc?.destroy() }
+                runCatching { blankTempFile?.delete() }
                 dst.destroy()
                 src.destroy()
             }
@@ -411,6 +578,132 @@ class MuPdfToolsEngine @Inject constructor(
                 )
             } finally {
                 src.destroy()
+            }
+        }
+    }
+
+    /**
+     * 4b. Target-Size Compression: tries lossless first, then steps down DPI & JPEG quality
+     * while preserving exact page dimensions (wPt x hPt) until output <= [targetBytes].
+     */
+    suspend fun compressToTargetSize(
+        sourcePath: String,
+        targetBytes: Long,
+        outputPath: String,
+        password: String? = null,
+        onProgress: (String) -> Unit = {}
+    ): Result<PdfToolExecutionSummary> = withContext(ioDispatcher) {
+        runCatching {
+            val inSize = File(sourcePath).length()
+            val outFile = File(outputPath).apply { parentFile?.mkdirs() }
+            val safeTarget = targetBytes.coerceAtLeast(10_240L)
+
+            // Step 1: Try lossless first
+            onProgress("Trying lossless optimization...")
+            val losslessTmp = File.createTempFile("cmp_ll_", ".pdf")
+            try {
+                val llRes = optimizePdf(sourcePath, PdfCompressPreset.LOSSLESS, losslessTmp.absolutePath, password)
+                if (llRes.isSuccess && losslessTmp.exists() && losslessTmp.length() <= safeTarget) {
+                    losslessTmp.copyTo(outFile, overwrite = true)
+                    return@runCatching llRes.getOrThrow().copy(outputPath = outFile.absolutePath)
+                }
+            } finally {
+                runCatching { losslessTmp.delete() }
+            }
+
+            // Step 2: Ladder of (dpi, jpegQuality) preserving exact page setup
+            val ladder = listOf(
+                150 to 75,
+                125 to 62,
+                105 to 50,
+                88 to 38,
+                72 to 28,
+                58 to 20,
+                48 to 15
+            )
+            var bestFile: File? = null
+            var bestCount = 0
+            try {
+                for ((idx, pair) in ladder.withIndex()) {
+                    coroutineContext.ensureActive()
+                    val (dpi, q) = pair
+                    onProgress("Compressing pass ${idx + 1}/${ladder.size} (${dpi} DPI, Q$q)...")
+                    val passFile = File.createTempFile("cmp_pass_${idx}_", ".pdf")
+                    val src = openWritablePdf(sourcePath, password)
+                    try {
+                        val count = src.countPages()
+                        bestCount = count
+                        val outDoc = PdfDocument()
+                        try {
+                            val scale = dpi / 72f
+                            for (i in 0 until count) {
+                                coroutineContext.ensureActive()
+                                val page = src.loadPage(i)
+                                try {
+                                    val b = page.bounds
+                                    val wPt = max(1, (b.x1 - b.x0).roundToInt())
+                                    val hPt = max(1, (b.y1 - b.y0).roundToInt())
+                                    val wPx = max(1, ((b.x1 - b.x0) * scale).roundToInt()).coerceAtMost(2400)
+                                    val hPx = max(1, ((b.y1 - b.y0) * scale).roundToInt()).coerceAtMost(3200)
+                                    val effScale = min(wPx / max(1f, b.x1 - b.x0), hPx / max(1f, b.y1 - b.y0))
+
+                                    val rawBmp = Bitmap.createBitmap(wPx, hPx, Bitmap.Config.ARGB_8888)
+                                    rawBmp.eraseColor(Color.WHITE)
+                                    val dev = AndroidDrawDevice(rawBmp, 0, 0, 0, 0, wPx, hPx)
+                                    try {
+                                        page.run(dev, Matrix(effScale, effScale), null)
+                                    } finally {
+                                        dev.close()
+                                        dev.destroy()
+                                    }
+                                    val baos = java.io.ByteArrayOutputStream()
+                                    rawBmp.compress(Bitmap.CompressFormat.JPEG, q, baos)
+                                    rawBmp.recycle()
+                                    val jpegBytes = baos.toByteArray()
+                                    val compactBmp = android.graphics.BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
+                                    val pageInfo = PdfDocument.PageInfo.Builder(wPt, hPt, i + 1).create()
+                                    val pdfPage = outDoc.startPage(pageInfo)
+                                    if (compactBmp != null) {
+                                        pdfPage.canvas.drawBitmap(
+                                            compactBmp,
+                                            null,
+                                            RectF(0f, 0f, wPt.toFloat(), hPt.toFloat()),
+                                            Paint(Paint.FILTER_BITMAP_FLAG)
+                                        )
+                                        compactBmp.recycle()
+                                    }
+                                    outDoc.finishPage(pdfPage)
+                                } finally {
+                                    page.destroy()
+                                }
+                            }
+                            FileOutputStream(passFile).use { outDoc.writeTo(it) }
+                        } finally {
+                            outDoc.close()
+                        }
+                    } finally {
+                        src.destroy()
+                    }
+                    if (bestFile == null || passFile.length() < bestFile!!.length()) {
+                        bestFile?.delete()
+                        bestFile = passFile
+                    } else {
+                        passFile.delete()
+                    }
+                    if (bestFile!!.length() <= safeTarget) {
+                        break
+                    }
+                }
+                val finalBest = bestFile ?: error("Compression produced no output.")
+                finalBest.copyTo(outFile, overwrite = true)
+                PdfToolExecutionSummary(
+                    outputPath = outFile.absolutePath,
+                    pageCount = bestCount,
+                    outputSizeBytes = outFile.length(),
+                    inputSizeBytes = inSize
+                )
+            } finally {
+                runCatching { bestFile?.delete() }
             }
         }
     }
@@ -733,29 +1026,8 @@ class MuPdfToolsEngine @Inject constructor(
     suspend fun extractAllText(
         sourcePath: String,
         password: String? = null
-    ): Result<String> = withContext(ioDispatcher) {
-        runCatching {
-            val src = openWritablePdf(sourcePath, password)
-            try {
-                val count = src.countPages()
-                val sb = StringBuilder()
-                for (i in 0 until count) {
-                    coroutineContext.ensureActive()
-                    val page = src.loadPage(i)
-                    try {
-                        val st = page.toStructuredText()
-                        val txt = st.asText().orEmpty().trim()
-                        if (sb.isNotEmpty()) sb.append("\n\n")
-                        sb.append("--- Page ${i + 1} ---\n").append(txt)
-                    } finally {
-                        page.destroy()
-                    }
-                }
-                sb.toString()
-            } finally {
-                src.destroy()
-            }
-        }
+    ): Result<String> = extractTextPerPage(sourcePath, password).map { pages ->
+        pages.mapIndexed { idx, txt -> "--- Page ${idx + 1} ---\n$txt" }.joinToString("\n\n")
     }
 
     /**
@@ -826,60 +1098,282 @@ class MuPdfToolsEngine @Inject constructor(
         }
     }
 
+    suspend fun extractTextPerPage(
+        sourcePath: String,
+        password: String? = null
+    ): Result<List<String>> = withContext(ioDispatcher) {
+        runCatching {
+            val src = openWritablePdf(sourcePath, password)
+            try {
+                val count = src.countPages()
+                val list = ArrayList<String>(count)
+                for (i in 0 until count) {
+                    coroutineContext.ensureActive()
+                    val page = src.loadPage(i)
+                    try {
+                        val st = page.toStructuredText()
+                        list.add(st.asText().orEmpty().trim())
+                    } finally {
+                        page.destroy()
+                    }
+                }
+                list
+            } finally {
+                src.destroy()
+            }
+        }
+    }
+
+    suspend fun exportTextAsDocx(
+        pagesText: List<String>,
+        title: String,
+        outputPath: String
+    ): Result<File> = withContext(ioDispatcher) {
+        runCatching {
+            val outFile = File(outputPath).apply { parentFile?.mkdirs() }
+            fun xmlEscape(s: String): String = s
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&apos;")
+
+            val contentTypes = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"""
+
+            val rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"""
+
+            val bodySb = StringBuilder()
+            bodySb.append("<w:p><w:pPr><w:pStyle w:val=\"Title\"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val=\"32\"/></w:rPr><w:t xml:space=\"preserve\">${xmlEscape(title)}</w:t></w:r></w:p>")
+            pagesText.forEachIndexed { idx, pageTxt ->
+                if (idx > 0) {
+                    bodySb.append("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>")
+                }
+                val lines = pageTxt.lines()
+                if (lines.isEmpty() || (lines.size == 1 && lines[0].isBlank())) {
+                    bodySb.append("<w:p><w:r><w:t xml:space=\"preserve\"> </w:t></w:r></w:p>")
+                } else {
+                    lines.forEach { line ->
+                        bodySb.append("<w:p><w:r><w:t xml:space=\"preserve\">${xmlEscape(line)}</w:t></w:r></w:p>")
+                    }
+                }
+            }
+            val documentXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    $bodySb
+    <w:sectPr/>
+  </w:body>
+</w:document>"""
+
+            ZipOutputStream(FileOutputStream(outFile)).use { zos ->
+                fun putEntry(name: String, content: String) {
+                    zos.putNextEntry(ZipEntry(name))
+                    zos.write(content.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                }
+                putEntry("[Content_Types].xml", contentTypes)
+                putEntry("_rels/.rels", rels)
+                putEntry("word/document.xml", documentXml)
+            }
+            outFile
+        }
+    }
+
+    suspend fun exportTextAsCsv(
+        pagesText: List<String>,
+        outputPath: String
+    ): Result<File> = withContext(ioDispatcher) {
+        runCatching {
+            val outFile = File(outputPath).apply { parentFile?.mkdirs() }
+            fun csvCell(s: String): String {
+                val escaped = s.replace("\"", "\"\"")
+                return "\"$escaped\""
+            }
+            val sb = StringBuilder()
+            sb.append("\uFEFF") // UTF-8 BOM for Excel Hindi/Unicode compatibility
+            sb.append("Page,Row,Columns...\n")
+            pagesText.forEachIndexed { pageIdx, pageTxt ->
+                var rowNum = 1
+                pageTxt.lines().forEach { line ->
+                    val trimmed = line.trim()
+                    if (trimmed.isNotEmpty()) {
+                        val cols = trimmed.split(Regex("\\t+|\\s{2,}")).map { csvCell(it.trim()) }
+                        sb.append("${pageIdx + 1},$rowNum,${cols.joinToString(",")}\n")
+                        rowNum++
+                    }
+                }
+            }
+            outFile.writeText(sb.toString(), Charsets.UTF_8)
+            outFile
+        }
+    }
+
+    suspend fun exportTextAsHtml(
+        pagesText: List<String>,
+        title: String,
+        outputPath: String
+    ): Result<File> = withContext(ioDispatcher) {
+        runCatching {
+            val outFile = File(outputPath).apply { parentFile?.mkdirs() }
+            fun htmlEsc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            val sections = pagesText.mapIndexed { idx, txt ->
+                "<section class=\"page\"><h2>Page ${idx + 1}</h2><pre>${htmlEsc(txt)}</pre></section>"
+            }.joinToString("\n")
+            val html = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>${htmlEsc(title)}</title>
+<style>
+body{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;margin:24px;line-height:1.55}
+h1{font-size:22px;margin-bottom:16px}
+.page{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;margin-bottom:16px}
+.page h2{font-size:13px;color:#2563eb;margin:0 0 8px 0}
+pre{white-space:pre-wrap;font-family:inherit;margin:0;font-size:14px}
+</style>
+</head>
+<body>
+<h1>${htmlEsc(title)}</h1>
+$sections
+</body>
+</html>"""
+            outFile.writeText(html, Charsets.UTF_8)
+            outFile
+        }
+    }
+
     suspend fun addPageNumbersAndHeaderFooter(
         sourcePath: String,
         outputPath: String,
-        includePageNumbers: Boolean = true,
-        headerText: String = "",
-        footerText: String = "",
+        config: PageNumbersConfig = PageNumbersConfig(),
         password: String? = null,
         onProgress: (Int, Int) -> Unit = { _, _ -> }
     ): Result<PdfToolExecutionSummary> = withContext(ioDispatcher) {
         runCatching {
             val src = openWritablePdf(sourcePath, password)
             val outFile = File(outputPath).apply { parentFile?.mkdirs() }
-            val rgb = floatArrayOf(0.22f, 0.25f, 0.32f)
+            val r = ((config.colorArgb shr 16) and 0xFF) / 255f
+            val g = ((config.colorArgb shr 8) and 0xFF) / 255f
+            val bCol = (config.colorArgb and 0xFF) / 255f
+            val rgb = floatArrayOf(r, g, bCol)
+            val fontSize = config.fontSizePt.coerceIn(7f, 24f)
+            val margin = config.marginPt.coerceIn(8f, 64f)
             try {
                 val count = src.countPages()
+                val customIndices: Set<Int> = if (config.scope == PageNumberScope.CUSTOM && config.customRange.isNotBlank()) {
+                    PdfPageRangeParser.parse(config.customRange, count).getOrThrow().toSet()
+                } else {
+                    emptySet()
+                }
+                val startOffset = if (config.scope == PageNumberScope.SKIP_FIRST) 1 else 0
+                val logicalTotal = (count - startOffset).coerceAtLeast(1)
+
                 for (i in 0 until count) {
                     coroutineContext.ensureActive()
                     onProgress(i + 1, count)
+                    val shouldApply = when (config.scope) {
+                        PageNumberScope.ALL -> true
+                        PageNumberScope.SKIP_FIRST -> i >= 1
+                        PageNumberScope.ODD -> (i + 1) % 2 == 1
+                        PageNumberScope.EVEN -> (i + 1) % 2 == 0
+                        PageNumberScope.CUSTOM -> i in customIndices
+                    }
+                    if (!shouldApply) continue
+
+                    val logicalNum = (config.startNumber + (i - startOffset)).coerceAtLeast(0)
                     val page = src.loadPage(i)
                     val pdfPage = page as? PDFPage
                     try {
                         if (pdfPage != null) {
                             val b = pdfPage.bounds
                             val w = max(1f, b.x1 - b.x0)
-                            val h = max(1f, b.y1 - b.y0)
-                            if (headerText.isNotBlank()) {
+                            val boxH = max(18f, fontSize * 1.9f)
+                            val horizPad = margin.coerceAtMost(w * 0.25f)
+
+                            val resolvedNumber = if (config.includePageNumbers) {
+                                formatPageNumberTemplate(config.formatTemplate, logicalNum, logicalTotal)
+                            } else {
+                                ""
+                            }
+                            val resolvedHeader = if (config.headerText.isNotBlank()) {
+                                formatPageNumberTemplate(config.headerText.trim(), logicalNum, logicalTotal)
+                            } else {
+                                ""
+                            }
+                            val resolvedFooter = if (config.footerText.isNotBlank()) {
+                                formatPageNumberTemplate(config.footerText.trim(), logicalNum, logicalTotal)
+                            } else {
+                                ""
+                            }
+
+                            // Stamp Header if provided (and if page number is also top-center, combine cleanly)
+                            if (resolvedHeader.isNotBlank()) {
+                                val topText = if (resolvedNumber.isNotBlank() && config.position.isTop && config.position == PageNumberPosition.TOP_CENTER) {
+                                    "$resolvedHeader   •   $resolvedNumber"
+                                } else {
+                                    resolvedHeader
+                                }
                                 val ha = pdfPage.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
                                 try {
-                                    ha.setRect(FitzRect(b.x0 + 32f, b.y0 + 10f, b.x1 - 32f, b.y0 + 30f))
-                                    ha.setDefaultAppearance("Helv", 10f, rgb)
-                                    ha.setContents(headerText.trim())
+                                    ha.setRect(FitzRect(b.x0 + horizPad, b.y0 + margin, b.x1 - horizPad, b.y0 + margin + boxH))
+                                    ha.setDefaultAppearance("Helv", fontSize, rgb)
+                                    runCatching { ha.javaClass.getMethod("setQuadding", Int::class.javaPrimitiveType).invoke(ha, 1) }
+                                    ha.setContents(topText)
                                     ha.setAuthor("Aura PDF Editz Header")
                                     ha.update()
                                 } finally {
                                     ha.destroy()
                                 }
                             }
-                            val bottomLine = buildString {
-                                if (footerText.isNotBlank()) append(footerText.trim())
-                                if (includePageNumbers) {
-                                    if (isNotEmpty()) append("   •   ")
-                                    append("Page ${i + 1} of $count")
+
+                            // Stamp Footer if provided
+                            if (resolvedFooter.isNotBlank()) {
+                                val bottomText = if (resolvedNumber.isNotBlank() && !config.position.isTop && config.position == PageNumberPosition.BOTTOM_CENTER) {
+                                    "$resolvedFooter   •   $resolvedNumber"
+                                } else {
+                                    resolvedFooter
                                 }
-                            }
-                            if (bottomLine.isNotBlank()) {
                                 val fa = pdfPage.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
                                 try {
-                                    fa.setRect(FitzRect(b.x0 + 32f, b.y1 - 28f, b.x1 - 32f, b.y1 - 8f))
-                                    fa.setDefaultAppearance("Helv", 10f, rgb)
-                                    fa.setContents(bottomLine)
+                                    fa.setRect(FitzRect(b.x0 + horizPad, b.y1 - margin - boxH, b.x1 - horizPad, b.y1 - margin))
+                                    fa.setDefaultAppearance("Helv", fontSize, rgb)
+                                    runCatching { fa.javaClass.getMethod("setQuadding", Int::class.javaPrimitiveType).invoke(fa, 1) }
+                                    fa.setContents(bottomText)
                                     fa.setAuthor("Aura PDF Editz Footer")
                                     fa.update()
                                 } finally {
                                     fa.destroy()
+                                }
+                            }
+
+                            // Stamp standalone Page Number if not already merged into header/footer center
+                            val mergedIntoTop = resolvedHeader.isNotBlank() && config.position == PageNumberPosition.TOP_CENTER
+                            val mergedIntoBottom = resolvedFooter.isNotBlank() && config.position == PageNumberPosition.BOTTOM_CENTER
+                            if (resolvedNumber.isNotBlank() && !mergedIntoTop && !mergedIntoBottom) {
+                                val na = pdfPage.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
+                                try {
+                                    val yTop = if (config.position.isTop) b.y0 + margin else b.y1 - margin - boxH
+                                    val yBot = if (config.position.isTop) b.y0 + margin + boxH else b.y1 - margin
+                                    na.setRect(FitzRect(b.x0 + horizPad, yTop, b.x1 - horizPad, yBot))
+                                    na.setDefaultAppearance("Helv", fontSize, rgb)
+                                    runCatching {
+                                        na.javaClass.getMethod("setQuadding", Int::class.javaPrimitiveType)
+                                            .invoke(na, config.position.quadding)
+                                    }
+                                    na.setContents(resolvedNumber)
+                                    na.setAuthor("Aura PDF Editz Page Number")
+                                    na.update()
+                                } finally {
+                                    na.destroy()
                                 }
                             }
                         }
@@ -898,6 +1392,33 @@ class MuPdfToolsEngine @Inject constructor(
                 src.destroy()
             }
         }
+    }
+
+    private fun formatPageNumberTemplate(template: String, pageNum: Int, totalPages: Int): String {
+        val romanLower = toRomanNumeral(pageNum).lowercase(Locale.US)
+        val romanUpper = toRomanNumeral(pageNum)
+        val padded = String.format(Locale.US, "%02d", pageNum)
+        return template
+            .replace("{page02}", padded)
+            .replace("{page}", pageNum.toString())
+            .replace("{total}", totalPages.toString())
+            .replace("{roman}", romanLower)
+            .replace("{ROMAN}", romanUpper)
+    }
+
+    private fun toRomanNumeral(num: Int): String {
+        if (num <= 0) return num.toString()
+        val values = intArrayOf(1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1)
+        val numerals = arrayOf("M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I")
+        var rem = num
+        val sb = StringBuilder()
+        for (idx in values.indices) {
+            while (rem >= values[idx]) {
+                rem -= values[idx]
+                sb.append(numerals[idx])
+            }
+        }
+        return sb.toString()
     }
 
     /**
@@ -945,6 +1466,46 @@ class MuPdfToolsEngine @Inject constructor(
                 src.setMetaData("info:Subject", if (stripAll) "" else subject)
                 src.setMetaData("info:Keywords", if (stripAll) "" else keywords)
                 if (stripAll) {
+                    src.setMetaData("info:Creator", "")
+                    src.setMetaData("info:Producer", "")
+                }
+                val outFile = File(outputPath).apply { parentFile?.mkdirs() }
+                src.save(outFile.absolutePath, "garbage=deduplicate,compress")
+                PdfToolExecutionSummary(
+                    outputPath = outFile.absolutePath,
+                    pageCount = count,
+                    outputSizeBytes = outFile.length(),
+                    inputSizeBytes = File(sourcePath).length()
+                )
+            } finally {
+                src.destroy()
+            }
+        }
+    }
+
+    /**
+     * Flattens annotations and/or form widgets into the page content stream and optionally strips metadata.
+     */
+    suspend fun sanitizeAndFlattenPdf(
+        sourcePath: String,
+        outputPath: String,
+        flattenAnnotations: Boolean = true,
+        flattenForms: Boolean = true,
+        stripMetadata: Boolean = true,
+        password: String? = null
+    ): Result<PdfToolExecutionSummary> = withContext(ioDispatcher) {
+        runCatching {
+            val src = openWritablePdf(sourcePath, password)
+            try {
+                val count = src.countPages()
+                if (flattenAnnotations || flattenForms) {
+                    runCatching { src.bake(flattenAnnotations, flattenForms) }
+                }
+                if (stripMetadata) {
+                    src.setMetaData(Document.META_INFO_TITLE, "")
+                    src.setMetaData(Document.META_INFO_AUTHOR, "")
+                    src.setMetaData("info:Subject", "")
+                    src.setMetaData("info:Keywords", "")
                     src.setMetaData("info:Creator", "")
                     src.setMetaData("info:Producer", "")
                 }

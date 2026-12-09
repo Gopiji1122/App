@@ -1,6 +1,13 @@
 package com.offlinepdf.studio.feature.home
 
 import android.graphics.Bitmap
+import android.content.res.Configuration
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -133,6 +140,7 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val compareState by viewModel.compareState.collectAsStateWithLifecycle()
     var renamingDoc by remember { mutableStateOf<DocumentEntity?>(null) }
     var renameInput by remember { mutableStateOf("") }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -152,6 +160,16 @@ fun HomeScreen(
 
     var pendingWorkspaceAction by remember { mutableStateOf<String?>(null) }
 
+    val comparePdfALauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.loadComparePdf(isLeft = true, uri = uri)
+    }
+    val comparePdfBLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.loadComparePdf(isLeft = false, uri = uri)
+    }
     val openPdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -343,9 +361,12 @@ fun HomeScreen(
                             closeDrawerAnd { launchWorkspaceWithAction("METADATA") }
                         }
 
-                        DrawerCategoryLabel("OCR & TOOLKIT")
-                        DrawerActionRow(Icons.Outlined.TextFields, Color(0xFFA855F7), Color(0xFF251438), "Offline OCR & Searchable PDF") {
+                        DrawerCategoryLabel("OCR & COMPARE")
+                        DrawerActionRow(Icons.Outlined.TextFields, Color(0xFFA855F7), Color(0xFF251438), "Offline OCR & Extract Text") {
                             closeDrawerAnd { launchWorkspaceWithAction("OCR_PDF") }
+                        }
+                        DrawerActionRow(Icons.Outlined.CompareArrows, Color(0xFF38BDF8), Color(0xFF0E2538), "Compare Two PDFs") {
+                            closeDrawerAnd { viewModel.openCompareDialog() }
                         }
 
                     }
@@ -653,6 +674,17 @@ fun HomeScreen(
     }
 
     // Blank PDF Setup Dialog (A4/A3/Letter/Legal, Portrait/Landscape, Blank/Ruled/Grid, Pages)
+    if (compareState.isOpen) {
+        ComparePdfsDialog(
+            state = compareState,
+            onDismiss = { viewModel.closeCompareDialog() },
+            onPickPdfA = { comparePdfALauncher.launch(arrayOf("application/pdf")) },
+            onPickPdfB = { comparePdfBLauncher.launch(arrayOf("application/pdf")) },
+            onToggleSync = { viewModel.setCompareSync(it) },
+            onStepPage = { isLeft, delta -> viewModel.stepComparePage(isLeft, delta) }
+        )
+    }
+
     if (showBlankPdfDialog) {
         AlertDialog(
             onDismissRequest = { showBlankPdfDialog = false },
@@ -971,6 +1003,301 @@ private fun AuraPdfDocumentCard(
                         leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
                         onClick = { menuExpanded = false; onRemove() }
                     )
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun ComparePdfsDialog(
+    state: ComparePdfState,
+    onDismiss: () -> Unit,
+    onPickPdfA: () -> Unit,
+    onPickPdfB: () -> Unit,
+    onToggleSync: (Boolean) -> Unit,
+    onStepPage: (isLeft: Boolean?, delta: Int) -> Unit
+) {
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var layoutMode by remember(isLandscape) { mutableIntStateOf(if (isLandscape) 0 else 1) } // 0=Side-by-Side, 1=Top-Bottom, 2=Text Diff
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = Color(0xFF0B1120)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Top Bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Compare Two PDFs",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FilterChip(
+                            selected = state.syncPages,
+                            onClick = { onToggleSync(!state.syncPages) },
+                            label = { Text(if (state.syncPages) "Sync: ON" else "Sync: OFF", fontSize = 11.sp) }
+                        )
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Color.White)
+                        }
+                    }
+                }
+
+                // Layout & Mode Switcher (Side-by-Side Landscape, Top-Bottom Portrait, Text Diff)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = layoutMode == 0,
+                        onClick = { layoutMode = 0 },
+                        label = { Text("Side-by-Side (Horizontal)") }
+                    )
+                    FilterChip(
+                        selected = layoutMode == 1,
+                        onClick = { layoutMode = 1 },
+                        label = { Text("Top-Bottom (Vertical)") }
+                    )
+                    FilterChip(
+                        selected = layoutMode == 2,
+                        onClick = { layoutMode = 2 },
+                        label = { Text("Text Diff (${state.diffLines.size})") }
+                    )
+                }
+
+                if (state.isBusy) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                state.error?.let { err ->
+                    Text(err, color = Color(0xFFFCA5A5), fontSize = 12.sp)
+                }
+
+                // Main Compare Content
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when (layoutMode) {
+                        0 -> {
+                            // Side-by-Side Horizontal (ideal for Landscape & wide screens)
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ComparePdfPane(
+                                    label = "PDF A",
+                                    fileName = state.pdfAName,
+                                    pageIndex = state.pdfAPageIndex,
+                                    totalPages = state.pdfAPages,
+                                    bitmap = state.pdfABitmap,
+                                    onPick = onPickPdfA,
+                                    onPrev = { onStepPage(true, -1) },
+                                    onNext = { onStepPage(true, 1) },
+                                    modifier = Modifier.weight(1f).fillMaxHeight()
+                                )
+                                ComparePdfPane(
+                                    label = "PDF B",
+                                    fileName = state.pdfBName,
+                                    pageIndex = state.pdfBPageIndex,
+                                    totalPages = state.pdfBPages,
+                                    bitmap = state.pdfBBitmap,
+                                    onPick = onPickPdfB,
+                                    onPrev = { onStepPage(false, -1) },
+                                    onNext = { onStepPage(false, 1) },
+                                    modifier = Modifier.weight(1f).fillMaxHeight()
+                                )
+                            }
+                        }
+                        1 -> {
+                            // Top-Bottom Vertical (ideal for Portrait)
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ComparePdfPane(
+                                    label = "PDF A",
+                                    fileName = state.pdfAName,
+                                    pageIndex = state.pdfAPageIndex,
+                                    totalPages = state.pdfAPages,
+                                    bitmap = state.pdfABitmap,
+                                    onPick = onPickPdfA,
+                                    onPrev = { onStepPage(true, -1) },
+                                    onNext = { onStepPage(true, 1) },
+                                    modifier = Modifier.weight(1f).fillMaxWidth()
+                                )
+                                ComparePdfPane(
+                                    label = "PDF B",
+                                    fileName = state.pdfBName,
+                                    pageIndex = state.pdfBPageIndex,
+                                    totalPages = state.pdfBPages,
+                                    bitmap = state.pdfBBitmap,
+                                    onPick = onPickPdfB,
+                                    onPrev = { onStepPage(false, -1) },
+                                    onNext = { onStepPage(false, 1) },
+                                    modifier = Modifier.weight(1f).fillMaxWidth()
+                                )
+                            }
+                        }
+                        else -> {
+                            // Text Diff Panel
+                            Surface(
+                                color = Color(0xFF1E293B),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                if (state.pdfAPath == null || state.pdfBPath == null) {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            "Pick both PDF A and PDF B to inspect line-by-line text differences.",
+                                            color = Color(0xFF94A3B8),
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                } else if (state.diffLines.isEmpty()) {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            "No selectable text differences found between Page ${state.pdfAPageIndex + 1} (A) and Page ${state.pdfBPageIndex + 1} (B).",
+                                            color = Color(0xFF86EFAC),
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.padding(16.dp)
+                                        )
+                                    }
+                                } else {
+                                    LazyColumn(
+                                        modifier = Modifier.fillMaxSize().padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        items(state.diffLines.size) { idx ->
+                                            val (sign, line) = state.diffLines[idx]
+                                            val bg = if (sign == "+") Color(0xFF14532D) else Color(0xFF7F1D1D)
+                                            val fg = if (sign == "+") Color(0xFFBBF7D0) else Color(0xFFFECACA)
+                                            Surface(color = bg, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                                Text(
+                                                    text = "$sign $line",
+                                                    color = fg,
+                                                    fontSize = 12.sp,
+                                                    modifier = Modifier.padding(8.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom Synced Page Bar when Sync is ON
+                if (state.syncPages && (state.pdfAPages > 0 || state.pdfBPages > 0)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { onStepPage(null, -1) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Prev Both", color = Color.White) }
+                        Text(
+                            "A: ${state.pdfAPageIndex + 1}/${state.pdfAPages}  •  B: ${state.pdfBPageIndex + 1}/${state.pdfBPages}",
+                            color = Color(0xFF93C5FD),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Button(
+                            onClick = { onStepPage(null, 1) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Next Both") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComparePdfPane(
+    label: String,
+    fileName: String,
+    pageIndex: Int,
+    totalPages: Int,
+    bitmap: Bitmap?,
+    onPick: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        color = Color(0xFF1E293B),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, Color(0xFF334155))
+    ) {
+        Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (fileName.isBlank()) "$label (Not selected)" else "$label: $fileName",
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onPick) {
+                    Text(if (fileName.isBlank()) "Pick PDF" else "Change", fontSize = 12.sp)
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(Color(0xFF0F172A), RoundedCornerShape(8.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = label,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize().padding(4.dp)
+                    )
+                } else {
+                    OutlinedButton(onClick = onPick) {
+                        Text("Select $label", color = Color(0xFF93C5FD))
+                    }
+                }
+            }
+
+            if (totalPages > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(enabled = pageIndex > 0, onClick = onPrev) { Text("Prev") }
+                    Text("Page ${pageIndex + 1} / $totalPages", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                    TextButton(enabled = pageIndex < totalPages - 1, onClick = onNext) { Text("Next") }
                 }
             }
         }

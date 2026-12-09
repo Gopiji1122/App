@@ -131,6 +131,20 @@ sealed interface PdfEditAnnotation {
         val endYNorm: Float,
         val strokeWidthPt: Float = 2.2f
     ) : PdfEditAnnotation
+
+    data class Hyperlink(
+        override val id: String = UUID.randomUUID().toString(),
+        override val pageIndex: Int,
+        override val colorArgb: Int = 0xFF2563EB.toInt(),
+        val leftNorm: Float,
+        val topNorm: Float,
+        val rightNorm: Float,
+        val bottomNorm: Float,
+        val url: String = "",
+        val targetPageIndex: Int = -1,
+        val displayText: String = "",
+        val linkStyle: Int = 0 // 0=Underline, 1=Box, 2=Invisible Hotspot
+    ) : PdfEditAnnotation
 }
 
 /**
@@ -182,6 +196,13 @@ object PdfAnnotationCoordinateMath {
                 val r = max(annotation.startXNorm, annotation.endXNorm) + tolerance
                 val t = min(annotation.startYNorm, annotation.endYNorm) - tolerance
                 val b = max(annotation.startYNorm, annotation.endYNorm) + tolerance
+                tapX in l..r && tapY in t..b
+            }
+            is PdfEditAnnotation.Hyperlink -> {
+                val l = min(annotation.leftNorm, annotation.rightNorm) - tolerance
+                val r = max(annotation.leftNorm, annotation.rightNorm) + tolerance
+                val t = min(annotation.topNorm, annotation.bottomNorm) - tolerance
+                val b = max(annotation.topNorm, annotation.bottomNorm) + tolerance
                 tapX in l..r && tapY in t..b
             }
             is PdfEditAnnotation.Ink -> {

@@ -24,6 +24,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -34,6 +35,25 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import javax.inject.Inject
+
+
+data class ComparePdfState(
+    val isOpen: Boolean = false,
+    val pdfAPath: String? = null,
+    val pdfAName: String = "",
+    val pdfAPages: Int = 0,
+    val pdfAPageIndex: Int = 0,
+    val pdfABitmap: Bitmap? = null,
+    val pdfBPath: String? = null,
+    val pdfBName: String = "",
+    val pdfBPages: Int = 0,
+    val pdfBPageIndex: Int = 0,
+    val pdfBBitmap: Bitmap? = null,
+    val syncPages: Boolean = true,
+    val diffLines: List<Pair<String, String>> = emptyList(),
+    val isBusy: Boolean = false,
+    val error: String? = null
+)
 
 data class HomeUiState(
     val recentDocuments: List<DocumentEntity> = emptyList(),
@@ -52,6 +72,8 @@ class HomeViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val thumbMap = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
+    private val _compareState = MutableStateFlow(ComparePdfState())
+    val compareState: StateFlow<ComparePdfState> = _compareState.asStateFlow()
     private val requestedThumbs = mutableSetOf<String>()
 
     val uiState: StateFlow<HomeUiState> = combine(
@@ -238,4 +260,118 @@ class HomeViewModel @Inject constructor(
         thumbMap.value.values.forEach { runCatching { if (!it.isRecycled) it.recycle() } }
         super.onCleared()
     }
+
+    // ---- Compare Two PDFs (Home Tool) ----
+    fun openCompareDialog() = _compareState.update { it.copy(isOpen = true, error = null) }
+    fun closeCompareDialog() = _compareState.update { it.copy(isOpen = false) }
+    fun setCompareSync(sync: Boolean) = _compareState.update { it.copy(syncPages = sync) }
+
+    fun loadComparePdf(isLeft: Boolean, uri: Uri) {
+        viewModelScope.launch {
+            _compareState.update { it.copy(isBusy = true, error = null) }
+            val copied = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(context.cacheDir, "compare_pdfs").apply { mkdirs() }
+                    val dest = File(dir, if (isLeft) "compare_a.pdf" else "compare_b.pdf")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(dest).use { out -> input.copyTo(out) }
+                    } ?: error("Cannot read selected PDF.")
+                    val name = queryDisplayName(uri) ?: (if (isLeft) "PDF A" else "PDF B")
+                    dest to name
+                }.getOrNull()
+            }
+            if (copied == null) {
+                _compareState.update { it.copy(isBusy = false, error = "Could not open selected PDF.") }
+                return@launch
+            }
+            val (file, name) = copied
+            val pages = toolsEngine.getPageCount(file.absolutePath).getOrDefault(0)
+            if (pages <= 0) {
+                _compareState.update { it.copy(isBusy = false, error = "Selected PDF has 0 pages or is encrypted.") }
+                return@launch
+            }
+            val bmp = toolsEngine.renderSinglePagePreview(file.absolutePath, 0, maxWidthPx = 720)
+            _compareState.update { st ->
+                if (isLeft) {
+                    st.copy(
+                        isBusy = false,
+                        pdfAPath = file.absolutePath,
+                        pdfAName = name,
+                        pdfAPages = pages,
+                        pdfAPageIndex = 0,
+                        pdfABitmap = bmp
+                    )
+                } else {
+                    st.copy(
+                        isBusy = false,
+                        pdfBPath = file.absolutePath,
+                        pdfBName = name,
+                        pdfBPages = pages,
+                        pdfBPageIndex = 0,
+                        pdfBBitmap = bmp
+                    )
+                }
+            }
+            refreshCompareDiff()
+        }
+    }
+
+    fun stepComparePage(isLeft: Boolean?, delta: Int) {
+        val st = _compareState.value
+        val nextA = if (isLeft == null || isLeft == true || st.syncPages) {
+            (st.pdfAPageIndex + delta).coerceIn(0, (st.pdfAPages - 1).coerceAtLeast(0))
+        } else st.pdfAPageIndex
+        val nextB = if (isLeft == null || isLeft == false || st.syncPages) {
+            (st.pdfBPageIndex + delta).coerceIn(0, (st.pdfBPages - 1).coerceAtLeast(0))
+        } else st.pdfBPageIndex
+
+        viewModelScope.launch {
+            _compareState.update { it.copy(isBusy = true) }
+            val bmpA = st.pdfAPath?.let {
+                if (nextA != st.pdfAPageIndex || st.pdfABitmap == null) {
+                    toolsEngine.renderSinglePagePreview(it, nextA, maxWidthPx = 720)
+                } else st.pdfABitmap
+            }
+            val bmpB = st.pdfBPath?.let {
+                if (nextB != st.pdfBPageIndex || st.pdfBBitmap == null) {
+                    toolsEngine.renderSinglePagePreview(it, nextB, maxWidthPx = 720)
+                } else st.pdfBBitmap
+            }
+            _compareState.update {
+                it.copy(
+                    isBusy = false,
+                    pdfAPageIndex = nextA,
+                    pdfABitmap = bmpA,
+                    pdfBPageIndex = nextB,
+                    pdfBBitmap = bmpB
+                )
+            }
+            refreshCompareDiff()
+        }
+    }
+
+    private fun refreshCompareDiff() {
+        val st = _compareState.value
+        val pathA = st.pdfAPath ?: return
+        val pathB = st.pdfBPath ?: return
+        viewModelScope.launch {
+            val txtA = toolsEngine.extractTextPerPage(pathA).getOrNull()?.getOrNull(st.pdfAPageIndex).orEmpty()
+            val txtB = toolsEngine.extractTextPerPage(pathB).getOrNull()?.getOrNull(st.pdfBPageIndex).orEmpty()
+            val linesA = txtA.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val linesB = txtB.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val setA = linesA.toSet()
+            val setB = linesB.toSet()
+            val diffs = mutableListOf<Pair<String, String>>()
+            linesA.filter { it !in setB }.take(40).forEach { diffs.add("-" to it) }
+            linesB.filter { it !in setA }.take(40).forEach { diffs.add("+" to it) }
+            _compareState.update { it.copy(diffLines = diffs) }
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+
 }

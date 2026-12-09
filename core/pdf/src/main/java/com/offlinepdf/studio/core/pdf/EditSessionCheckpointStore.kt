@@ -75,6 +75,17 @@ class EditSessionCheckpointStore @Inject constructor(
                         obj.put("ex", a.endXNorm); obj.put("ey", a.endYNorm)
                         obj.put("sw", a.strokeWidthPt)
                     }
+                    is PdfEditAnnotation.Hyperlink -> {
+                        obj.put("type", "HYPERLINK")
+                        obj.put("l", a.leftNorm.toDouble())
+                        obj.put("t", a.topNorm.toDouble())
+                        obj.put("r", a.rightNorm.toDouble())
+                        obj.put("b", a.bottomNorm.toDouble())
+                        obj.put("url", a.url)
+                        obj.put("targetPage", a.targetPageIndex)
+                        obj.put("label", a.displayText)
+                        obj.put("linkStyle", a.linkStyle)
+                    }
                     is PdfEditAnnotation.Ink -> {
                         obj.put("type", "INK")
                         obj.put("sw", a.strokeWidthPt); obj.put("op", a.opacity); obj.put("sig", a.isSignature)
@@ -147,6 +158,21 @@ class EditSessionCheckpointStore @Inject constructor(
                             o.getDouble("sx").toFloat(), o.getDouble("sy").toFloat(),
                             o.getDouble("ex").toFloat(), o.getDouble("ey").toFloat(),
                             o.getDouble("sw").toFloat()
+                        )
+                    )
+                    "HYPERLINK" -> out.add(
+                        PdfEditAnnotation.Hyperlink(
+                            id = id,
+                            pageIndex = pIdx,
+                            colorArgb = col,
+                            leftNorm = o.getDouble("l").toFloat(),
+                            topNorm = o.getDouble("t").toFloat(),
+                            rightNorm = o.getDouble("r").toFloat(),
+                            bottomNorm = o.getDouble("b").toFloat(),
+                            url = o.optString("url", ""),
+                            targetPageIndex = o.optInt("targetPage", -1),
+                            displayText = o.optString("label", ""),
+                            linkStyle = o.optInt("linkStyle", 0)
                         )
                     )
                     "INK" -> {

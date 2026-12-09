@@ -451,6 +451,41 @@ class PdfReaderViewModel @Inject constructor(
         }
     }
 
+    fun upsertCustomBookmark(pageIndex: Int, label: String) {
+        val uri = activeUriString ?: return
+        val clean = label.trim().ifBlank { "Page ${pageIndex + 1}" }
+        viewModelScope.launch {
+            documentDao.upsertBookmark(
+                BookmarkEntity(
+                    documentUri = uri,
+                    pageIndex = pageIndex.coerceAtLeast(0),
+                    label = clean,
+                    createdAt = System.currentTimeMillis()
+                )
+            )
+            _uiState.update { it.copy(statusToast = "Saved bookmark: $clean") }
+        }
+    }
+
+    fun importOutlineAsBookmarks() {
+        val uri = activeUriString ?: return
+        val outline = _uiState.value.outlineEntries
+        if (outline.isEmpty()) return
+        viewModelScope.launch {
+            outline.forEach { entry ->
+                documentDao.upsertBookmark(
+                    BookmarkEntity(
+                        documentUri = uri,
+                        pageIndex = entry.pageIndex.coerceAtLeast(0),
+                        label = entry.title.trim(),
+                        createdAt = System.currentTimeMillis()
+                    )
+                )
+            }
+            _uiState.update { it.copy(statusToast = "Imported ${outline.size} TOC heading(s) to Bookmarks") }
+        }
+    }
+
     fun deleteBookmark(pageIndex: Int) {
         val uri = activeUriString ?: return
         viewModelScope.launch { documentDao.deleteBookmark(uri, pageIndex) }

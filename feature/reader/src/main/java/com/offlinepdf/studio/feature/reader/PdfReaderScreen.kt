@@ -108,6 +108,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -265,6 +267,21 @@ fun PdfReaderScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) editorViewModel.mergeExternalPdfIntoDraft(uri)
+    }
+    val replacePagePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) editorViewModel.replaceOrganizerThumbWithPdfUri(uri)
+    }
+    val addPageImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { imgUri ->
+        if (imgUri != null) editorViewModel.insertImagePageAtPendingPosition(imgUri)
+    }
+    val addPagePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) editorViewModel.insertPdfPagesAtPendingPosition(uri)
     }
     val exportTxtLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
@@ -1083,7 +1100,10 @@ fun PdfReaderScreen(
             onExportImagesUri = { exportImgLauncher.launch("${editorState.documentTitle.substringBeforeLast('.')}_page_${state.currentPage + 1}.jpg") },
             onExportProtectedUri = { exportProtectedLauncher.launch("${editorState.documentTitle.substringBeforeLast('.')}_Protected.pdf") },
             onImportSignatureImage = { importSignatureLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-            onPickWatermarkImage = { pickWatermarkImageLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            onPickWatermarkImage = { pickWatermarkImageLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onPickReplacePagePdf = { replacePagePdfLauncher.launch(arrayOf("application/pdf")) },
+            onPickAddPageImage = { addPageImageLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onPickAddPagePdf = { addPagePdfLauncher.launch(arrayOf("application/pdf")) }
         )
     }
 
@@ -1117,34 +1137,161 @@ fun PdfReaderScreen(
         }
     }
 
-    // Bookmarks Sheet
+    // Bookmarks & Table of Contents (TOC) Editor Sheet
     if (showBookmarksSheet) {
+        var bmTab by remember { mutableIntStateOf(if (state.outlineEntries.isNotEmpty() && state.bookmarks.isEmpty()) 1 else 0) }
+        var newBmLabel by remember(state.currentPage) { mutableStateOf("Page ${state.currentPage + 1}") }
+        var editingPageIdx by remember { mutableStateOf<Int?>(null) }
+        var editingLabel by remember { mutableStateOf("") }
+
         ModalBottomSheet(onDismissRequest = { showBookmarksSheet = false }) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("Bookmarks", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(8.dp))
-                if (state.bookmarks.isEmpty()) {
-                    Text(
-                        "No bookmarks saved yet. Tap the bookmark icon in the header to save a page.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    LazyColumn(modifier = Modifier.height(300.dp)) {
-                        items(state.bookmarks, key = { it.pageIndex }) { bm ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        showBookmarksSheet = false
-                                        jumpToPage(bm.pageIndex)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Bookmarks & Table of Contents", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = bmTab == 0,
+                            onClick = { bmTab = 0 },
+                            label = { Text("Bookmarks (${state.bookmarks.size})") }
+                        )
+                        FilterChip(
+                            selected = bmTab == 1,
+                            onClick = { bmTab = 1 },
+                            label = { Text("TOC (${state.outlineEntries.size})") }
+                        )
+                    }
+                }
+
+                if (bmTab == 0) {
+                    // Add / Update Bookmark at Current Page
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = newBmLabel,
+                            onValueChange = { newBmLabel = it },
+                            label = { Text("Bookmark title (Page ${state.currentPage + 1})") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(onClick = {
+                            viewModel.upsertCustomBookmark(state.currentPage, newBmLabel)
+                        }) {
+                            Text("Add")
+                        }
+                    }
+
+                    if (state.bookmarks.isEmpty()) {
+                        Text(
+                            "No custom bookmarks yet. Add one above or import from the PDF's Table of Contents tab.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        LazyColumn(modifier = Modifier.height(280.dp)) {
+                            items(state.bookmarks, key = { it.pageIndex }) { bm ->
+                                if (editingPageIdx == bm.pageIndex) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedTextField(
+                                            value = editingLabel,
+                                            onValueChange = { editingLabel = it },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = {
+                                            viewModel.upsertCustomBookmark(bm.pageIndex, editingLabel)
+                                            editingPageIdx = null
+                                        }) { Text("Save") }
                                     }
-                                    .padding(vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(bm.label, modifier = Modifier.weight(1f))
-                                IconButton(onClick = { viewModel.deleteBookmark(bm.pageIndex) }) {
-                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete bookmark")
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                showBookmarksSheet = false
+                                                jumpToPage(bm.pageIndex)
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(bm.label, fontWeight = FontWeight.Medium)
+                                            Text(
+                                                "Page ${bm.pageIndex + 1}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            editingPageIdx = bm.pageIndex
+                                            editingLabel = bm.label
+                                        }) {
+                                            Icon(Icons.Outlined.Edit, contentDescription = "Rename bookmark")
+                                        }
+                                        IconButton(onClick = { viewModel.deleteBookmark(bm.pageIndex) }) {
+                                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete bookmark")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (state.outlineEntries.isEmpty()) {
+                        Text(
+                            "This PDF has no embedded Table of Contents. Use the Bookmarks tab to create your own chapters.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.importOutlineAsBookmarks()
+                                bmTab = 0
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Import All TOC Headings to Editable Bookmarks")
+                        }
+                        LazyColumn(modifier = Modifier.height(280.dp)) {
+                            items(state.outlineEntries.size) { idx ->
+                                val entry = state.outlineEntries[idx]
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            showBookmarksSheet = false
+                                            jumpToPage(entry.pageIndex)
+                                        }
+                                        .padding(
+                                            start = (entry.depth.coerceAtMost(4) * 14).dp,
+                                            top = 8.dp,
+                                            bottom = 8.dp
+                                        ),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(entry.title, modifier = Modifier.weight(1f), maxLines = 2)
+                                    Text(
+                                        "p.${entry.pageIndex + 1}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
                                 }
                             }
                         }

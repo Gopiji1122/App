@@ -255,6 +255,52 @@ class MuPdfAnnotationEngine @Inject constructor(
                 }
             }
 
+            is PdfEditAnnotation.Hyperlink -> {
+                val x0 = PdfAnnotationCoordinateMath.toPdfX(min(item.leftNorm, item.rightNorm), b.x0, w)
+                val x1 = PdfAnnotationCoordinateMath.toPdfX(max(item.leftNorm, item.rightNorm), b.x0, w)
+                val y0 = PdfAnnotationCoordinateMath.toPdfY(min(item.topNorm, item.bottomNorm), b.y0, h)
+                val y1 = PdfAnnotationCoordinateMath.toPdfY(max(item.topNorm, item.bottomNorm), b.y0, h)
+                val rect = FitzRect(x0, y0, max(x0 + 24f, x1), max(y0 + 16f, y1))
+
+                if (item.displayText.isNotBlank()) {
+                    val labelAnnot = page.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
+                    try {
+                        labelAnnot.setRect(rect)
+                        labelAnnot.setDefaultAppearance("Helv", 12f, rgb)
+                        labelAnnot.setContents(item.displayText.trim())
+                        labelAnnot.setAuthor("Aura PDF Editz Link")
+                        labelAnnot.update()
+                    } finally {
+                        labelAnnot.destroy()
+                    }
+                }
+
+                val targetUri = if (item.targetPageIndex >= 0) {
+                    "#page=${item.targetPageIndex + 1}"
+                } else {
+                    val raw = item.url.trim()
+                    if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("mailto:") || raw.startsWith("tel:")) raw
+                    else "https://$raw"
+                }
+                val createdViaPage = runCatching {
+                    page.javaClass.getMethod("createLink", FitzRect::class.java, String::class.java)
+                        .invoke(page, rect, targetUri)
+                    true
+                }.getOrDefault(false)
+                if (!createdViaPage) {
+                    runCatching {
+                        val linkType = PDFAnnotation::class.java.getField("TYPE_LINK").getInt(null)
+                        val la = page.createAnnotation(linkType)
+                        try {
+                            la.setRect(rect)
+                            runCatching { la.javaClass.getMethod("setURI", String::class.java).invoke(la, targetUri) }
+                            la.update()
+                        } finally {
+                            la.destroy()
+                        }
+                    }
+                }
+            }
             is PdfEditAnnotation.Shape -> {
                 val sx = PdfAnnotationCoordinateMath.toPdfX(item.startXNorm, x0, w)
                 val sy = PdfAnnotationCoordinateMath.toPdfY(item.startYNorm, y0, h)

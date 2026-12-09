@@ -16,8 +16,15 @@ import com.offlinepdf.studio.core.pdf.ExistingPdfTextBlock
 import com.offlinepdf.studio.core.pdf.MuPdfAnnotationEngine
 import com.offlinepdf.studio.core.pdf.MuPdfExistingTextEngine
 import com.offlinepdf.studio.core.pdf.BlankPageStyle
+import com.offlinepdf.studio.core.pdf.BlankPageSize
 import com.offlinepdf.studio.core.pdf.MuPdfToolsEngine
+import android.content.ContentValues
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import com.offlinepdf.studio.core.pdf.OrganizerPageSpec
+import com.offlinepdf.studio.core.pdf.PageNumbersConfig
+import com.offlinepdf.studio.core.pdf.PdfPageRangeParser
 import com.offlinepdf.studio.core.pdf.PdfCompressPreset
 import com.offlinepdf.studio.core.ocr.OcrRunResult
 import com.offlinepdf.studio.core.ocr.OcrResultCache
@@ -84,11 +91,36 @@ enum class EditorCategory(val label: String) {
     TOOLS("Tools")
 }
 
+data class MergeQueueItem(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val filePath: String,
+    val pageCount: Int,
+    val thumbnail: Bitmap? = null,
+    val isOriginalDraft: Boolean = false
+)
+
 data class EditorPageThumb(
     val id: String = UUID.randomUUID().toString(),
     val sourcePageIndex: Int,
     val extraRotationDeg: Int = 0,
-    val bitmap: Bitmap
+    val bitmap: Bitmap,
+    val isBlankInsert: Boolean = false,
+    val replacementPdfPath: String? = null,
+    val replacementPageIndex: Int = 0
+)
+
+enum class ImageCropTarget {
+    INSERT_NEW,
+    REPLACE_SELECTED,
+    CROP_EXISTING_LAYER
+}
+
+data class PendingImageCrop(
+    val sourceFilePath: String,
+    val previewBitmap: Bitmap,
+    val target: ImageCropTarget,
+    val targetAnnotationId: String? = null
 )
 
 data class PdfEditorUiState(
@@ -119,6 +151,9 @@ data class PdfEditorUiState(
     val busyMessage: String = "",
     val hasDraftEdits: Boolean = false,
     val showPagesOrganizerSheet: Boolean = false,
+    val showAddPageSheet: Boolean = false,
+    val mergeQueue: List<MergeQueueItem> = emptyList(),
+    val showMergeTray: Boolean = false,
     val organizerThumbs: List<EditorPageThumb> = emptyList(),
     val showWatermarkDialog: Boolean = false,
     val showPageNumbersDialog: Boolean = false,
@@ -128,14 +163,18 @@ data class PdfEditorUiState(
     val metadataInfo: PdfMetadataInfo = PdfMetadataInfo(),
     val showProtectDialog: Boolean = false,
     val showUnlockDialog: Boolean = false,
+    val showSanitizeDialog: Boolean = false,
     val showSignatureVerifySheet: Boolean = false,
     val signatureReport: PdfSignatureVerificationReport? = null,
     val verifiedSignatureWidgets: List<VerifiedSignatureWidgetPlacement> = emptyList(),
     val importedCaNames: List<String> = emptyList(),
     val showTextOcrSheet: Boolean = false,
+    val showConvertSheet: Boolean = false,
+    val showInsertLinkSheet: Boolean = false,
+    val extractedPagesText: List<String> = emptyList(),
+    val currentDraftSizeBytes: Long = 0L,
     val extractedTextOutput: String = "",
     val ocrLangCode: String = "eng",
-    val showExportImagesDialog: Boolean = false,
     val recoveredAnnotations: List<PdfEditAnnotation> = emptyList(),
     val showRecoveryDialog: Boolean = false,
     val showAcroFormSheet: Boolean = false,
@@ -165,6 +204,7 @@ data class PdfEditorUiState(
     val watermarkImagePath: String? = null,
     val pendingShareFilePath: String? = null,
     val ocrLangStatus: OcrLanguageStatus = OcrLanguageStatus(engAvailable = false, hinAvailable = false),
+    val pendingImageCrop: PendingImageCrop? = null,
     val selectedAnnotationId: String? = null,
     val editingTextId: String? = null,
     val editingInitialText: String = "",
@@ -780,6 +820,13 @@ fun selectTool(tool: PdfAnnotationTool) {
                             xNorm = (annot.xNorm + dxNorm).coerceIn(0.01f, (1f - annot.widthNorm).coerceAtLeast(0.02f)),
                             yNorm = (annot.yNorm + dyNorm).coerceIn(0.01f, (1f - annot.heightNorm).coerceAtLeast(0.02f))
                         )
+                        is PdfEditAnnotation.Hyperlink -> {
+                            val w = annot.rightNorm - annot.leftNorm
+                            val h = annot.bottomNorm - annot.topNorm
+                            val nl = (annot.leftNorm + dxNorm).coerceIn(0.02f, 0.98f - w)
+                            val nt = (annot.topNorm + dyNorm).coerceIn(0.02f, 0.98f - h)
+                            annot.copy(leftNorm = nl, topNorm = nt, rightNorm = nl + w, bottomNorm = nt + h)
+                        }
                         is PdfEditAnnotation.ImageStamp -> {
                             val w = annot.rightNorm - annot.leftNorm
                             val h = annot.bottomNorm - annot.topNorm
@@ -882,6 +929,13 @@ fun selectTool(tool: PdfAnnotationTool) {
                 id = UUID.randomUUID().toString(),
                 xNorm = (sel.xNorm + 0.04f).coerceAtMost(0.85f),
                 yNorm = (sel.yNorm + 0.04f).coerceAtMost(0.90f)
+            )
+            is PdfEditAnnotation.Hyperlink -> sel.copy(
+                id = UUID.randomUUID().toString(),
+                leftNorm = (sel.leftNorm + 0.04f).coerceAtMost(0.88f),
+                topNorm = (sel.topNorm + 0.04f).coerceAtMost(0.90f),
+                rightNorm = (sel.rightNorm + 0.04f).coerceAtMost(0.96f),
+                bottomNorm = (sel.bottomNorm + 0.04f).coerceAtMost(0.96f)
             )
             is PdfEditAnnotation.ImageStamp -> sel.copy(
                 id = UUID.randomUUID().toString(),
@@ -1106,6 +1160,42 @@ fun selectTool(tool: PdfAnnotationTool) {
         }
     }
 
+    fun showInsertLinkSheet(show: Boolean) = _uiState.update { it.copy(showInsertLinkSheet = show) }
+
+    fun insertHyperlinkToPage(
+        url: String,
+        targetPageIndex: Int,
+        displayText: String,
+        linkStyle: Int
+    ) {
+        val page = _uiState.value.currentPage
+        val cleanUrl = url.trim()
+        val label = displayText.trim().ifBlank {
+            if (targetPageIndex >= 0) "Go to Page ${targetPageIndex + 1}" else cleanUrl
+        }
+        val item = PdfEditAnnotation.Hyperlink(
+            pageIndex = page,
+            colorArgb = 0xFF2563EB.toInt(),
+            leftNorm = 0.25f,
+            topNorm = 0.45f,
+            rightNorm = 0.75f,
+            bottomNorm = 0.51f,
+            url = cleanUrl,
+            targetPageIndex = targetPageIndex,
+            displayText = label,
+            linkStyle = linkStyle
+        )
+        pushUndo()
+        _uiState.update { st ->
+            st.copy(
+                annotations = st.annotations + item,
+                selectedAnnotationId = item.id,
+                showInsertLinkSheet = false,
+                statusMessage = "Link inserted — drag to position"
+            )
+        }
+    }
+
     fun insertTodayDateStamp() {
         val dateStr = SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date())
         val annot = PdfEditAnnotation.FreeText(
@@ -1213,7 +1303,9 @@ fun selectTool(tool: PdfAnnotationTool) {
 
     fun closePagesOrganizer() {
         clearOrganizerThumbs()
-        _uiState.update { it.copy(showPagesOrganizerSheet = false, organizerThumbs = emptyList()) }
+        _uiState.update { it.copy(showPagesOrganizerSheet = false,
+                    mergeQueue = emptyList(),
+                    showMergeTray = false, organizerThumbs = emptyList()) }
     }
 
     private fun clearOrganizerThumbs() {
@@ -1229,10 +1321,26 @@ fun selectTool(tool: PdfAnnotationTool) {
         _uiState.update { it.copy(organizerThumbs = list) }
     }
 
-    fun rotateOrganizerThumb(id: String) {
+    fun moveOrganizerThumbTo(fromIndex: Int, toIndex: Int) {
+        val list = _uiState.value.organizerThumbs.toMutableList()
+        if (fromIndex !in list.indices) return
+        val safeTo = toIndex.coerceIn(0, list.lastIndex)
+        if (fromIndex == safeTo) return
+        val item = list.removeAt(fromIndex)
+        list.add(safeTo, item)
+        _uiState.update { it.copy(organizerThumbs = list, statusMessage = "Moved page ${fromIndex + 1} to position ${safeTo + 1}") }
+    }
+
+    fun reverseOrganizerThumbs() {
+        val list = _uiState.value.organizerThumbs
+        if (list.size <= 1) return
+        _uiState.update { it.copy(organizerThumbs = list.reversed(), statusMessage = "Page order reversed") }
+    }
+
+    fun rotateOrganizerThumb(id: String, deltaDeg: Int = 90) {
         _uiState.update { st ->
             st.copy(organizerThumbs = st.organizerThumbs.map {
-                if (it.id == id) it.copy(extraRotationDeg = (it.extraRotationDeg + 90) % 360) else it
+                if (it.id == id) it.copy(extraRotationDeg = ((it.extraRotationDeg + deltaDeg) % 360 + 360) % 360) else it
             })
         }
     }
@@ -1243,6 +1351,72 @@ fun selectTool(tool: PdfAnnotationTool) {
         val src = list[index]
         list.add(index + 1, src.copy(id = UUID.randomUUID().toString(), bitmap = src.bitmap.copy(Bitmap.Config.ARGB_8888, false)))
         _uiState.update { it.copy(organizerThumbs = list) }
+    }
+
+    fun insertBlankPageInOrganizer(afterIndex: Int) {
+        val list = _uiState.value.organizerThumbs.toMutableList()
+        val insertIdx = (afterIndex + 1).coerceIn(0, list.size)
+        val blankBmp = Bitmap.createBitmap(220, 311, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.WHITE)
+        }
+        list.add(
+            insertIdx,
+            EditorPageThumb(
+                sourcePageIndex = -1,
+                bitmap = blankBmp,
+                isBlankInsert = true
+            )
+        )
+        _uiState.update { it.copy(organizerThumbs = list, statusMessage = "Inserted blank page at #${insertIdx + 1}") }
+    }
+
+    private var pendingReplaceOrganizerId: String? = null
+
+    fun markOrganizerPageForReplace(thumbId: String) {
+        pendingReplaceOrganizerId = thumbId
+    }
+
+    fun replaceOrganizerThumbWithPdfUri(pdfUri: Uri) {
+        val targetId = pendingReplaceOrganizerId ?: return
+        pendingReplaceOrganizerId = null
+        viewModelScope.launch {
+            val res = withContext(ioDispatcher) {
+                runCatching {
+                    val dir = File(context.cacheDir, "org_replace").apply { mkdirs() }
+                    val dest = File(dir, "rep_${System.currentTimeMillis()}.pdf")
+                    context.contentResolver.openInputStream(pdfUri)?.use { input ->
+                        FileOutputStream(dest).use { out -> input.copyTo(out, 64 * 1024) }
+                    } ?: return@runCatching null
+                    val thumbs = toolsEngine.renderPageThumbnails(dest.absolutePath, maxWidthPx = 220).getOrNull()
+                    val firstBmp = thumbs?.firstOrNull() ?: return@runCatching null
+                    thumbs.drop(1).forEach { runCatching { if (!it.isRecycled) it.recycle() } }
+                    dest.absolutePath to firstBmp
+                }.getOrNull()
+            }
+            if (res == null) {
+                _uiState.update { it.copy(errorMessage = "Could not load replacement PDF page.") }
+                return@launch
+            }
+            val (repPath, repBmp) = res
+            _uiState.update { st ->
+                st.copy(
+                    organizerThumbs = st.organizerThumbs.map {
+                        if (it.id == targetId) {
+                            runCatching { if (!it.bitmap.isRecycled) it.bitmap.recycle() }
+                            it.copy(
+                                sourcePageIndex = -1,
+                                extraRotationDeg = 0,
+                                bitmap = repBmp,
+                                isBlankInsert = false,
+                                replacementPdfPath = repPath,
+                                replacementPageIndex = 0
+                            )
+                        } else it
+                    },
+                    statusMessage = "Page replaced"
+                )
+            }
+        }
     }
 
     fun deleteOrganizerThumb(id: String) {
@@ -1258,7 +1432,15 @@ fun selectTool(tool: PdfAnnotationTool) {
 
     fun applyPagesOrganizerToDraft() {
         val draft = workingDraftFile ?: return
-        val specs = _uiState.value.organizerThumbs.map { OrganizerPageSpec(it.sourcePageIndex, it.extraRotationDeg) }
+        val specs = _uiState.value.organizerThumbs.map {
+            OrganizerPageSpec(
+                sourcePageIndex = it.sourcePageIndex,
+                extraRotationDeg = it.extraRotationDeg,
+                isBlankInsert = it.isBlankInsert,
+                replacementPdfPath = it.replacementPdfPath,
+                replacementPageIndex = it.replacementPageIndex
+            )
+        }
         if (specs.isEmpty()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Updating draft pages...", showPagesOrganizerSheet = false) }
@@ -1276,51 +1458,281 @@ fun selectTool(tool: PdfAnnotationTool) {
         }
     }
 
-    fun appendBlankPageToDraft() {
+    private var pendingAddPageInsertIndex: Int = 0
+
+    fun showAddPageSheet(show: Boolean) {
+        _uiState.update { it.copy(showAddPageSheet = show) }
+    }
+
+    fun prepareAddPageFromSourceAt(insertAtIndex: Int) {
+        pendingAddPageInsertIndex = insertAtIndex.coerceIn(0, _uiState.value.pageCount)
+    }
+
+    fun insertCustomPagesToDraft(
+        style: BlankPageStyle,
+        pageSize: BlankPageSize,
+        landscape: Boolean,
+        count: Int,
+        insertAtIndex: Int
+    ) {
         val draft = workingDraftFile ?: return
+        val total = _uiState.value.pageCount.coerceAtLeast(1)
+        val safePos = insertAtIndex.coerceIn(0, total)
+        val safeCount = count.coerceIn(1, 10)
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Adding blank page...", showPagesOrganizerSheet = false) }
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Adding page(s)...", showAddPageSheet = false) }
             flushPendingAnnotationsIntoDraft()
-            val blankTmp = File(context.cacheDir, "blank_add_${System.currentTimeMillis()}.pdf")
-            val mergedTmp = File(context.cacheDir, "merged_add_${System.currentTimeMillis()}.pdf")
+            val newPagesTmp = File(context.cacheDir, "add_pages_${System.currentTimeMillis()}.pdf")
+            val outTmp = File(context.cacheDir, "add_out_${System.currentTimeMillis()}.pdf")
             try {
-                toolsEngine.createBlankPdf(blankTmp.absolutePath, 1, BlankPageStyle.BLANK).getOrThrow()
-                val res = toolsEngine.mergePdfs(listOf(draft.absolutePath, blankTmp.absolutePath), mergedTmp.absolutePath)
-                if (res.isSuccess && mergedTmp.exists()) {
-                    withContext(ioDispatcher) { mergedTmp.copyTo(draft, overwrite = true) }
-                    reloadWorkingDraftAndSyncRecent(_uiState.value.pageCount, "Blank page added")
+                toolsEngine.createBlankPdf(
+                    outputPath = newPagesTmp.absolutePath,
+                    pageCount = safeCount,
+                    style = style,
+                    pageSize = pageSize,
+                    landscape = landscape
+                ).getOrThrow()
+                val specs = buildInsertSpecs(total, safePos, newPagesTmp.absolutePath, safeCount)
+                val res = toolsEngine.organizePages(draft.absolutePath, specs, outTmp.absolutePath, password = activePassword)
+                if (res.isSuccess && outTmp.exists()) {
+                    withContext(ioDispatcher) { outTmp.copyTo(draft, overwrite = true) }
+                    reloadWorkingDraftAndSyncRecent(safePos, "Added $safeCount ${style.label} page(s) at #${safePos + 1}")
                 } else {
-                    _uiState.update { it.copy(isBusyTool = false, errorMessage = "Could not add blank page.") }
+                    _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Could not add pages.") }
                 }
             } catch (t: Throwable) {
-                _uiState.update { it.copy(isBusyTool = false, errorMessage = t.localizedMessage ?: "Failed to add page.") }
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = t.localizedMessage ?: "Failed to add pages.") }
             } finally {
-                runCatching { blankTmp.delete() }
-                runCatching { mergedTmp.delete() }
+                runCatching { newPagesTmp.delete() }
+                runCatching { outTmp.delete() }
             }
         }
     }
 
+    fun insertImagePageAtPendingPosition(imageUri: Uri) {
+        val draft = workingDraftFile ?: return
+        val total = _uiState.value.pageCount.coerceAtLeast(1)
+        val safePos = pendingAddPageInsertIndex.coerceIn(0, total)
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Creating PDF page from image...", showAddPageSheet = false) }
+            flushPendingAnnotationsIntoDraft()
+            val imgPdfTmp = File(context.cacheDir, "img_page_${System.currentTimeMillis()}.pdf")
+            val outTmp = File(context.cacheDir, "img_out_${System.currentTimeMillis()}.pdf")
+            try {
+                val created = withContext(ioDispatcher) {
+                    runCatching {
+                        context.contentResolver.openInputStream(imageUri)?.use { input ->
+                            val bmp = BitmapFactory.decodeStream(input) ?: return@runCatching false
+                            try {
+                                val pdfDoc = android.graphics.pdf.PdfDocument()
+                                val w = bmp.width.coerceIn(300, 1800)
+                                val h = (bmp.height * (w.toFloat() / bmp.width.coerceAtLeast(1))).toInt().coerceIn(300, 2600)
+                                val page = pdfDoc.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(w, h, 1).create())
+                                page.canvas.drawColor(Color.WHITE)
+                                page.canvas.drawBitmap(bmp, null, android.graphics.Rect(0, 0, w, h), null)
+                                pdfDoc.finishPage(page)
+                                FileOutputStream(imgPdfTmp).use { out -> pdfDoc.writeTo(out) }
+                                pdfDoc.close()
+                                true
+                            } finally {
+                                bmp.recycle()
+                            }
+                        } ?: false
+                    }.getOrDefault(false)
+                }
+                if (!created || !imgPdfTmp.exists()) {
+                    _uiState.update { it.copy(isBusyTool = false, errorMessage = "Could not load selected image.") }
+                    return@launch
+                }
+                val specs = buildInsertSpecs(total, safePos, imgPdfTmp.absolutePath, 1)
+                val res = toolsEngine.organizePages(draft.absolutePath, specs, outTmp.absolutePath, password = activePassword)
+                if (res.isSuccess && outTmp.exists()) {
+                    withContext(ioDispatcher) { outTmp.copyTo(draft, overwrite = true) }
+                    reloadWorkingDraftAndSyncRecent(safePos, "Image page added at #${safePos + 1}")
+                } else {
+                    _uiState.update { it.copy(isBusyTool = false, errorMessage = "Could not insert image page.") }
+                }
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = t.localizedMessage ?: "Failed to insert image page.") }
+            } finally {
+                runCatching { imgPdfTmp.delete() }
+                runCatching { outTmp.delete() }
+            }
+        }
+    }
+
+    fun insertPdfPagesAtPendingPosition(pdfUri: Uri) {
+        val draft = workingDraftFile ?: return
+        val total = _uiState.value.pageCount.coerceAtLeast(1)
+        val safePos = pendingAddPageInsertIndex.coerceIn(0, total)
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Inserting PDF pages...", showAddPageSheet = false) }
+            flushPendingAnnotationsIntoDraft()
+            val extTmp = File(context.cacheDir, "ext_add_${System.currentTimeMillis()}.pdf")
+            val outTmp = File(context.cacheDir, "ext_out_${System.currentTimeMillis()}.pdf")
+            try {
+                val extPages = withContext(ioDispatcher) {
+                    context.contentResolver.openInputStream(pdfUri)?.use { input ->
+                        FileOutputStream(extTmp).use { out -> input.copyTo(out, 64 * 1024) }
+                    }
+                    when (val openRes = pdfEngine.openDocument(extTmp.absolutePath)) {
+                        is PdfOpenResult.Opened -> {
+                            val cnt = openRes.metadata.pageCount
+                            runCatching { openRes.handle.close() }
+                            cnt
+                        }
+                        else -> 0
+                    }
+                }
+                if (extPages <= 0) {
+                    _uiState.update { it.copy(isBusyTool = false, errorMessage = "Selected PDF could not be opened.") }
+                    return@launch
+                }
+                val specs = buildInsertSpecs(total, safePos, extTmp.absolutePath, extPages)
+                val res = toolsEngine.organizePages(draft.absolutePath, specs, outTmp.absolutePath, password = activePassword)
+                if (res.isSuccess && outTmp.exists()) {
+                    withContext(ioDispatcher) { outTmp.copyTo(draft, overwrite = true) }
+                    reloadWorkingDraftAndSyncRecent(safePos, "Inserted $extPages page(s) at #${safePos + 1}")
+                } else {
+                    _uiState.update { it.copy(isBusyTool = false, errorMessage = "Could not insert PDF pages.") }
+                }
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = t.localizedMessage ?: "Failed to insert PDF.") }
+            } finally {
+                runCatching { extTmp.delete() }
+                runCatching { outTmp.delete() }
+            }
+        }
+    }
+
+    private fun buildInsertSpecs(
+        existingTotal: Int,
+        insertAt: Int,
+        newPdfPath: String,
+        newPageCount: Int
+    ): List<OrganizerPageSpec> {
+        val specs = mutableListOf<OrganizerPageSpec>()
+        for (i in 0 until insertAt) {
+            specs.add(OrganizerPageSpec(sourcePageIndex = i))
+        }
+        for (j in 0 until newPageCount) {
+            specs.add(OrganizerPageSpec(sourcePageIndex = -1, replacementPdfPath = newPdfPath, replacementPageIndex = j))
+        }
+        for (i in insertAt until existingTotal) {
+            specs.add(OrganizerPageSpec(sourcePageIndex = i))
+        }
+        return specs
+    }
+
     // ---- In-Place Merge Another PDF into Current Draft ----
+    fun toggleMergeTray() {
+        _uiState.update { it.copy(showMergeTray = !it.showMergeTray) }
+    }
+
+    fun closeMergeTray() {
+        _uiState.update { it.copy(showMergeTray = false) }
+    }
+
     fun mergeExternalPdfIntoDraft(otherPdfUri: Uri) {
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Merging PDF into workspace...") }
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Adding PDF to merge queue...") }
             flushPendingAnnotationsIntoDraft()
-            val otherFile = runCatching { storageRepository.materializeReadOnlyCopy(otherPdfUri) }.getOrNull()
-            if (otherFile == null) {
+            val mergeDir = File(context.cacheDir, "merge_queue").apply { mkdirs() }
+
+            // Seed queue with current draft as item #1 on first merge
+            var currentQueue = _uiState.value.mergeQueue
+            if (currentQueue.isEmpty()) {
+                val baseCopy = File(mergeDir, "base_${System.currentTimeMillis()}.pdf")
+                val baseMeta = withContext(ioDispatcher) {
+                    draft.copyTo(baseCopy, overwrite = true)
+                    val thumbs = toolsEngine.renderPageThumbnails(baseCopy.absolutePath, maxWidthPx = 120).getOrNull()
+                    val first = thumbs?.firstOrNull()
+                    thumbs?.drop(1)?.forEach { runCatching { if (!it.isRecycled) it.recycle() } }
+                    val cnt = thumbs?.size ?: _uiState.value.pageCount
+                    cnt to first
+                }
+                currentQueue = listOf(
+                    MergeQueueItem(
+                        title = _uiState.value.documentTitle.ifBlank { "Current PDF" },
+                        filePath = baseCopy.absolutePath,
+                        pageCount = baseMeta.first,
+                        thumbnail = baseMeta.second,
+                        isOriginalDraft = true
+                    )
+                )
+            }
+
+            // Materialize newly picked PDF and extract thumbnail + title
+            val otherItem = withContext(ioDispatcher) {
+                runCatching {
+                    val srcMeta = runCatching { storageRepository.getDisplayMetadata(otherPdfUri) }.getOrNull()
+                    val copied = File(mergeDir, "ext_${System.currentTimeMillis()}.pdf")
+                    context.contentResolver.openInputStream(otherPdfUri)?.use { input ->
+                        FileOutputStream(copied).use { out -> input.copyTo(out, 64 * 1024) }
+                    } ?: return@runCatching null
+                    val thumbs = toolsEngine.renderPageThumbnails(copied.absolutePath, maxWidthPx = 120).getOrNull()
+                    val first = thumbs?.firstOrNull()
+                    thumbs?.drop(1)?.forEach { runCatching { if (!it.isRecycled) it.recycle() } }
+                    val cnt = thumbs?.size ?: 0
+                    if (cnt <= 0) return@runCatching null
+                    MergeQueueItem(
+                        title = srcMeta?.displayName?.ifBlank { "PDF ${currentQueue.size + 1}" } ?: "PDF ${currentQueue.size + 1}",
+                        filePath = copied.absolutePath,
+                        pageCount = cnt,
+                        thumbnail = first,
+                        isOriginalDraft = false
+                    )
+                }.getOrNull()
+            }
+
+            if (otherItem == null) {
                 _uiState.update { it.copy(isBusyTool = false, errorMessage = "Could not read selected PDF.") }
                 return@launch
             }
-            val tmp = File(context.cacheDir, "merge_in_${System.currentTimeMillis()}.pdf")
-            val res = toolsEngine.mergePdfs(listOf(draft.absolutePath, otherFile.absolutePath), tmp.absolutePath)
-            if (res.isSuccess && tmp.exists()) {
-                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
-                reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "Merged PDF into draft (${res.getOrNull()?.pageCount ?: 0} pages)")
-            } else {
-                runCatching { tmp.delete() }
-                _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Merge failed.") }
-            }
+
+            val updatedQueue = currentQueue + otherItem
+            _uiState.update { it.copy(mergeQueue = updatedQueue, showMergeTray = true) }
+            applyMergeQueueList(updatedQueue, "Merged ${updatedQueue.size} PDFs")
+        }
+    }
+
+    fun moveMergeQueueItem(fromIndex: Int, toIndex: Int) {
+        val list = _uiState.value.mergeQueue.toMutableList()
+        if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return
+        val item = list.removeAt(fromIndex)
+        list.add(toIndex, item)
+        _uiState.update { it.copy(mergeQueue = list, isBusyTool = true, busyMessage = "Reordering merged PDFs...") }
+        viewModelScope.launch {
+            applyMergeQueueList(list, "Reordered: ${item.title} moved to #${toIndex + 1}")
+        }
+    }
+
+    fun removeMergeQueueItem(id: String) {
+        val list = _uiState.value.mergeQueue
+        if (list.size <= 1) {
+            _uiState.update { it.copy(errorMessage = "Keep at least 1 PDF.") }
+            return
+        }
+        val removed = list.firstOrNull { it.id == id }
+        val updated = list.filterNot { it.id == id }
+        removed?.thumbnail?.let { runCatching { if (!it.isRecycled) it.recycle() } }
+        _uiState.update { it.copy(mergeQueue = updated, isBusyTool = true, busyMessage = "Updating merged PDF...") }
+        viewModelScope.launch {
+            applyMergeQueueList(updated, "Removed ${removed?.title ?: "PDF"}")
+        }
+    }
+
+    private suspend fun applyMergeQueueList(queue: List<MergeQueueItem>, toast: String) {
+        val draft = workingDraftFile ?: return
+        val tmp = File(context.cacheDir, "merge_in_${System.currentTimeMillis()}.pdf")
+        val res = toolsEngine.mergePdfs(queue.map { it.filePath }, tmp.absolutePath)
+        if (res.isSuccess && tmp.exists()) {
+            withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+            reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "$toast (${res.getOrNull()?.pageCount ?: 0} pages)")
+        } else {
+            runCatching { tmp.delete() }
+            _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Merge failed.") }
         }
     }
 
@@ -1328,51 +1740,190 @@ fun selectTool(tool: PdfAnnotationTool) {
     fun insertImageOntoCurrentPage(imageUri: Uri) {
         viewModelScope.launch {
             val imgDir = File(context.cacheDir, "editor_images").apply { mkdirs() }
-            val imgFile = File(imgDir, "img_${System.currentTimeMillis()}.jpg")
-            val bmp = withContext(ioDispatcher) {
-                val copied = runCatching {
+            val imgFile = File(imgDir, "img_${System.currentTimeMillis()}.png")
+            val previewBmp = withContext(ioDispatcher) {
+                runCatching {
                     context.contentResolver.openInputStream(imageUri)?.use { input ->
-                        FileOutputStream(imgFile).use { out -> input.copyTo(out, 64 * 1024) }
-                        true
-                    } ?: false
-                }.getOrDefault(false)
-                if (!copied || !imgFile.exists()) return@withContext null
-                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
-                android.graphics.BitmapFactory.decodeFile(imgFile.absolutePath, opts)
-                    ?: android.graphics.BitmapFactory.decodeFile(imgFile.absolutePath)
+                        val decoded = BitmapFactory.decodeStream(input) ?: return@runCatching null
+                        try {
+                            FileOutputStream(imgFile).use { out -> decoded.compress(Bitmap.CompressFormat.PNG, 95, out) }
+                        } finally {
+                            decoded.recycle()
+                        }
+                    } ?: return@runCatching null
+                    decodeCropPreviewBitmap(imgFile.absolutePath)
+                }.getOrNull()
             }
-            if (bmp == null) {
+            if (previewBmp == null || !imgFile.exists()) {
                 _uiState.update { it.copy(errorMessage = "Could not load selected image.") }
                 return@launch
             }
-            val aspect = bmp.width.toFloat() / kotlin.math.max(1, bmp.height).toFloat()
-            val wNorm = 0.42f
-            val hNorm = (wNorm / aspect * 0.72f).coerceIn(0.12f, 0.55f)
-            val l = (0.5f - wNorm / 2f).coerceIn(0.05f, 0.95f - wNorm)
-            val t = (0.45f - hNorm / 2f).coerceIn(0.05f, 0.95f - hNorm)
-            val stamp = PdfEditAnnotation.ImageStamp(
-                pageIndex = _uiState.value.currentPage,
-                imagePath = imgFile.absolutePath,
-                leftNorm = l,
-                topNorm = t,
-                rightNorm = l + wNorm,
-                bottomNorm = t + hNorm
-            )
-            _uiState.update { it.copy(imageBitmaps = it.imageBitmaps + (imgFile.absolutePath to bmp)) }
-            commitAnnotationList(_uiState.value.annotations + stamp)
             _uiState.update {
                 it.copy(
-                    selectedAnnotationId = stamp.id,
-                    statusMessage = "Drag image to move • Drag corner handle to resize"
+                    pendingImageCrop = PendingImageCrop(
+                        sourceFilePath = imgFile.absolutePath,
+                        previewBitmap = previewBmp,
+                        target = ImageCropTarget.INSERT_NEW
+                    )
                 )
             }
         }
     }
 
+    fun openCropForSelectedImage() {
+        val sel = _uiState.value.selectedAnnotation as? PdfEditAnnotation.ImageStamp ?: return
+        viewModelScope.launch {
+            val previewBmp = withContext(ioDispatcher) { decodeCropPreviewBitmap(sel.imagePath) }
+            if (previewBmp == null) {
+                _uiState.update { it.copy(errorMessage = "Could not open image for cropping.") }
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    pendingImageCrop = PendingImageCrop(
+                        sourceFilePath = sel.imagePath,
+                        previewBitmap = previewBmp,
+                        target = ImageCropTarget.CROP_EXISTING_LAYER,
+                        targetAnnotationId = sel.id
+                    )
+                )
+            }
+        }
+    }
+
+    fun dismissPendingImageCrop() {
+        _uiState.update { it.copy(pendingImageCrop = null) }
+    }
+
+    fun applyPendingImageCrop(leftNorm: Float, topNorm: Float, rightNorm: Float, bottomNorm: Float) {
+        val pending = _uiState.value.pendingImageCrop ?: return
+        val lN = leftNorm.coerceIn(0f, 0.96f)
+        val tN = topNorm.coerceIn(0f, 0.96f)
+        val rN = rightNorm.coerceIn(lN + 0.03f, 1f)
+        val bN = bottomNorm.coerceIn(tN + 0.03f, 1f)
+        viewModelScope.launch {
+            val resultPair = withContext(ioDispatcher) {
+                runCatching {
+                    val full = BitmapFactory.decodeFile(pending.sourceFilePath) ?: return@runCatching null
+                    val croppedFile: File
+                    val displayBmp: Bitmap
+                    try {
+                        val isFullFrame = lN <= 0.005f && tN <= 0.005f && rN >= 0.995f && bN >= 0.995f
+                        val dir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+                        croppedFile = File(dir, "crop_${System.currentTimeMillis()}.png")
+                        if (isFullFrame) {
+                            FileOutputStream(croppedFile).use { out -> full.compress(Bitmap.CompressFormat.PNG, 95, out) }
+                        } else {
+                            val x = (lN * full.width).toInt().coerceIn(0, (full.width - 2).coerceAtLeast(0))
+                            val y = (tN * full.height).toInt().coerceIn(0, (full.height - 2).coerceAtLeast(0))
+                            val cw = ((rN - lN) * full.width).toInt().coerceIn(2, (full.width - x).coerceAtLeast(1))
+                            val ch = ((bN - tN) * full.height).toInt().coerceIn(2, (full.height - y).coerceAtLeast(1))
+                            val cropped = Bitmap.createBitmap(full, x, y, cw, ch)
+                            try {
+                                FileOutputStream(croppedFile).use { out -> cropped.compress(Bitmap.CompressFormat.PNG, 95, out) }
+                            } finally {
+                                if (cropped !== full) cropped.recycle()
+                            }
+                        }
+                    } finally {
+                        full.recycle()
+                    }
+                    displayBmp = BitmapFactory.decodeFile(croppedFile.absolutePath) ?: return@runCatching null
+                    croppedFile.absolutePath to displayBmp
+                }.getOrNull()
+            }
+            if (resultPair == null) {
+                _uiState.update { it.copy(pendingImageCrop = null, errorMessage = "Failed to crop image.") }
+                return@launch
+            }
+            val (croppedPath, displayBmp) = resultPair
+            _uiState.update {
+                it.copy(
+                    pendingImageCrop = null,
+                    imageBitmaps = it.imageBitmaps + (croppedPath to displayBmp)
+                )
+            }
+            when (pending.target) {
+                ImageCropTarget.INSERT_NEW -> {
+                    val aspect = displayBmp.width.toFloat() / kotlin.math.max(1, displayBmp.height).toFloat()
+                    val wNorm = 0.42f
+                    val hNorm = (wNorm / aspect * 0.72f).coerceIn(0.08f, 0.65f)
+                    val l = (0.5f - wNorm / 2f).coerceIn(0.05f, 0.95f - wNorm)
+                    val t = (0.45f - hNorm / 2f).coerceIn(0.05f, 0.95f - hNorm)
+                    val stamp = PdfEditAnnotation.ImageStamp(
+                        pageIndex = _uiState.value.currentPage,
+                        imagePath = croppedPath,
+                        leftNorm = l,
+                        topNorm = t,
+                        rightNorm = l + wNorm,
+                        bottomNorm = t + hNorm
+                    )
+                    commitAnnotationList(_uiState.value.annotations + stamp)
+                    _uiState.update {
+                        it.copy(
+                            selectedAnnotationId = stamp.id,
+                            statusMessage = "Image inserted — drag to move or resize"
+                        )
+                    }
+                }
+                ImageCropTarget.REPLACE_SELECTED -> {
+                    val targetId = pending.targetAnnotationId ?: _uiState.value.selectedAnnotationId
+                    val updated = _uiState.value.annotations.map { annot ->
+                        if (annot.id == targetId && annot is PdfEditAnnotation.ImageStamp) {
+                            annot.copy(imagePath = croppedPath)
+                        } else annot
+                    }
+                    commitAnnotationList(updated)
+                    _uiState.update { it.copy(statusMessage = "Image cropped & replaced") }
+                }
+                ImageCropTarget.CROP_EXISTING_LAYER -> {
+                    val targetId = pending.targetAnnotationId ?: _uiState.value.selectedAnnotationId
+                    val updated = _uiState.value.annotations.map { annot ->
+                        if (annot.id == targetId && annot is PdfEditAnnotation.ImageStamp) {
+                            val oldW = (annot.rightNorm - annot.leftNorm).coerceAtLeast(0.04f)
+                            val oldH = (annot.bottomNorm - annot.topNorm).coerceAtLeast(0.04f)
+                            val newL = (annot.leftNorm + lN * oldW).coerceIn(0.02f, 0.94f)
+                            val newT = (annot.topNorm + tN * oldH).coerceIn(0.02f, 0.94f)
+                            val newR = (annot.leftNorm + rN * oldW).coerceIn(newL + 0.04f, 0.98f)
+                            val newB = (annot.topNorm + bN * oldH).coerceIn(newT + 0.04f, 0.98f)
+                            annot.copy(
+                                imagePath = croppedPath,
+                                leftNorm = newL,
+                                topNorm = newT,
+                                rightNorm = newR,
+                                bottomNorm = newB
+                            )
+                        } else annot
+                    }
+                    commitAnnotationList(updated)
+                    _uiState.update { it.copy(statusMessage = "Image cropped") }
+                }
+            }
+        }
+    }
+
+    private fun decodeCropPreviewBitmap(path: String): Bitmap? {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, boundsOpts)
+        val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+        var sample = 1
+        while (maxDim / sample > 1440) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeFile(path, opts) ?: BitmapFactory.decodeFile(path)
+    }
+
     // ---- In-Place Watermark / Page Numbers / Compress Dialogs ----
     fun showWatermarkDialog(show: Boolean) = _uiState.update { it.copy(showWatermarkDialog = show) }
     fun showPageNumbersDialog(show: Boolean) = _uiState.update { it.copy(showPageNumbersDialog = show) }
-    fun showCompressDialog(show: Boolean) = _uiState.update { it.copy(showCompressDialog = show) }
+    fun showCompressDialog(show: Boolean) = _uiState.update {
+        it.copy(
+            showCompressDialog = show,
+            currentDraftSizeBytes = workingDraftFile?.length() ?: 0L
+        )
+    }
+    fun showConvertSheet(show: Boolean) = _uiState.update { it.copy(showConvertSheet = show) }
 
     fun applyWatermarkInPlace(text: String, colorArgb: Int, alphaPct: Int) {
         val draft = workingDraftFile ?: return
@@ -1391,19 +1942,49 @@ fun selectTool(tool: PdfAnnotationTool) {
         }
     }
 
-    fun applyPageNumbersInPlace(includeNumbers: Boolean, header: String, footer: String) {
+    fun applyPageNumbersInPlace(config: PageNumbersConfig) {
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Stamping page numbers...", showPageNumbersDialog = false) }
             flushPendingAnnotationsIntoDraft()
             val tmp = File(context.cacheDir, "pn_${System.currentTimeMillis()}.pdf")
-            val res = toolsEngine.addPageNumbersAndHeaderFooter(draft.absolutePath, tmp.absolutePath, includeNumbers, header, footer)
+            val res = toolsEngine.addPageNumbersAndHeaderFooter(draft.absolutePath, tmp.absolutePath, config)
             if (res.isSuccess && tmp.exists()) {
                 withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
-                reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "Page numbers / header applied")
+                reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "Page numbers & header/footer applied")
             } else {
                 runCatching { tmp.delete() }
                 _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Failed.") }
+            }
+        }
+    }
+
+    fun applyTargetSizeCompressInPlace(targetKb: Long) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            val beforeKb = (draft.length() / 1024L).coerceAtLeast(1L)
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Compressing toward ${targetKb} KB...", showCompressDialog = false) }
+            flushPendingAnnotationsIntoDraft()
+            val tmp = File(context.cacheDir, "cmpt_${System.currentTimeMillis()}.pdf")
+            val res = toolsEngine.compressToTargetSize(
+                sourcePath = draft.absolutePath,
+                targetBytes = targetKb * 1024L,
+                outputPath = tmp.absolutePath,
+                password = activePassword
+            ) { msg ->
+                _uiState.update { it.copy(busyMessage = msg) }
+            }
+            val summary = res.getOrNull()
+            if (summary != null && tmp.exists()) {
+                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                val afterKb = (summary.outputSizeBytes / 1024L).coerceAtLeast(1L)
+                reloadWorkingDraftAndSyncRecent(
+                    _uiState.value.currentPage,
+                    "Compressed: ${beforeKb} KB -> ${afterKb} KB"
+                )
+            } else {
+                runCatching { tmp.delete() }
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Compression failed.") }
             }
         }
     }
@@ -1431,22 +2012,103 @@ fun selectTool(tool: PdfAnnotationTool) {
     // ---- In-Place Split / Extract Pages (updates live draft!) ----
     fun showSplitDialog(show: Boolean) = _uiState.update { it.copy(showSplitDialog = show) }
 
-    fun applySplitInPlace(rangeSpec: String) {
+    fun applySplitExtract(rangeSpec: String, shareInsteadOfReplace: Boolean = false) {
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Extracting pages...", showSplitDialog = false) }
             flushPendingAnnotationsIntoDraft()
-            val tmp = File(context.cacheDir, "split_${System.currentTimeMillis()}.pdf")
+            val safeTitle = _uiState.value.documentTitle.removeSuffix(".pdf")
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .ifBlank { "Document" }
+            val tmp = File(context.cacheDir, if (shareInsteadOfReplace) "${safeTitle}_extracted.pdf" else "split_${System.currentTimeMillis()}.pdf")
             val res = toolsEngine.extractPages(draft.absolutePath, rangeSpec, tmp.absolutePath)
             if (res.isSuccess && tmp.exists()) {
-                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
-                reloadWorkingDraftAndSyncRecent(0, "Extracted ${res.getOrNull()?.pageCount ?: 0} page(s) into draft")
+                val extractedCount = res.getOrNull()?.pageCount ?: 0
+                if (shareInsteadOfReplace) {
+                    _uiState.update {
+                        it.copy(
+                            isBusyTool = false,
+                            pendingShareFilePath = tmp.absolutePath,
+                            statusMessage = "Extracted $extractedCount page(s) ready to share/save"
+                        )
+                    }
+                } else {
+                    withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                    reloadWorkingDraftAndSyncRecent(0, "Extracted $extractedCount page(s) into draft")
+                }
             } else {
                 runCatching { tmp.delete() }
                 _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Invalid page range.") }
             }
         }
     }
+
+    fun applySplitRemovePages(rangeSpec: String) {
+        val draft = workingDraftFile ?: return
+        val total = _uiState.value.pageCount.coerceAtLeast(1)
+        val removeIndices = PdfPageRangeParser.parse(rangeSpec, total).getOrElse { err ->
+            _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Invalid page range.") }
+            return
+        }.toSet()
+        val keepOneBased = (1..total).filter { (it - 1) !in removeIndices }
+        if (keepOneBased.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Keep at least 1 page in the document.") }
+            return
+        }
+        val keepSpec = keepOneBased.joinToString(",")
+        applySplitExtract(keepSpec, shareInsteadOfReplace = false)
+    }
+
+    fun applySplitIntoParts(everyNPages: Int?, splitAtPageOneBased: Int?) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Splitting PDF into parts...", showSplitDialog = false) }
+            flushPendingAnnotationsIntoDraft()
+            val safeTitle = _uiState.value.documentTitle.removeSuffix(".pdf")
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .ifBlank { "Document" }
+            val tempDir = File(context.cacheDir, "split_parts_${System.currentTimeMillis()}")
+            val res = if (splitAtPageOneBased != null) {
+                toolsEngine.splitPdfAtPage(draft.absolutePath, splitAtPageOneBased, tempDir, safeTitle)
+            } else {
+                toolsEngine.splitPdfIntoChunks(draft.absolutePath, (everyNPages ?: 1).coerceAtLeast(1), tempDir, safeTitle)
+            }
+            val files = res.getOrNull().orEmpty()
+            if (res.isSuccess && files.isNotEmpty()) {
+                val folderName = "AuraPDF_Split_${safeTitle}_${System.currentTimeMillis() / 1000L}"
+                val savedCount = withContext(ioDispatcher) {
+                    var count = 0
+                    for (partFile in files) {
+                        val copied = saveFileToDownloads(partFile, "application/pdf", folderName)
+                        if (copied) count++
+                    }
+                    runCatching { tempDir.deleteRecursively() }
+                    count
+                }
+                _uiState.update {
+                    it.copy(
+                        isBusyTool = false,
+                        statusMessage = if (savedCount > 0) {
+                            "Saved $savedCount split PDF(s) to Downloads/$folderName"
+                        } else {
+                            null
+                        },
+                        errorMessage = if (savedCount == 0) "Could not save split PDFs to Downloads." else null
+                    )
+                }
+            } else {
+                runCatching { tempDir.deleteRecursively() }
+                _uiState.update {
+                    it.copy(
+                        isBusyTool = false,
+                        errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Split failed."
+                    )
+                }
+            }
+        }
+    }
+
+
 
     // ---- In-Place Edit / Strip Metadata ----
     fun openMetadataDialog() {
@@ -1479,12 +2141,15 @@ fun selectTool(tool: PdfAnnotationTool) {
     // ---- In-Place Protect (AES-256) & Unlock ----
     private var pendingProtectUserPwd: String = ""
     private var pendingProtectOwnerPwd: String = ""
+    private var pendingProtectStripMeta: Boolean = false
     fun showProtectDialog(show: Boolean) = _uiState.update { it.copy(showProtectDialog = show) }
     fun showUnlockDialog(show: Boolean) = _uiState.update { it.copy(showUnlockDialog = show) }
+    fun showSanitizeDialog(show: Boolean) = _uiState.update { it.copy(showSanitizeDialog = show) }
 
-    fun prepareProtectExport(userPwd: String, ownerPwd: String) {
+    fun prepareProtectExport(userPwd: String, ownerPwd: String, stripMetadata: Boolean = false) {
         pendingProtectUserPwd = userPwd
         pendingProtectOwnerPwd = ownerPwd
+        pendingProtectStripMeta = stripMetadata
         _uiState.update { it.copy(showProtectDialog = false) }
     }
 
@@ -1493,8 +2158,14 @@ fun selectTool(tool: PdfAnnotationTool) {
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Encrypting PDF (AES-256)...") }
             flushPendingAnnotationsIntoDraft()
+            val tmpInput = if (pendingProtectStripMeta) {
+                val stripped = File(context.cacheDir, "prot_strip_${System.currentTimeMillis()}.pdf")
+                val sRes = toolsEngine.updateMetadata(draft.absolutePath, stripped.absolutePath, "", "", "", "", stripAll = true, password = activePassword)
+                if (sRes.isSuccess && stripped.exists()) stripped else draft
+            } else draft
             val tmp = File(context.cacheDir, "prot_${System.currentTimeMillis()}.pdf")
-            val res = toolsEngine.protectPdf(draft.absolutePath, pendingProtectUserPwd, pendingProtectOwnerPwd, tmp.absolutePath)
+            val res = toolsEngine.protectPdf(tmpInput.absolutePath, pendingProtectUserPwd, pendingProtectOwnerPwd, tmp.absolutePath, existingPassword = activePassword)
+            if (tmpInput != draft) runCatching { tmpInput.delete() }
             if (res.isSuccess && tmp.exists()) {
                 val ok = withContext(ioDispatcher) {
                     context.contentResolver.openOutputStream(destUri)?.use { out ->
@@ -1516,18 +2187,55 @@ fun selectTool(tool: PdfAnnotationTool) {
         }
     }
 
-    fun applyUnlockInPlace(password: String) {
+    fun applyUnlockInPlace(password: String, shareInsteadOfReplace: Boolean = false) {
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Unlocking PDF...", showUnlockDialog = false) }
-            val tmp = File(context.cacheDir, "unlock_${System.currentTimeMillis()}.pdf")
+            val safeTitle = _uiState.value.documentTitle.removeSuffix(".pdf")
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .ifBlank { "Document" }
+            val tmp = File(context.cacheDir, if (shareInsteadOfReplace) "${safeTitle}_unlocked.pdf" else "unlock_${System.currentTimeMillis()}.pdf")
             val res = toolsEngine.unlockPdf(draft.absolutePath, password, tmp.absolutePath)
             if (res.isSuccess && tmp.exists()) {
-                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
-                reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "PDF unlocked in draft")
+                if (shareInsteadOfReplace) {
+                    _uiState.update {
+                        it.copy(
+                            isBusyTool = false,
+                            pendingShareFilePath = tmp.absolutePath,
+                            statusMessage = "Unlocked copy ready to share/save"
+                        )
+                    }
+                } else {
+                    withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                    reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "PDF unlocked in draft")
+                }
             } else {
                 runCatching { tmp.delete() }
                 _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Incorrect password.") }
+            }
+        }
+    }
+
+    fun applySanitizeInPlace(flattenAnnotations: Boolean, flattenForms: Boolean, stripMetadata: Boolean) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Sanitizing & flattening PDF...", showSanitizeDialog = false) }
+            flushPendingAnnotationsIntoDraft()
+            val tmp = File(context.cacheDir, "san_${System.currentTimeMillis()}.pdf")
+            val res = toolsEngine.sanitizeAndFlattenPdf(
+                sourcePath = draft.absolutePath,
+                outputPath = tmp.absolutePath,
+                flattenAnnotations = flattenAnnotations,
+                flattenForms = flattenForms,
+                stripMetadata = stripMetadata,
+                password = activePassword
+            )
+            if (res.isSuccess && tmp.exists()) {
+                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "PDF sanitized & flattened")
+            } else {
+                runCatching { tmp.delete() }
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Sanitize failed.") }
             }
         }
     }
@@ -1634,21 +2342,28 @@ fun selectTool(tool: PdfAnnotationTool) {
         }
     }
 
-    // ---- In-Place PDF to Text & Offline OCR (EN + HI) Sheet ----
-    fun openTextAndOcrSheet(autoRunOcr: Boolean = false) {
+    // ---- In-Place PDF to Text, Per-Page OCR (EN + HI) & Multi-Format Convert ----
+    fun openTextAndOcrSheet(autoRunOcr: Boolean = false, currentPageOnly: Boolean = false) {
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             val langStatus = ocrEngine.checkLanguageAvailability()
             _uiState.update { it.copy(showTextOcrSheet = true, ocrLangStatus = langStatus) }
             if (autoRunOcr) {
-                runOfflineOcrInPlace(_uiState.value.ocrLangCode)
+                runOfflineOcrInPlace(_uiState.value.ocrLangCode, currentPageOnly = currentPageOnly)
             } else {
                 _uiState.update { it.copy(isBusyTool = true, busyMessage = "Extracting selectable text...") }
-                val txt = toolsEngine.extractAllText(draft.absolutePath).getOrDefault("")
+                val perPage = toolsEngine.extractTextPerPage(draft.absolutePath, activePassword).getOrDefault(emptyList())
+                val curIdx = _uiState.value.currentPage.coerceIn(0, (perPage.size - 1).coerceAtLeast(0))
+                val filtered = if (currentPageOnly && perPage.isNotEmpty()) listOf(perPage[curIdx]) else perPage
+                val combined = filtered.mapIndexed { idx, pTxt ->
+                    val pageNum = if (currentPageOnly) curIdx + 1 else idx + 1
+                    "--- Page $pageNum ---\n$pTxt"
+                }.joinToString("\n\n")
                 _uiState.update {
                     it.copy(
                         isBusyTool = false,
-                        extractedTextOutput = txt.ifBlank { "(No selectable text found — tap Run Offline OCR below for scanned pages.)" }
+                        extractedPagesText = perPage,
+                        extractedTextOutput = combined.ifBlank { "(No selectable text found — tap Run Offline OCR below for scanned pages.)" }
                     )
                 }
             }
@@ -1658,21 +2373,40 @@ fun selectTool(tool: PdfAnnotationTool) {
     fun closeTextAndOcrSheet() = _uiState.update { it.copy(showTextOcrSheet = false) }
     fun setOcrLangCode(code: String) = _uiState.update { it.copy(ocrLangCode = code) }
 
-    fun runOfflineOcrInPlace(langCode: String) {
+    fun runOfflineOcrInPlace(langCode: String, currentPageOnly: Boolean = false) {
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
+            val totalPages = _uiState.value.pageCount.coerceAtLeast(1)
+            val curPageIdx = _uiState.value.currentPage.coerceIn(0, totalPages - 1)
             val cached = withContext(ioDispatcher) { ocrResultCache.loadAllPages(draft.absolutePath) }
-            val totalPages = _uiState.value.pageCount
-            if (totalPages > 0 && cached.size >= totalPages) {
-                val combined = (0 until totalPages).joinToString("\n\n") { idx ->
-                    val txt = cached[idx].orEmpty().joinToString(" ") { it.text }.trim()
-                    "--- Page ${idx + 1} ---\n$txt"
+
+            if (!currentPageOnly && totalPages > 0 && cached.size >= totalPages) {
+                val pagesList = (0 until totalPages).map { idx ->
+                    cached[idx].orEmpty().joinToString(" ") { it.text }.trim()
+                }
+                val combined = pagesList.mapIndexed { idx, txt -> "--- Page ${idx + 1} ---\n$txt" }.joinToString("\n\n")
+                _uiState.update {
+                    it.copy(
+                        isBusyTool = false,
+                        extractedPagesText = pagesList,
+                        extractedTextOutput = combined.ifBlank { "(No text detected)" },
+                        statusMessage = "Loaded cached OCR (${totalPages} pages)"
+                    )
+                }
+                return@launch
+            }
+
+            if (currentPageOnly && cached.containsKey(curPageIdx)) {
+                val pageTxt = cached[curPageIdx].orEmpty().joinToString(" ") { it.text }.trim()
+                val existing = MutableList(totalPages) { idx ->
+                    cached[idx].orEmpty().joinToString(" ") { it.text }.trim()
                 }
                 _uiState.update {
                     it.copy(
                         isBusyTool = false,
-                        extractedTextOutput = combined.ifBlank { "(No text detected)" },
-                        statusMessage = "Loaded cached OCR (${totalPages} pages)"
+                        extractedPagesText = existing,
+                        extractedTextOutput = "--- Page ${curPageIdx + 1} ---\n${pageTxt.ifBlank { "(No text detected)" }}",
+                        statusMessage = "Loaded cached OCR for Page ${curPageIdx + 1}"
                     )
                 }
                 return@launch
@@ -1685,21 +2419,34 @@ fun selectTool(tool: PdfAnnotationTool) {
                 return@launch
             }
             try {
-                when (val res = ocrEngine.recognizePages(imgs.map { it.absolutePath }, langCode) { cur, tot ->
+                val targetImgs = if (currentPageOnly && curPageIdx in imgs.indices) listOf(imgs[curPageIdx]) else imgs
+                when (val res = ocrEngine.recognizePages(targetImgs.map { it.absolutePath }, langCode) { cur, tot ->
                     _uiState.update { it.copy(busyMessage = "OCR page $cur / $tot...") }
                 }) {
                     is OcrRunResult.Success -> {
+                        val updatedMap = cached.toMutableMap()
                         withContext(ioDispatcher) {
-                            res.pages.forEach { p ->
-                                ocrResultCache.savePageResult(draft.absolutePath, p)
+                            res.pages.forEachIndexed { idx, p ->
+                                val actualIdx = if (currentPageOnly) curPageIdx else idx
+                                val normalized = p.copy(pageIndex = actualIdx)
+                                ocrResultCache.savePageResult(draft.absolutePath, normalized)
+                                updatedMap[actualIdx] = normalized.words
                             }
                         }
-                        val combined = res.pages.joinToString("\n\n") { p -> "--- Page ${p.pageIndex + 1} ---\n${p.fullText}" }
+                        val pagesList = (0 until totalPages).map { idx ->
+                            updatedMap[idx].orEmpty().joinToString(" ") { it.text }.trim()
+                        }
+                        val combined = if (currentPageOnly) {
+                            "--- Page ${curPageIdx + 1} ---\n${pagesList[curPageIdx]}"
+                        } else {
+                            pagesList.mapIndexed { idx, txt -> "--- Page ${idx + 1} ---\n$txt" }.joinToString("\n\n")
+                        }
                         _uiState.update {
                             it.copy(
                                 isBusyTool = false,
+                                extractedPagesText = pagesList,
                                 extractedTextOutput = combined.ifBlank { "(No text detected)" },
-                                statusMessage = "OCR finished & cached (${res.pages.size} pages)"
+                                statusMessage = if (currentPageOnly) "OCR finished for Page ${curPageIdx + 1}" else "OCR finished & cached (${res.pages.size} pages)"
                             )
                         }
                     }
@@ -1710,6 +2457,127 @@ fun selectTool(tool: PdfAnnotationTool) {
                 imgs.forEach { runCatching { it.delete() } }
             }
         }
+    }
+
+    fun convertDraftToFormat(format: String, langCode: String = _uiState.value.ocrLangCode) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Converting PDF to $format...", showConvertSheet = false) }
+            flushPendingAnnotationsIntoDraft()
+
+            // 1. Try selectable text per page first
+            var pagesText = toolsEngine.extractTextPerPage(draft.absolutePath, activePassword).getOrDefault(emptyList())
+            val hasAnySelectable = pagesText.any { it.isNotBlank() }
+
+            // 2. If scanned / blank, fallback to cached OCR or run Tesseract OCR
+            if (!hasAnySelectable) {
+                val totalPages = _uiState.value.pageCount.coerceAtLeast(1)
+                val cached = withContext(ioDispatcher) { ocrResultCache.loadAllPages(draft.absolutePath) }
+                if (cached.size >= totalPages) {
+                    pagesText = (0 until totalPages).map { idx ->
+                        cached[idx].orEmpty().joinToString(" ") { it.text }.trim()
+                    }
+                } else {
+                    _uiState.update { it.copy(busyMessage = "Scanned PDF detected — running OCR ($langCode)...") }
+                    val imgs = toolsEngine.renderPdfPagesToTempImages(draft.absolutePath, dpi = 200).getOrNull()
+                    if (!imgs.isNullOrEmpty()) {
+                        try {
+                            val ocrRes = ocrEngine.recognizePages(imgs.map { it.absolutePath }, langCode) { c, t ->
+                                _uiState.update { it.copy(busyMessage = "OCR page $c / $t...") }
+                            }
+                            if (ocrRes is OcrRunResult.Success) {
+                                withContext(ioDispatcher) {
+                                    ocrRes.pages.forEach { ocrResultCache.savePageResult(draft.absolutePath, it) }
+                                }
+                                pagesText = ocrRes.pages.map { it.fullText.trim() }
+                            }
+                        } finally {
+                            imgs.forEach { runCatching { it.delete() } }
+                        }
+                    }
+                }
+            }
+
+            if (pagesText.isEmpty()) pagesText = listOf(_uiState.value.extractedTextOutput)
+            val safeTitle = _uiState.value.documentTitle.removeSuffix(".pdf")
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .ifBlank { "Document" }
+
+            val (ext, mime) = when (format.uppercase()) {
+                "DOCX" -> "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                "CSV" -> "csv" to "text/csv"
+                "MD" -> "md" to "text/markdown"
+                "HTML" -> "html" to "text/html"
+                else -> "txt" to "text/plain"
+            }
+
+            val tmpFile = File(context.cacheDir, "${safeTitle}.$ext")
+            val genOk = when (ext) {
+                "docx" -> toolsEngine.exportTextAsDocx(pagesText, safeTitle, tmpFile.absolutePath).isSuccess
+                "csv" -> toolsEngine.exportTextAsCsv(pagesText, tmpFile.absolutePath).isSuccess
+                "html" -> toolsEngine.exportTextAsHtml(pagesText, safeTitle, tmpFile.absolutePath).isSuccess
+                "md" -> runCatching {
+                    val md = buildString {
+                        append("# $safeTitle\n\n")
+                        pagesText.forEachIndexed { idx, t ->
+                            append("## Page ${idx + 1}\n\n$t\n\n")
+                        }
+                    }
+                    tmpFile.writeText(md, Charsets.UTF_8)
+                    true
+                }.getOrDefault(false)
+                else -> runCatching {
+                    val txt = pagesText.mapIndexed { idx, t -> "--- Page ${idx + 1} ---\n$t" }.joinToString("\n\n")
+                    tmpFile.writeText(txt, Charsets.UTF_8)
+                    true
+                }.getOrDefault(false)
+            }
+
+            if (genOk && tmpFile.exists()) {
+                val saved = withContext(ioDispatcher) {
+                    saveFileToDownloads(tmpFile, mime, "AuraPDF_Convert")
+                }
+                runCatching { tmpFile.delete() }
+                _uiState.update {
+                    it.copy(
+                        isBusyTool = false,
+                        statusMessage = if (saved) "Saved ${safeTitle}.$ext to Downloads/AuraPDF_Convert" else null,
+                        errorMessage = if (!saved) "Could not save ${safeTitle}.$ext to Downloads." else null
+                    )
+                }
+            } else {
+                runCatching { tmpFile.delete() }
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = "Conversion to $format failed.") }
+            }
+        }
+    }
+
+    private fun saveFileToDownloads(sourceFile: File, mimeType: String, subFolder: String): Boolean {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, sourceFile.name)
+                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$subFolder")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(sourceFile).use { it.copyTo(out) }
+                } ?: return false
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                true
+            } else {
+                @Suppress("DEPRECATION")
+                val dlDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), subFolder)
+                dlDir.mkdirs()
+                sourceFile.copyTo(File(dlDir, sourceFile.name), overwrite = true)
+                true
+            }
+        }.getOrDefault(false)
     }
 
     fun exportExtractedTextToUri(destUri: Uri) {
@@ -1731,10 +2599,54 @@ fun selectTool(tool: PdfAnnotationTool) {
 
     // ---- In-Place Export to Images ----
     private var pendingExportAsPng: Boolean = false
-    fun showExportImagesDialog(show: Boolean) = _uiState.update { it.copy(showExportImagesDialog = show) }
     fun prepareExportImages(asPng: Boolean) {
         pendingExportAsPng = asPng
-        _uiState.update { it.copy(showExportImagesDialog = false) }
+    }
+    fun exportDraftImagesToDownloads(asPng: Boolean) {
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            val ext = if (asPng) "png" else "jpg"
+            val mime = if (asPng) "image/png" else "image/jpeg"
+            _uiState.update { it.copy(isBusyTool = true, busyMessage = "Exporting pages as ${ext.uppercase()}...", showConvertSheet = false) }
+            flushPendingAnnotationsIntoDraft()
+            val safeTitle = _uiState.value.documentTitle.removeSuffix(".pdf")
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .ifBlank { "Document" }
+            val rendered = toolsEngine.renderPdfPagesToTempImages(draft.absolutePath, dpi = 180).getOrNull().orEmpty()
+            if (rendered.isEmpty()) {
+                _uiState.update { it.copy(isBusyTool = false, errorMessage = "Failed to render pages.") }
+                return@launch
+            }
+            val folder = "AuraPDF_Convert/${safeTitle}_${ext.uppercase()}"
+            var savedCount = 0
+            withContext(ioDispatcher) {
+                rendered.forEachIndexed { idx, pngFile ->
+                    val outFile = if (asPng) {
+                        File(context.cacheDir, "${safeTitle}_p${idx + 1}.png").also { pngFile.copyTo(it, overwrite = true) }
+                    } else {
+                        val jpgFile = File(context.cacheDir, "${safeTitle}_p${idx + 1}.jpg")
+                        val bmp = BitmapFactory.decodeFile(pngFile.absolutePath)
+                        if (bmp != null) {
+                            FileOutputStream(jpgFile).use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                            bmp.recycle()
+                        }
+                        jpgFile
+                    }
+                    if (outFile.exists() && saveFileToDownloads(outFile, mime, folder)) {
+                        savedCount++
+                    }
+                    runCatching { outFile.delete() }
+                    runCatching { pngFile.delete() }
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isBusyTool = false,
+                    statusMessage = if (savedCount > 0) "Saved $savedCount ${ext.uppercase()} image(s) to Downloads/$folder" else null,
+                    errorMessage = if (savedCount == 0) "Could not save images." else null
+                )
+            }
+        }
     }
     fun exportDraftImagesToUri(destUri: Uri) {
         val draft = workingDraftFile ?: return
@@ -3014,7 +3926,7 @@ private suspend fun extractCombinedImageAndGraphicBlocks(
     fun replaceSelectedImageFromUri(imageUri: Uri) {
         val sel = _uiState.value.selectedAnnotation as? PdfEditAnnotation.ImageStamp ?: return
         viewModelScope.launch {
-            val savedPath = withContext(ioDispatcher) {
+            val pair = withContext(ioDispatcher) {
                 runCatching {
                     val imgDir = File(context.cacheDir, "editor_images").apply { mkdirs() }
                     val dest = File(imgDir, "img_rep_${System.currentTimeMillis()}.png")
@@ -3026,20 +3938,23 @@ private suspend fun extractCombinedImageAndGraphicBlocks(
                             decoded.recycle()
                         }
                     } ?: return@runCatching null
-                    dest.absolutePath
+                    val preview = decodeCropPreviewBitmap(dest.absolutePath) ?: return@runCatching null
+                    dest.absolutePath to preview
                 }.getOrNull()
             } ?: run {
                 _uiState.update { it.copy(errorMessage = "Could not load replacement image.") }
                 return@launch
             }
-            val bmp = withContext(ioDispatcher) { runCatching { BitmapFactory.decodeFile(savedPath) }.getOrNull() }
-            if (bmp != null) {
-                _uiState.update { it.copy(imageBitmaps = it.imageBitmaps + (savedPath to bmp)) }
+            _uiState.update {
+                it.copy(
+                    pendingImageCrop = PendingImageCrop(
+                        sourceFilePath = pair.first,
+                        previewBitmap = pair.second,
+                        target = ImageCropTarget.REPLACE_SELECTED,
+                        targetAnnotationId = sel.id
+                    )
+                )
             }
-            updateSelectedAnnotation { annot ->
-                if (annot is PdfEditAnnotation.ImageStamp) annot.copy(imagePath = savedPath) else annot
-            }
-            _uiState.update { it.copy(statusMessage = "Image replaced cleanly") }
         }
     }
 
@@ -3166,6 +4081,77 @@ private suspend fun extractCombinedImageAndGraphicBlocks(
                     statusMessage = "Signature imported — drag to move or Apply to All Pages"
                 )
             }
+        }
+    }
+
+    fun bringSelectedLayerToFront() {
+        val selId = _uiState.value.selectedAnnotationId ?: return
+        val list = _uiState.value.annotations
+        val idx = list.indexOfFirst { it.id == selId }
+        if (idx < 0 || idx == list.lastIndex) {
+            _uiState.update { it.copy(statusMessage = "Already on top") }
+            return
+        }
+        val item = list[idx]
+        val reordered = list.toMutableList().apply {
+            removeAt(idx)
+            add(item)
+        }
+        commitAnnotationList(reordered)
+        _uiState.update { it.copy(statusMessage = "Brought layer to front") }
+    }
+
+    fun sendSelectedLayerToBack() {
+        val selId = _uiState.value.selectedAnnotationId ?: return
+        val list = _uiState.value.annotations
+        val idx = list.indexOfFirst { it.id == selId }
+        if (idx <= 0) {
+            _uiState.update { it.copy(statusMessage = "Already at back") }
+            return
+        }
+        val item = list[idx]
+        val reordered = list.toMutableList().apply {
+            removeAt(idx)
+            add(0, item)
+        }
+        commitAnnotationList(reordered)
+        _uiState.update { it.copy(statusMessage = "Sent layer to back") }
+    }
+
+    fun selectNextOverlappingLayer() {
+        val st = _uiState.value
+        val sel = st.selectedAnnotation ?: return
+        fun boundsOf(a: PdfEditAnnotation): List<Float>? = when (a) {
+            is PdfEditAnnotation.ImageStamp -> listOf(a.leftNorm, a.topNorm, a.rightNorm, a.bottomNorm)
+            is PdfEditAnnotation.Hyperlink -> listOf(a.leftNorm, a.topNorm, a.rightNorm, a.bottomNorm)
+            is PdfEditAnnotation.FreeText -> listOf(
+                a.xNorm,
+                a.yNorm,
+                (a.xNorm + a.widthNorm).coerceAtMost(1f),
+                (a.yNorm + a.heightNorm.coerceAtLeast(0.04f)).coerceAtMost(1f)
+            )
+            else -> null
+        }
+        val selBox = boundsOf(sel) ?: return
+        val overlapping = st.annotations.filter { cand ->
+            if (cand.pageIndex != sel.pageIndex) return@filter false
+            val cb = boundsOf(cand) ?: return@filter false
+            cb[0] < selBox[2] && cb[2] > selBox[0] && cb[1] < selBox[3] && cb[3] > selBox[1]
+        }
+        if (overlapping.size <= 1) {
+            _uiState.update { it.copy(statusMessage = "No overlapping layer behind this item") }
+            return
+        }
+        // Cycle backwards through Z-order (top -> below -> bottom -> top)
+        val curIdx = overlapping.indexOfFirst { it.id == sel.id }.coerceAtLeast(0)
+        val nextIdx = (curIdx - 1 + overlapping.size) % overlapping.size
+        val nextLayer = overlapping[nextIdx]
+        _uiState.update {
+            it.copy(
+                selectedAnnotationId = nextLayer.id,
+                inlineEditingTextId = null,
+                statusMessage = "Selected layer ${nextIdx + 1} of ${overlapping.size}"
+            )
         }
     }
 
