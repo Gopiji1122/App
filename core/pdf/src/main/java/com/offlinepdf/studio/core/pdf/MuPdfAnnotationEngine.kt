@@ -256,11 +256,11 @@ class MuPdfAnnotationEngine @Inject constructor(
             }
 
             is PdfEditAnnotation.Hyperlink -> {
-                val x0 = PdfAnnotationCoordinateMath.toPdfX(min(item.leftNorm, item.rightNorm), b.x0, w)
-                val x1 = PdfAnnotationCoordinateMath.toPdfX(max(item.leftNorm, item.rightNorm), b.x0, w)
-                val y0 = PdfAnnotationCoordinateMath.toPdfY(min(item.topNorm, item.bottomNorm), b.y0, h)
-                val y1 = PdfAnnotationCoordinateMath.toPdfY(max(item.topNorm, item.bottomNorm), b.y0, h)
-                val rect = FitzRect(x0, y0, max(x0 + 24f, x1), max(y0 + 16f, y1))
+                val lx0 = PdfAnnotationCoordinateMath.toPdfX(min(item.leftNorm, item.rightNorm), x0, w)
+                val lx1 = PdfAnnotationCoordinateMath.toPdfX(max(item.leftNorm, item.rightNorm), x0, w)
+                val ly0 = PdfAnnotationCoordinateMath.toPdfY(min(item.topNorm, item.bottomNorm), y0, h)
+                val ly1 = PdfAnnotationCoordinateMath.toPdfY(max(item.topNorm, item.bottomNorm), y0, h)
+                val rect = Rect(lx0, ly0, max(lx0 + 24f, lx1), max(ly0 + 16f, ly1))
 
                 if (item.displayText.isNotBlank()) {
                     val labelAnnot = page.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
@@ -283,7 +283,7 @@ class MuPdfAnnotationEngine @Inject constructor(
                     else "https://$raw"
                 }
                 val createdViaPage = runCatching {
-                    page.javaClass.getMethod("createLink", FitzRect::class.java, String::class.java)
+                    page.javaClass.getMethod("createLink", Rect::class.java, String::class.java)
                         .invoke(page, rect, targetUri)
                     true
                 }.getOrDefault(false)
