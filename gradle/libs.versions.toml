@@ -13,7 +13,6 @@ hilt = "2.56.1"
 hiltNavigationCompose = "1.2.0"
 room = "2.7.2"
 datastore = "1.1.4"
-work = "2.10.1"
 documentfile = "1.0.1"
 mupdfFitz = "1.28.5"
 camerax = "1.4.2"
@@ -56,7 +55,6 @@ room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
 
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastore" }
-androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "work" }
 androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
 
 kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "coroutines" }

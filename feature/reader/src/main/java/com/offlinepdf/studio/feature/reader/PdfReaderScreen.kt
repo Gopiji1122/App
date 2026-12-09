@@ -173,7 +173,6 @@ import kotlin.math.roundToInt
 fun PdfReaderScreen(
     uriString: String,
     onBack: () -> Unit,
-    onOpenEditor: (String) -> Unit = {},
     initialEditOpen: Boolean = false,
     initialAction: String? = null,
     viewModel: PdfReaderViewModel = hiltViewModel(),
@@ -370,7 +369,7 @@ fun PdfReaderScreen(
     LaunchedEffect(uriString) {
         viewModel.openUri(uriString)
         if (initialEditOpen) {
-            editorViewModel.openDocumentIfNeeded(uriString, 0)
+            editorViewModel.openDocumentIfNeeded(uriString, 0, viewModel.getActivePassword())
             if (initialAction == "VERIFY_SIGNATURE") {
                 viewModel.openSignatureVerifySheet()
             }
@@ -951,7 +950,7 @@ fun PdfReaderScreen(
         ) {
             FloatingActionButton(
                 onClick = {
-                    editorViewModel.openDocumentIfNeeded(uriString, state.currentPage)
+                    editorViewModel.openDocumentIfNeeded(uriString, state.currentPage, viewModel.getActivePassword())
                     isEditOverlayOpen = true
                 },
                 shape = RoundedCornerShape(16.dp),
@@ -1156,7 +1155,9 @@ fun PdfReaderScreen(
             onDismiss = { viewModel.closeSignatureVerifySheet() },
             onPrintVerified = { sig -> viewModel.printVerifiedPdfCopy(sig) },
             onTrustEmbeddedCa = { viewModel.trustEmbeddedIssuerCaAndReverify() },
-            onImportRootCa = { pickCaCertLauncher.launch(arrayOf("*/*")) }
+            onImportRootCa = { pickCaCertLauncher.launch(arrayOf("*/*")) },
+            importedCaNames = state.importedCaNames,
+            onRemoveTrustedCa = { viewModel.removeImportedCa(it) }
         )
     }
 
@@ -1818,10 +1819,16 @@ private fun SmoothPdfPageItem(
                                     .width(boxWidthDp)
                                     .wrapContentHeight()
                                     .background(boxBgColor, RoundedCornerShape(2.dp))
-                                    .border(
-                                        width = if (isSelected || isInlineEditing) 0.85.dp else 0.dp,
-                                        color = if (isSelected || isInlineEditing) Color(0x992B84F6) else Color.Transparent,
-                                        shape = RoundedCornerShape(2.dp)
+                                    .then(
+                                        if (isSelected || isInlineEditing) {
+                                            Modifier.border(
+                                                width = 0.85.dp,
+                                                color = Color(0x992B84F6),
+                                                shape = RoundedCornerShape(2.dp)
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
                                     )
                                     .pointerInput(annot.id, isInlineEditing) {
                                         if (!isInlineEditing) {
@@ -1923,10 +1930,16 @@ private fun SmoothPdfPageItem(
                                     }
                                     .width(boxWidthDp)
                                     .height(boxHeightDp)
-                                    .border(
-                                        width = if (isSelected) 1.5.dp else 0.8.dp,
-                                        color = if (isSelected) Color(0xFF2B84F6) else Color(0x552B84F6),
-                                        shape = RoundedCornerShape(4.dp)
+                                    .then(
+                                        if (isSelected) {
+                                            Modifier.border(
+                                                width = 1.25.dp,
+                                                color = Color(0xFF2B84F6),
+                                                shape = RoundedCornerShape(4.dp)
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
                                     )
                                     .pointerInput(annot.id) {
                                         detectTapGestures(onTap = { onSelectLayer(annot.id) })

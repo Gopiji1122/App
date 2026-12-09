@@ -1474,4 +1474,23 @@ internal fun ReaderEditOverlayDialogs(
             dismissButton = { TextButton(onClick = { viewModel.showExportImagesDialog(false) }) { Text("Cancel") } }
         )
     }
+
+    // 18. Crash-Recovery Checkpoint Dialog
+    if (state.showRecoveryDialog && state.recoveredAnnotations.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { viewModel.discardRecoveredSession() },
+            title = { Text("Restore Unsaved Edits?") },
+            text = { Text("Found ${state.recoveredAnnotations.size} unsaved annotation(s) from a previous session. Would you like to restore them?") },
+            confirmButton = {
+                Button(onClick = { viewModel.resumeRecoveredSession() }) {
+                    Text("Restore")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.discardRecoveredSession() }) {
+                    Text("Discard")
+                }
+            }
+        )
+    }
 }

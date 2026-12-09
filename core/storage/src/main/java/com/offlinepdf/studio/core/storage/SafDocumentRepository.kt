@@ -194,15 +194,33 @@ class SafDocumentRepository @Inject constructor(
     suspend fun clearWorkingCache(): Long = withContext(ioDispatcher) {
         val dir1 = File(context.filesDir, "pdf_working_copies")
         val dir2 = File(context.cacheDir, "pdf_working_copies")
-        val freed = calculateDirSize(dir1) + calculateDirSize(dir2)
+        val sharedDir = File(context.cacheDir, "shared_pdfs")
+        val editorImgDir = File(context.cacheDir, "editor_images")
+        val staleDrafts = findStaleDraftFiles()
+        val freed = calculateDirSize(dir1) + calculateDirSize(dir2) +
+            calculateDirSize(sharedDir) + calculateDirSize(editorImgDir) +
+            staleDrafts.sumOf { it.length() }
         dir1.deleteRecursively()
         dir2.deleteRecursively()
+        sharedDir.deleteRecursively()
+        editorImgDir.deleteRecursively()
+        staleDrafts.forEach { runCatching { it.delete() } }
         freed
     }
 
     suspend fun getWorkingCacheSizeBytes(): Long = withContext(ioDispatcher) {
         calculateDirSize(File(context.filesDir, "pdf_working_copies")) +
-            calculateDirSize(File(context.cacheDir, "pdf_working_copies"))
+            calculateDirSize(File(context.cacheDir, "pdf_working_copies")) +
+            calculateDirSize(File(context.cacheDir, "shared_pdfs")) +
+            calculateDirSize(File(context.cacheDir, "editor_images")) +
+            findStaleDraftFiles().sumOf { it.length() }
+    }
+
+    private fun findStaleDraftFiles(maxAgeMs: Long = 7L * 24L * 60L * 60L * 1000L): List<File> {
+        val draftsDir = File(context.filesDir, "active_drafts")
+        if (!draftsDir.exists()) return emptyList()
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        return draftsDir.listFiles()?.filter { it.isFile && it.lastModified() < cutoff }.orEmpty()
     }
 
     private fun calculateDirSize(dir: File): Long {

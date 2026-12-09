@@ -716,32 +716,47 @@ class PdfReaderViewModel @Inject constructor(
 
     fun consumePendingPrintFile() = _uiState.update { it.copy(pendingPrintFilePath = null) }
 
+    fun getActivePassword(): String? = activePassword
+
     fun reloadFromLocalFile(filePath: String, keepPage: Int) {
         viewModelScope.launch {
             val file = File(filePath)
             if (!file.exists()) return@launch
-            when (val result = pdfEngine.openDocument(file.absolutePath)) {
-                is PdfOpenResult.Opened -> {
-                    val oldHandle = activeHandle
-                    activeHandle = result.handle
-                    localPdfPath = file.absolutePath
-                    runCatching { oldHandle?.close() }
-                    prewarmAspectRatios(result.handle, result.metadata.pageCount)
-                    val safePage = keepPage.coerceIn(0, (result.metadata.pageCount - 1).coerceAtLeast(0))
-                    _uiState.update {
-                        it.copy(
-                            pageCount = result.metadata.pageCount,
-                            currentPage = safePage,
-                            metadata = result.metadata,
-                            fileSizeBytes = file.length(),
-                            draftRenderVersion = it.draftRenderVersion + 1
-                        )
+            val openedPair: Pair<PdfDocumentHandle, PdfMetadata>? = when (val result = pdfEngine.openDocument(file.absolutePath)) {
+                is PdfOpenResult.Opened -> result.handle to result.metadata
+                is PdfOpenResult.PasswordRequired -> {
+                    val pw = activePassword
+                    val authed = !pw.isNullOrEmpty() && withContext(ioDispatcher) { result.handle.authenticate(pw) }
+                    if (authed) {
+                        val meta = withContext(ioDispatcher) { result.handle.getMetadata() }
+                        result.handle to meta
+                    } else {
+                        runCatching { result.handle.close() }
+                        null
                     }
-                    ocrWordIndex.clear()
-                    ocrStartedForCurrentDoc = false
-                    detectSignaturesInBackground(file.absolutePath, activePassword)
                 }
-                else -> Unit
+                else -> null
+            }
+            if (openedPair != null) {
+                val (newHandle, meta) = openedPair
+                val oldHandle = activeHandle
+                activeHandle = newHandle
+                localPdfPath = file.absolutePath
+                runCatching { oldHandle?.close() }
+                prewarmAspectRatios(newHandle, meta.pageCount)
+                val safePage = keepPage.coerceIn(0, (meta.pageCount - 1).coerceAtLeast(0))
+                _uiState.update {
+                    it.copy(
+                        pageCount = meta.pageCount,
+                        currentPage = safePage,
+                        metadata = meta,
+                        fileSizeBytes = file.length(),
+                        draftRenderVersion = it.draftRenderVersion + 1
+                    )
+                }
+                ocrWordIndex.clear()
+                ocrStartedForCurrentDoc = false
+                detectSignaturesInBackground(file.absolutePath, activePassword)
             }
         }
     }

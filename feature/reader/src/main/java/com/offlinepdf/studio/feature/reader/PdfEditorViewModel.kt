@@ -47,6 +47,7 @@ import java.util.UUID
 import com.offlinepdf.studio.core.pdf.PdfAnnotationCoordinateMath
 import com.offlinepdf.studio.core.pdf.PdfAnnotationTool
 import com.offlinepdf.studio.core.pdf.PdfDocumentHandle
+import com.offlinepdf.studio.core.pdf.PdfMetadata
 import com.offlinepdf.studio.core.pdf.PdfEditAnnotation
 import com.offlinepdf.studio.core.pdf.PdfEditorMode
 import com.offlinepdf.studio.core.pdf.PdfEngine
@@ -96,8 +97,6 @@ data class PdfEditorUiState(
     val documentTitle: String = "Document",
     val pageCount: Int = 0,
     val currentPage: Int = 0,
-    val currentPageBitmap: Bitmap? = null,
-    val currentPageAspectRatio: Float = 0.707f,
     val editorMode: PdfEditorMode = PdfEditorMode.COMMENT,
     val activeTool: PdfAnnotationTool = PdfAnnotationTool.PAN,
     val activeColorArgb: Int = Color.parseColor("#FFEB3B"),
@@ -146,12 +145,9 @@ data class PdfEditorUiState(
     val pendingPrintFilePath: String? = null,
     val showOpenPasswordDialog: Boolean = false,
     val openPasswordError: String? = null,
-    val isReadingAloud: Boolean = false,
-    val pendingReadAloudText: String? = null,
     val pageTextBlocks: List<ExistingPdfTextBlock> = emptyList(),
     val editingExistingBlock: ExistingPdfTextBlock? = null,
     val isReadMode: Boolean = false,
-    val invertPdfColors: Boolean = false,
     val showBookmarksSheet: Boolean = false,
     val outlineEntries: List<PdfOutlineEntry> = emptyList(),
     val showInfoDialog: Boolean = false,
@@ -213,10 +209,7 @@ class PdfEditorViewModel @Inject constructor(
     private var watermarkDraftRevision: Int = -1
     private var activePassword: String? = null
     private var loadedUri: String? = null
-    private var renderJob: Job? = null
-    private val pageBitmapCache = object : LinkedHashMap<Int, Pair<Float, Bitmap>>(6, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Pair<Float, Bitmap>>?): Boolean = size > 5
-    }
+    private var pageSyncJob: Job? = null
 
     private data class EditorUndoSnapshot(
         val annotations: List<PdfEditAnnotation>,
@@ -298,7 +291,7 @@ class PdfEditorViewModel @Inject constructor(
         _uiState.update { it.copy(showSignaturePad = show) }
     }
 
-    fun openDocument(uriString: String) {
+    fun openDocument(uriString: String, initialPassword: String? = null) {
         if (loadedUri == uriString && activeHandle != null) return
         loadedUri = uriString
         closeHandle()
@@ -344,13 +337,35 @@ class PdfEditorViewModel @Inject constructor(
                     }
                     is PdfOpenResult.PasswordRequired -> {
                         activeHandle = res.handle
-                        _uiState.update {
-                            it.copy(
-                                isLoading = false,
-                                documentTitle = entity.displayName,
-                                showOpenPasswordDialog = true,
-                                openPasswordError = null
-                            )
+                        val autoAuthed = !initialPassword.isNullOrEmpty() &&
+                            withContext(ioDispatcher) { res.handle.authenticate(initialPassword) }
+                        if (autoAuthed) {
+                            activePassword = initialPassword
+                            val meta = withContext(ioDispatcher) { res.handle.getMetadata() }
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    documentTitle = entity.displayName,
+                                    pageCount = meta.pageCount,
+                                    currentPage = 0,
+                                    showOpenPasswordDialog = false,
+                                    openPasswordError = null
+                                )
+                            }
+                            renderPage(0)
+                            val recovered = checkpointStore.loadCheckpoint(uriString)
+                            if (recovered.isNotEmpty()) {
+                                _uiState.update { it.copy(recoveredAnnotations = recovered, showRecoveryDialog = true) }
+                            }
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    documentTitle = entity.displayName,
+                                    showOpenPasswordDialog = true,
+                                    openPasswordError = null
+                                )
+                            }
                         }
                     }
                     is PdfOpenResult.Error -> {
@@ -392,71 +407,14 @@ class PdfEditorViewModel @Inject constructor(
     private fun renderPage(pageIndex: Int) {
         val handle = activeHandle ?: return
         if (pageIndex !in 0 until handle.pageCount) return
-        val invert = _uiState.value.invertPdfColors
-        renderJob?.cancel()
-        renderJob = viewModelScope.launch {
-            val cacheKey = if (invert) -(pageIndex + 1) else pageIndex
-            val cached = synchronized(pageBitmapCache) { pageBitmapCache[cacheKey] }
-            if (cached != null) {
-                _uiState.update {
-                    it.copy(
-                        currentPage = pageIndex,
-                        currentPageAspectRatio = cached.first,
-                        currentPageBitmap = cached.second,
-                        activeValidateWidget = null
-                    )
-                }
-            } else {
-                // Stage 1: ultra-fast 540px preview (~8ms) for lag-free scrolling
-                val (ratio, fastBmp) = withContext(ioDispatcher) {
-                    val sz = handle.getPageSize(pageIndex)
-                    val r = (sz.widthPt / sz.heightPt.coerceAtLeast(1f)).coerceIn(0.45f, 2.2f)
-                    val b = handle.renderPage(pageIndex, targetWidthPx = 540, rotationDegrees = 0, invertColors = invert)
-                    r to b
-                }
-                _uiState.update {
-                    it.copy(
-                        currentPage = pageIndex,
-                        currentPageAspectRatio = ratio,
-                        currentPageBitmap = fastBmp,
-                        activeValidateWidget = null
-                    )
-                }
-                // Stage 2: crisp 1440px upgrade
-                val crispBmp = withContext(ioDispatcher) {
-                    handle.renderPage(pageIndex, targetWidthPx = 1440, rotationDegrees = 0, invertColors = invert)
-                }
-                synchronized(pageBitmapCache) { pageBitmapCache[cacheKey] = ratio to crispBmp }
-                _uiState.update {
-                    if (it.currentPage == pageIndex) it.copy(currentPageBitmap = crispBmp) else it
-                }
-            }
-            // Prefetch adjacent pages in background
-            listOf(pageIndex + 1, pageIndex - 1).forEach { adj ->
-                val adjKey = if (invert) -(adj + 1) else adj
-                if (adj in 0 until handle.pageCount && synchronized(pageBitmapCache) { !pageBitmapCache.containsKey(adjKey) }) {
-                    viewModelScope.launch(ioDispatcher) {
-                        runCatching {
-                            val sz = handle.getPageSize(adj)
-                            val r = (sz.widthPt / sz.heightPt.coerceAtLeast(1f)).coerceIn(0.45f, 2.2f)
-                            val b = handle.renderPage(adj, targetWidthPx = 1440, rotationDegrees = 0, invertColors = invert)
-                            synchronized(pageBitmapCache) { pageBitmapCache[adjKey] = r to b }
-                        }
-                    }
-                }
-            }
-            // Load existing text blocks only when in Edit Mode + Text tool, and detect signature widgets once
-            val draftPath = workingDraftFile?.absolutePath
-            if (draftPath != null) {
-                if (_uiState.value.detectedSignatureWidgets.isEmpty()) {
-                    val sigs = signatureVerifier.findAllSignatureWidgets(draftPath, activePassword)
-                    if (sigs.isNotEmpty()) {
-                        _uiState.update { it.copy(detectedSignatureWidgets = sigs) }
-                    }
-                }
-                if (!_uiState.value.isReadMode) {
-                    val blocks = existingTextEngine.extractTextBlocks(draftPath, pageIndex, activePassword).getOrDefault(emptyList())
-                    _uiState.update { if (it.currentPage == pageIndex) it.copy(pageTextBlocks = blocks) else it }
+        pageSyncJob?.cancel()
+        _uiState.update { it.copy(currentPage = pageIndex, activeValidateWidget = null) }
+        val draftPath = workingDraftFile?.absolutePath ?: return
+        if (_uiState.value.detectedSignatureWidgets.isEmpty()) {
+            pageSyncJob = viewModelScope.launch {
+                val sigs = signatureVerifier.findAllSignatureWidgets(draftPath, activePassword)
+                if (sigs.isNotEmpty()) {
+                    _uiState.update { it.copy(detectedSignatureWidgets = sigs) }
                 }
             }
         }
@@ -1195,31 +1153,44 @@ fun selectTool(tool: PdfAnnotationTool) {
     private suspend fun reloadWorkingDraftAndSyncRecent(targetPage: Int = _uiState.value.currentPage, toast: String) {
         val draft = workingDraftFile ?: return
         closeHandle()
-        when (val res = pdfEngine.openDocument(draft.absolutePath)) {
-            is PdfOpenResult.Opened -> {
-                activeHandle = res.handle
-                val safePage = targetPage.coerceIn(0, (res.metadata.pageCount - 1).coerceAtLeast(0))
-                runCatching {
-                    storageRepository.importPickedDocument(Uri.fromFile(draft), pageCount = res.metadata.pageCount)
+        val openedPair: Pair<PdfDocumentHandle, PdfMetadata>? = when (val res = pdfEngine.openDocument(draft.absolutePath)) {
+            is PdfOpenResult.Opened -> res.handle to res.metadata
+            is PdfOpenResult.PasswordRequired -> {
+                val pw = activePassword
+                val authed = !pw.isNullOrEmpty() && withContext(ioDispatcher) { res.handle.authenticate(pw) }
+                if (authed) {
+                    val meta = withContext(ioDispatcher) { res.handle.getMetadata() }
+                    res.handle to meta
+                } else {
+                    runCatching { res.handle.close() }
+                    null
                 }
-                _uiState.update {
-                    it.copy(
-                        isBusyTool = false,
-                        pageCount = res.metadata.pageCount,
-                        currentPage = safePage,
-                        hasDraftEdits = true,
-                        hasUnsavedChanges = true,
-                        pageTextBlocksByPage = emptyMap(),
-                        pageImageBlocksByPage = emptyMap(),
-                        scannedTextBlocksByPage = emptyMap(),
-                        statusMessage = toast, draftRevision = it.draftRevision + 1, workingDraftPath = draft.absolutePath
-                    )
-                }
-                renderPage(safePage)
             }
-            else -> {
-                _uiState.update { it.copy(isBusyTool = false, errorMessage = "Could not reload updated draft.") }
+            else -> null
+        }
+        if (openedPair != null) {
+            val (newHandle, meta) = openedPair
+            activeHandle = newHandle
+            val safePage = targetPage.coerceIn(0, (meta.pageCount - 1).coerceAtLeast(0))
+            runCatching {
+                storageRepository.importPickedDocument(Uri.fromFile(draft), pageCount = meta.pageCount)
             }
+            _uiState.update {
+                it.copy(
+                    isBusyTool = false,
+                    pageCount = meta.pageCount,
+                    currentPage = safePage,
+                    hasDraftEdits = true,
+                    hasUnsavedChanges = true,
+                    pageTextBlocksByPage = emptyMap(),
+                    pageImageBlocksByPage = emptyMap(),
+                    scannedTextBlocksByPage = emptyMap(),
+                    statusMessage = toast, draftRevision = it.draftRevision + 1, workingDraftPath = draft.absolutePath
+                )
+            }
+            renderPage(safePage)
+        } else {
+            _uiState.update { it.copy(isBusyTool = false, errorMessage = "Could not reload updated draft.") }
         }
     }
 
@@ -1829,6 +1800,8 @@ fun selectTool(tool: PdfAnnotationTool) {
                         it.copy(
                             hasUnsavedChanges = false,
                             hasDraftEdits = false,
+                            selectedAnnotationId = null,
+                            inlineEditingTextId = null,
                             statusMessage = "Saved PDF copy to storage"
                         )
                     }
@@ -2134,8 +2107,7 @@ fun selectTool(tool: PdfAnnotationTool) {
     }
 
     private fun closeHandle() {
-        runCatching { synchronized(pageBitmapCache) { pageBitmapCache.clear() }
-        activeHandle?.close() }
+        runCatching { activeHandle?.close() }
         activeHandle = null
     }
 
@@ -2168,26 +2140,6 @@ fun selectTool(tool: PdfAnnotationTool) {
         commitAnnotationList(updated)
     }
 
-    fun toggleReadAloud() {
-        val st = _uiState.value
-        if (st.isReadingAloud) {
-            _uiState.update { it.copy(isReadingAloud = false, pendingReadAloudText = "") }
-            return
-        }
-        val handle = activeHandle ?: return
-        viewModelScope.launch {
-            val text = withContext(ioDispatcher) { runCatching { handle.extractPageText(st.currentPage) }.getOrDefault("") }
-            if (text.isBlank()) {
-                _uiState.update { it.copy(statusMessage = "No selectable text on Page ${st.currentPage + 1} (run OCR first for scans).") }
-            } else {
-                _uiState.update { it.copy(pendingReadAloudText = text, statusMessage = "Reading Page ${st.currentPage + 1} aloud...") }
-            }
-        }
-    }
-
-    fun setReadingAloudState(reading: Boolean) {
-        _uiState.update { it.copy(isReadingAloud = reading, pendingReadAloudText = null) }
-    }
 
     fun dismissExistingTextEdit() = _uiState.update { it.copy(editingExistingBlock = null) }
 
@@ -2234,11 +2186,6 @@ fun selectTool(tool: PdfAnnotationTool) {
     }
 
     // ---- v11.0: 3-Section Unified Workspace (Read Mode <-> Edit Mode), Strict 6-Item Menu & Foxit Validation ----
-fun toggleInvertPdfTheme() {
-        _uiState.update { it.copy(invertPdfColors = !it.invertPdfColors) }
-        synchronized(pageBitmapCache) { pageBitmapCache.clear() }
-        renderPage(_uiState.value.currentPage)
-    }
 
     fun openBookmarksSheet(show: Boolean) {
         if (!show) {
@@ -2293,9 +2240,9 @@ fun toggleInvertPdfTheme() {
         }
     }
 
-    fun openDocumentIfNeeded(uriString: String, currentPage: Int = 0) {
+    fun openDocumentIfNeeded(uriString: String, currentPage: Int = 0, initialPassword: String? = null) {
         if (loadedUri != uriString || workingDraftFile == null) {
-            openDocument(uriString)
+            openDocument(uriString, initialPassword)
         }
         syncCurrentPage(currentPage)
     }

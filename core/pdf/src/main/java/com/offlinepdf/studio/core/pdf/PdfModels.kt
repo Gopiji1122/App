@@ -45,17 +45,7 @@ data class PdfOutlineEntry(
     val depth: Int
 )
 
-enum class ReadingLayoutMode {
-    CONTINUOUS_VERTICAL,
-    SINGLE_PAGE_HORIZONTAL,
-    TWO_PAGE_SPREAD
-}
 
-enum class ZoomPreset(val scaleMultiplier: Float) {
-    FIT_WIDTH(1.0f),
-    FIT_PAGE(0.85f),
-    ACTUAL_SIZE(1.6f)
-}
 
 enum class ReadingCanvasTheme {
     LIGHT,
