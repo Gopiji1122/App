@@ -276,6 +276,7 @@ class MuPdfExistingTextEngine @Inject constructor(
                         }.getOrDefault(false)
 
                         if (!walkedOk) {
+                        spans.clear()
                         val blocks = st.blocks ?: emptyArray()
                         for (block in blocks) {
                             val lines = block?.lines ?: continue
@@ -526,11 +527,36 @@ class MuPdfExistingTextEngine @Inject constructor(
                     } finally {
                         st.destroy()
                     }
-                    // MuPDF Java's StructuredText.getBlocks() often omits FZ_STEXT_BLOCK_IMAGE.
-                    // Fall back to exact PDF XObject /Subtype /Image + CTM (cm / Do) content-stream parsing!
+                    // MuPDF Java's StructuredText often misses some XObject images; always merge with
+                    // PDF XObject /Subtype /Image + CTM (cm / Do) content-stream parsing with IoU deduplication!
                     val pdfDoc = doc as? PDFDocument
-                    val combined = if (out.isEmpty() && pdfDoc != null) {
-                        extractImageBlocksFromPdfStream(pdfDoc, pageIndex, bounds)
+                    val combined = if (pdfDoc != null) {
+                        val streamImgs = extractImageBlocksFromPdfStream(pdfDoc, pageIndex, bounds)
+                        if (out.isEmpty()) {
+                            streamImgs
+                        } else {
+                            val merged = out.toMutableList()
+                            for (si in streamImgs) {
+                                val dup = merged.any { ex ->
+                                    val ix0 = max(si.leftNorm, ex.leftNorm)
+                                    val iy0 = max(si.topNorm, ex.topNorm)
+                                    val ix1 = min(si.rightNorm, ex.rightNorm)
+                                    val iy1 = min(si.bottomNorm, ex.bottomNorm)
+                                    if (ix1 <= ix0 || iy1 <= iy0) {
+                                        false
+                                    } else {
+                                        val inter = (ix1 - ix0) * (iy1 - iy0)
+                                        val a1 = max(0.0001f, (si.rightNorm - si.leftNorm) * (si.bottomNorm - si.topNorm))
+                                        val a2 = max(0.0001f, (ex.rightNorm - ex.leftNorm) * (ex.bottomNorm - ex.topNorm))
+                                        inter / max(0.0001f, a1 + a2 - inter) > 0.45f
+                                    }
+                                }
+                                if (!dup) {
+                                    merged.add(si.copy(id = "ib_${pageIndex}_${merged.size}"))
+                                }
+                            }
+                            merged
+                        }
                     } else {
                         out
                     }
@@ -640,9 +666,19 @@ class MuPdfExistingTextEngine @Inject constructor(
         )
 
         val tokenRegex = Regex("""(?:/[^\s/\[\]()<>]+|[-+]?(?:\d+\.?\d*|\.\d+)|[A-Za-z*'"]+)""")
+        val stripTextBlockRegex = Regex("""\bBT\b[\s\S]*?\bET\b""")
+        val stripLiteralStrRegex = Regex("""\((?:\\.|[^\\)])*\)""")
+        val stripHexStrRegex = Regex("""<[0-9A-Fa-f\s]*>""")
 
         fun parseStream(text: String, initialCtm: FloatArray, validImgs: Set<String>, allowForms: Boolean) {
-            val tokens = tokenRegex.findAll(text).map { it.value }.toList()
+            val sanitized = stripHexStrRegex.replace(
+                stripLiteralStrRegex.replace(
+                    stripTextBlockRegex.replace(text, " "),
+                    " "
+                ),
+                " "
+            )
+            val tokens = tokenRegex.findAll(sanitized).map { it.value }.toList()
             val ctmStack = ArrayDeque<FloatArray>()
             var ctm = initialCtm.copyOf()
             val operands = mutableListOf<String>()
@@ -712,7 +748,11 @@ class MuPdfExistingTextEngine @Inject constructor(
         results
     }.getOrDefault(emptyList())
 
-    private fun applyCleanRedactionWithoutBlackBox(pdfPage: PDFPage, rect: Rect) {
+    private fun applyCleanRedactionWithoutBlackBox(
+        pdfPage: PDFPage,
+        rect: Rect,
+        redactImages: Boolean = true
+    ) {
         val redactAnnot = pdfPage.createAnnotation(PDFAnnotation.TYPE_REDACT)
         try {
             redactAnnot.setRect(rect)
@@ -721,12 +761,15 @@ class MuPdfExistingTextEngine @Inject constructor(
         } finally {
             redactAnnot.destroy()
         }
+        // MuPDF image_method: 0 = PDF_REDACT_IMAGE_NONE (preserve background photos/banners when redacting text!),
+        // 2 = PDF_REDACT_IMAGE_PIXELS (cleanly erase raster pixels when lifting an image).
+        val imageMethod = if (redactImages) 2 else 0
         val cleanApplied = runCatching {
             pdfPage.javaClass.getMethod(
                 "applyRedactions",
                 Boolean::class.javaPrimitiveType,
                 Int::class.javaPrimitiveType
-            ).invoke(pdfPage, false, 2)
+            ).invoke(pdfPage, false, imageMethod)
             true
         }.getOrDefault(false)
         if (!cleanApplied) {
@@ -769,11 +812,15 @@ class MuPdfExistingTextEngine @Inject constructor(
                     val pw = max(1f, b.x1 - b.x0)
                     val ph = max(1f, b.y1 - b.y0)
 
-                    val ol = PdfAnnotationCoordinateMath.toPdfX(originalBlock.leftNorm, b.x0, pw) - 1f
-                    val ot = PdfAnnotationCoordinateMath.toPdfY(originalBlock.topNorm, b.y0, ph) - 1f
-                    val orr = PdfAnnotationCoordinateMath.toPdfX(originalBlock.rightNorm, b.x0, pw) + 1f
-                    val ob = PdfAnnotationCoordinateMath.toPdfY(originalBlock.bottomNorm, b.y0, ph) + 1f
-                    applyCleanRedactionWithoutBlackBox(pdfPage, Rect(ol, ot, max(orr, ol + 6f), max(ob, ot + 6f)))
+                    val ol = PdfAnnotationCoordinateMath.toPdfX(originalBlock.leftNorm, b.x0, pw) - 0.5f
+                    val ot = PdfAnnotationCoordinateMath.toPdfY(originalBlock.topNorm, b.y0, ph) - 0.25f
+                    val orr = PdfAnnotationCoordinateMath.toPdfX(originalBlock.rightNorm, b.x0, pw) + 0.5f
+                    val ob = PdfAnnotationCoordinateMath.toPdfY(originalBlock.bottomNorm, b.y0, ph) + 0.25f
+                    applyCleanRedactionWithoutBlackBox(
+                        pdfPage,
+                        Rect(ol, ot, max(orr, ol + 4f), max(ob, ot + 4f)),
+                        redactImages = false
+                    )
 
                     if (newText.isNotBlank()) {
                         val nl = PdfAnnotationCoordinateMath.toPdfX(min(targetLeftNorm, targetRightNorm), b.x0, pw)

@@ -215,6 +215,14 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    fun renameInLibrary(doc: DocumentEntity, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            repository.renameInLibrary(doc.uriString, clean)
+        }
+    }
+
     fun cycleThemeMode() {
         val next = when (uiState.value.themeMode) {
             "AMOLED" -> "DARK"

@@ -278,7 +278,10 @@ class TesseractOcrEngine @Inject constructor(
      *    never trick Tesseract's layout analyzer into skipping the entire scanned region.
      * 2. Uses PSM_SPARSE_TEXT (11) to detect every line inside boxes, tables, and forms.
      */
-    suspend fun recognizeScannedPageWords(pageBitmap: Bitmap): List<OcrWordBox> = withContext(defaultDispatcher) {
+    suspend fun recognizeScannedPageWords(
+        pageBitmap: Bitmap,
+        excludeRegions: List<FloatArray> = emptyList()
+    ): List<OcrWordBox> = withContext(defaultDispatcher) {
         if (pageBitmap.isRecycled || pageBitmap.width < 16 || pageBitmap.height < 16) return@withContext emptyList()
         val status = checkLanguageAvailability()
         val langCode = when {
@@ -311,6 +314,26 @@ class TesseractOcrEngine @Inject constructor(
                         gray
                     }
 
+                    // Mask out embedded photo regions with white so adaptiveThreshold never turns photo texture into fake OCR text!
+                    if (excludeRegions.isNotEmpty()) {
+                        val ww = workGray.cols()
+                        val wh = workGray.rows()
+                        for (reg in excludeRegions) {
+                            if (reg.size < 4) continue
+                            val rx0 = (reg[0] * ww).toInt().coerceIn(0, ww - 1)
+                            val ry0 = (reg[1] * wh).toInt().coerceIn(0, wh - 1)
+                            val rx1 = (reg[2] * ww).toInt().coerceIn(rx0 + 1, ww)
+                            val ry1 = (reg[3] * wh).toInt().coerceIn(ry0 + 1, wh)
+                            Imgproc.rectangle(
+                                workGray,
+                                org.opencv.core.Point(rx0.toDouble(), ry0.toDouble()),
+                                org.opencv.core.Point(rx1.toDouble(), ry1.toDouble()),
+                                org.opencv.core.Scalar(255.0),
+                                -1
+                            )
+                        }
+                    }
+
                     // Gentle CLAHE local contrast + light denoise preserves Devanagari shirorekha & tiny matras
                     val clahe = Imgproc.createCLAHE(2.0, Size(8.0, 8.0))
                     clahe.apply(workGray, enhanced)
@@ -324,7 +347,7 @@ class TesseractOcrEngine @Inject constructor(
                         Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C,
                         Imgproc.THRESH_BINARY,
                         35,
-                        9.0
+                        11.0
                     )
                     Imgproc.cvtColor(binary, outRgba, Imgproc.COLOR_GRAY2RGBA)
                     Bitmap.createBitmap(outRgba.cols(), outRgba.rows(), Bitmap.Config.ARGB_8888).also {
@@ -380,11 +403,20 @@ class TesseractOcrEngine @Inject constructor(
                 val word = iter.getUTF8Text(TessBaseAPI.PageIteratorLevel.RIL_WORD)?.trim()
                 val rect = iter.getBoundingRect(TessBaseAPI.PageIteratorLevel.RIL_WORD)
                 val conf = runCatching { iter.confidence(TessBaseAPI.PageIteratorLevel.RIL_WORD) }.getOrDefault(100f)
-                if (!word.isNullOrBlank() && rect != null && conf >= 42f) {
+                val cleanWord = word.orEmpty()
+                val realCount = cleanWord.count { it.isLetterOrDigit() || it in '\u0900'..'\u097F' }
+                val realRatio = if (cleanWord.isEmpty()) 0f else realCount.toFloat() / cleanWord.length.toFloat()
+                val minConf = when {
+                    cleanWord.isEmpty() -> 101f
+                    realCount == 0 || cleanWord.length == 1 -> 74f
+                    realRatio < 0.60f -> 76f
+                    else -> 52f
+                }
+                if (!word.isNullOrBlank() && rect != null && conf >= minConf) {
                     val rw = (rect.right - rect.left).toFloat()
                     val rh = (rect.bottom - rect.top).toFloat()
-                    // Reject huge non-text graphic/stamp/signature boxes (> 5.5% page height or > 55% width)
-                    if (rw >= 3f && rh >= 5f && rh <= imgH * 0.055f && rw <= imgW * 0.55f) {
+                    // Allow large headings up to 11% page height while rejecting full-page graphic/stamp boxes
+                    if (rw >= 3f && rh >= 5f && rh <= imgH * 0.11f && rw <= imgW * 0.65f) {
                         out.add(
                             PositionedOcrWord(
                                 text = word,

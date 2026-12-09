@@ -407,6 +407,9 @@ class PdfReaderViewModel @Inject constructor(
         if (pageIndex < 0 || pageIndex >= total) return
         if (_uiState.value.currentPage == pageIndex) return
         _uiState.update { it.copy(currentPage = pageIndex) }
+        viewModelScope.launch(ioDispatcher) {
+            runCatching { documentDao.updateReadingProgress(uri, pageIndex, System.currentTimeMillis()) }
+        }
         viewModelScope.launch {
             storageRepository.updatePageCountAndProgress(uri, total, pageIndex)
         }
@@ -620,6 +623,15 @@ class PdfReaderViewModel @Inject constructor(
                     showSignatureVerifySheet = true
                 )
             }
+        }
+    }
+
+
+    fun removeImportedCa(fileName: String) {
+        viewModelScope.launch {
+            signatureVerifier.removeTrustedCa(fileName)
+            val updated = signatureVerifier.listImportedCaNames()
+            _uiState.update { it.copy(importedCaNames = updated, statusToast = "Removed trusted CA: $fileName") }
         }
     }
 

@@ -862,37 +862,47 @@ internal fun DrawScope.drawPageAnnotationsOverlay(
                 drawRect(Color(0xFF111827), Offset(cx - sz / 2f, cy - sz / 2f), Size(sz, sz), style = Stroke(1.5.dp.toPx()))
             }
             is PdfEditAnnotation.FreeText -> {
-                if (skipFreeText || annot.id == inlineEditingTextId) return@forEach
-                val x = px(annot.xNorm); val y = py(annot.yNorm)
-                val textPx = (annot.fontSizePt * (size.width / 595f)).coerceIn(11f, 64f)
+                if (skipFreeText || annot.id == inlineEditingTextId || annot.text.isEmpty()) return@forEach
+                val x = px(annot.xNorm.coerceIn(0f, 0.94f))
+                val y = py(annot.yNorm.coerceIn(0f, 0.96f))
+                val textPx = (annot.fontSizePt * (size.width / 595f)).coerceIn(8f, 64f)
+                val bw = (annot.widthNorm.coerceIn(0.08f, 0.96f) * size.width).coerceAtLeast(44.dp.toPx())
+                val textPaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG).apply {
+                    this.color = annot.colorArgb
+                    textSize = textPx
+                    typeface = resolveTypeface(annot.fontFamily, annot.isBold, annot.isItalic)
+                    isUnderlineText = annot.isUnderline
+                }
+                val layoutAlign = when (annot.alignment) {
+                    1 -> android.text.Layout.Alignment.ALIGN_CENTER
+                    2 -> android.text.Layout.Alignment.ALIGN_OPPOSITE
+                    else -> android.text.Layout.Alignment.ALIGN_NORMAL
+                }
+                val padX = 2.dp.toPx()
+                val padY = 1.dp.toPx()
+                val layoutW = (bw - padX * 2f).roundToInt().coerceAtLeast(16)
+                val staticLayout = android.text.StaticLayout.Builder
+                    .obtain(annot.text, 0, annot.text.length, textPaint, layoutW)
+                    .setAlignment(layoutAlign)
+                    .setLineSpacing(0f, 1.20f)
+                    .setIncludePad(false)
+                    .build()
+                val bh = max(annot.heightNorm * size.height, staticLayout.height + padY * 2f)
+                val nativeCanvas = drawContext.canvas.nativeCanvas
+                nativeCanvas.save()
+                if (kotlin.math.abs(annot.rotationDeg) > 0.5f) {
+                    nativeCanvas.rotate(annot.rotationDeg, x + bw * 0.5f, y + bh * 0.5f)
+                }
                 if (annot.bgColorArgb != 0) {
-                    val bw = (annot.widthNorm * size.width).coerceAtLeast(textPx * 2f)
-                    val bh = (annot.heightNorm * size.height).coerceAtLeast(textPx * 1.4f)
-                    drawRect(Color(annot.bgColorArgb), Offset(x, y - textPx), Size(bw, bh))
+                    val bgPaint = android.graphics.Paint().apply {
+                        this.color = annot.bgColorArgb
+                        style = android.graphics.Paint.Style.FILL
+                    }
+                    nativeCanvas.drawRect(x, y, x + bw, y + bh, bgPaint)
                 }
-                drawContext.canvas.nativeCanvas.apply {
-                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG).apply {
-                        this.color = annot.colorArgb
-                        textSize = textPx
-                        typeface = resolveTypeface(annot.fontFamily, annot.isBold, annot.isItalic)
-                        isUnderlineText = annot.isUnderline
-                        textAlign = when (annot.alignment) {
-                            1 -> android.graphics.Paint.Align.CENTER
-                            2 -> android.graphics.Paint.Align.RIGHT
-                            else -> android.graphics.Paint.Align.LEFT
-                        }
-                    }
-                    val bw = (annot.widthNorm * size.width).coerceAtLeast(textPx * 2f)
-                    val drawX = when (annot.alignment) {
-                        1 -> x + bw * 0.5f
-                        2 -> x + bw
-                        else -> x
-                    }
-                    annot.text.split("\n").forEachIndexed { idx, line ->
-                        drawText(line, drawX, y + idx * (textPx * 1.25f), paint)
-                    }
-                }
-
+                nativeCanvas.translate(x + padX, y + padY)
+                staticLayout.draw(nativeCanvas)
+                nativeCanvas.restore()
             }
             is PdfEditAnnotation.ImageStamp -> {
                 val bmp = imageBitmaps[annot.imagePath]

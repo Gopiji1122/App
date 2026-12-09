@@ -2,6 +2,7 @@ package com.offlinepdf.studio.feature.reader
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -14,7 +15,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -25,7 +28,7 @@ import com.offlinepdf.studio.core.pdf.PdfSignatureVerificationReport
 import com.offlinepdf.studio.core.pdf.SignatureTrustStatus
 
 /**
- * Shared Digital Signature Verification bottom sheet used by both PdfReaderScreen and PdfEditorScreen.
+ * Shared Digital Signature Verification bottom sheet used by PdfReaderScreen and ReaderEditOverlay.
  * Enforces strict Adobe/Foxit trust gating:
  * - Green ✓ & "Print Verified PDF" unlock ONLY when Root CA is trusted (VERIFIED_TRUSTED / VERIFIED_REVISED_AFTER_SIGNING).
  * - INTACT_UNTRUSTED_CA shows amber status with 1-tap Trust Issuer CA Offline + Import Root CA (.cer / .crt).
@@ -39,7 +42,9 @@ fun DigitalSignatureVerifyBottomSheet(
     onDismiss: () -> Unit,
     onPrintVerified: (PdfSignatureInspectionItem) -> Unit,
     onTrustEmbeddedCa: () -> Unit,
-    onImportRootCa: () -> Unit
+    onImportRootCa: () -> Unit,
+    importedCaNames: List<String> = emptyList(),
+    onRemoveTrustedCa: (String) -> Unit = {}
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -163,6 +168,32 @@ fun DigitalSignatureVerifyBottomSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Import Root CA Certificate (.cer / .crt)", maxLines = 1, softWrap = false)
+            }
+            if (importedCaNames.isNotEmpty()) {
+                Text(
+                    text = "Imported Trusted Root CAs (${importedCaNames.size})",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                importedCaNames.forEach { caName ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF1E222B),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(caName, color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { onRemoveTrustedCa(caName) }) {
+                                Text("Remove", color = Color(0xFFFF8A80), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

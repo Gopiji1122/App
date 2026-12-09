@@ -193,6 +193,10 @@ fun PdfReaderScreen(
     var isSearchMode by remember { mutableStateOf(false) }
     val latestActiveValidateWidget by rememberUpdatedState(state.activeValidateWidget)
     val latestIsSearchMode by rememberUpdatedState(isSearchMode)
+    val latestIsEditOverlayOpen by rememberUpdatedState(isEditOverlayOpen)
+    val latestAllowZoomedSingleFingerPan by rememberUpdatedState(
+        !isEditOverlayOpen || (editorState.activeTool == PdfAnnotationTool.PAN && editorState.selectedAnnotationId == null && editorState.inlineEditingTextId == null)
+    )
 
     LaunchedEffect(isEditOverlayOpen) {
         if (isEditOverlayOpen) {
@@ -285,6 +289,11 @@ fun PdfReaderScreen(
         val printPath = editorState.pendingPrintFilePath ?: return@LaunchedEffect
         editorViewModel.consumePendingPrintFile()
         PdfPrintHelper.printPdfFile(context, File(printPath), editorState.documentTitle.ifBlank { state.documentTitle })
+    }
+    LaunchedEffect(editorState.pendingShareFilePath) {
+        val sharePath = editorState.pendingShareFilePath ?: return@LaunchedEffect
+        editorViewModel.consumePendingShareFile()
+        sharePdfUri(context, sharePath, editorState.documentTitle.ifBlank { state.documentTitle })
     }
     LaunchedEffect(editorState.draftRevision) {
         val draftPath = editorState.workingDraftPath ?: return@LaunchedEffect
@@ -410,6 +419,7 @@ fun PdfReaderScreen(
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = {
+                            if (latestIsEditOverlayOpen) return@detectTapGestures
                             if (latestActiveValidateWidget != null) {
                                 viewModel.dismissValidatePill()
                             } else if (!latestIsSearchMode) {
@@ -417,6 +427,7 @@ fun PdfReaderScreen(
                             }
                         },
                         onDoubleTap = { tapOffset ->
+                            if (latestIsEditOverlayOpen) return@detectTapGestures
                             scope.launch {
                                 val startScale = scaleAnim.value
                                 val startX = offsetX
@@ -468,7 +479,7 @@ fun PdfReaderScreen(
                                     offsetY = cy
 
                                     event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                } else if (activePointers == 1 && scaleAnim.value > 1.03f) {
+                                } else if (activePointers == 1 && scaleAnim.value > 1.03f && latestAllowZoomedSingleFingerPan && event.changes.none { it.isConsumed }) {
                                     val panChange = event.calculatePan()
                                     val maxX = (viewportSize.width * (scaleAnim.value - 1f)) / 2f
                                     val maxY = (viewportSize.height * (scaleAnim.value - 1f)) / 2f
@@ -508,7 +519,7 @@ fun PdfReaderScreen(
 
                     LazyColumn(
                         state = listState,
-                        userScrollEnabled = !isEditOverlayOpen || editorState.activeCategory == null,
+                        userScrollEnabled = !isEditOverlayOpen || editorState.activeTool == PdfAnnotationTool.PAN,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer(
@@ -552,16 +563,16 @@ fun PdfReaderScreen(
                                         editorViewModel.onCanvasTapOnPage(pageIndex, pt)
                                     }
                                 },
-                                onSelectLayer = { id -> editorViewModel.selectObjectById(id) },
-                                onDoubleTapTextLayer = { id -> editorViewModel.startInlineEditOnAnnotation(id) },
+                                onSelectLayer = { id -> if (id != null) editorViewModel.syncCurrentPage(pageIndex); editorViewModel.selectObjectById(id) },
+                                onDoubleTapTextLayer = { id -> editorViewModel.syncCurrentPage(pageIndex); editorViewModel.startInlineEditOnAnnotation(id) },
                                 onInlineTextChange = { id, txt -> editorViewModel.updateInlineTextLive(id, txt) },
                                 onFinishInlineText = { editorViewModel.finishInlineTextEdit() },
                                 onBeginLayerDrag = { editorViewModel.beginObjectDragUndoSnapshot() },
                                 onMoveLayer = { dx, dy -> editorViewModel.moveSelectedObjectLive(dx, dy) },
                                 onResizeLayer = { dx, dy -> editorViewModel.resizeSelectedObjectLive(dx, dy) },
-                                onTapExistingTextBlock = { blk -> editorViewModel.convertExistingTextBlockToInlineLayer(blk) },
-                                onTapExistingImageBlock = { blk -> editorViewModel.convertExistingImageBlockToLayer(blk) },
-                                onTapScannedTextBlock = { blk -> editorViewModel.convertScannedTextBlockToInlineLayer(blk) },
+                                onTapExistingTextBlock = { blk -> editorViewModel.syncCurrentPage(pageIndex); editorViewModel.convertExistingTextBlockToInlineLayer(blk) },
+                                onTapExistingImageBlock = { blk -> editorViewModel.syncCurrentPage(pageIndex); editorViewModel.convertExistingImageBlockToLayer(blk) },
+                                onTapScannedTextBlock = { blk -> editorViewModel.syncCurrentPage(pageIndex); editorViewModel.convertScannedTextBlockToInlineLayer(blk) },
                                 resolveTypeface = { fam, b, i -> editorViewModel.resolveFontTypeface(fam, b, i) },
                                 onEditMarkupDrag = { s, e -> editorViewModel.addMarkupDragOnPage(pageIndex, s, e) },
                                 onEditShapeDrag = { s, e -> editorViewModel.addShapeDragOnPage(pageIndex, s, e) },
@@ -825,7 +836,7 @@ fun PdfReaderScreen(
         }
 
         // Foxit-style floating "Validate Signature" pill when user taps dotted signature widget in Reader
-        if (state.activeValidateWidget != null) {
+        if (!isEditOverlayOpen && state.activeValidateWidget != null) {
             Surface(
                 onClick = { viewModel.openSignatureVerifySheet() },
                 shape = RoundedCornerShape(10.dp),
@@ -881,7 +892,7 @@ fun PdfReaderScreen(
                     onUndo = { editorViewModel.undo() },
                     onRedo = { editorViewModel.redo() },
                     onSave = { saveEditedPdfLauncher.launch(editorViewModel.suggestedSaveFileName()) },
-                    onShare = { sharePdfUri(context, uriString, state.documentTitle) },
+                    onShare = { editorViewModel.prepareShareCurrentPdf() },
                     onShowInfo = { showInfoDialog = true }
                 )
                 // Signed-PDF Edit Warning Banner (non-destructive: warns that editing a copy may invalidate signatures)
@@ -1024,6 +1035,11 @@ fun PdfReaderScreen(
                         color = Color.White,
                         fontSize = 13.sp
                     )
+                    if (!editorState.isSaving && (editorState.busyMessage.contains("OCR", ignoreCase = true) || editorState.busyMessage.contains("scan", ignoreCase = true))) {
+                        TextButton(onClick = { editorViewModel.cancelActiveOcr() }) {
+                            Text("Cancel", color = Color(0xFFFF8A80), fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         }
@@ -1406,7 +1422,7 @@ private fun SmoothPdfPageItem(
     tileProvider: suspend (Float, Float, Float, Float, Int) -> Bitmap?
 ) {
     var aspectRatio by remember(pageIndex, initialAspectRatio) { mutableFloatStateOf(initialAspectRatio) }
-    var bitmap by remember(pageIndex, canvasTheme, draftRenderVersion) { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(pageIndex, canvasTheme) { mutableStateOf<Bitmap?>(null) }
     var loadedWidthPx by remember(pageIndex, canvasTheme, draftRenderVersion) { mutableStateOf(0) }
     var zoomedTile by remember(pageIndex, canvasTheme, draftRenderVersion) { mutableStateOf<Bitmap?>(null) }
     var liveDragStart by remember { mutableStateOf<PdfNormPoint?>(null) }
@@ -1533,7 +1549,7 @@ private fun SmoothPdfPageItem(
                     }
                     // Render all in-place editor annotations directly on this continuous-scroll page
                     if (pageAnnotations.isNotEmpty()) {
-                        drawPageAnnotationsOverlay(pageAnnotations, imageBitmaps, selectedAnnotationId, inlineEditingTextId, skipFreeText = isEditMode, resolveTypeface = resolveTypeface)
+                        drawPageAnnotationsOverlay(pageAnnotations, imageBitmaps, selectedAnnotationId, inlineEditingTextId, skipFreeText = (isEditMode && activeEditTool == PdfAnnotationTool.PAN), resolveTypeface = resolveTypeface)
                     }
                     // Live preview while drawing/marking on this page
                     val ds = liveDragStart
@@ -1623,49 +1639,14 @@ private fun SmoothPdfPageItem(
                         }
                 )
             }
-            // Adobe/Foxit-style editable PDF text boxes (shown when Edit -> Edit Text is active)
-            if (isEditMode && existingTextBlocks.isNotEmpty()) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    existingTextBlocks.forEach { blk ->
-                        val l = blk.leftNorm * size.width
-                        val t = blk.topNorm * size.height
-                        val w = max(16f, (blk.rightNorm - blk.leftNorm) * size.width)
-                        val h = max(12f, (blk.bottomNorm - blk.topNorm) * size.height)
-                        drawRect(
-                            color = Color(0x1838BDF8),
-                            topLeft = Offset(l, t),
-                            size = Size(w, h)
-                        )
-                        drawRect(
-                            color = Color(0xFF38BDF8),
-                            topLeft = Offset(l, t),
-                            size = Size(w, h),
-                            style = Stroke(
-                                width = 1.6f,
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f), 0f)
-                            )
-                        )
-                    }
-                }
-                existingTextBlocks.forEach { blk ->
-                    Box(
-                        modifier = Modifier
-                            .offset(x = pageWidthDp * blk.leftNorm, y = pageHeightDp * blk.topNorm)
-                            .width(pageWidthDp * (blk.rightNorm - blk.leftNorm).coerceAtLeast(0.06f))
-                            .height(pageHeightDp * (blk.bottomNorm - blk.topNorm).coerceAtLeast(0.03f))
-                            .clickable { onTapExistingTextBlock(blk) }
-                    )
-                }
-            }
-
-            // Embedded Native PDF Image Boxes (amber dashed border — tap to Move / Resize / Rotate / Replace / Delete!)
-            if (isEditMode && existingImageBlocks.isNotEmpty() && scannedTextBlocks.isEmpty()) {
+            // Embedded Native PDF Image / Shape Boxes (rendered BELOW native text so text on cards/banners is always tappable first!)
+            if (isEditMode && activeEditTool == PdfAnnotationTool.PAN && existingImageBlocks.isNotEmpty() && scannedTextBlocks.isEmpty()) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     existingImageBlocks.forEach { blk ->
                         val l = blk.leftNorm * size.width
                         val t = blk.topNorm * size.height
-                        val w = max(20f, (blk.rightNorm - blk.leftNorm) * size.width)
-                        val h = max(20f, (blk.bottomNorm - blk.topNorm) * size.height)
+                        val w = max(16f, (blk.rightNorm - blk.leftNorm) * size.width)
+                        val h = max(16f, (blk.bottomNorm - blk.topNorm) * size.height)
                         drawRect(
                             color = Color(0x14F59E0B),
                             topLeft = Offset(l, t),
@@ -1686,15 +1667,85 @@ private fun SmoothPdfPageItem(
                     Box(
                         modifier = Modifier
                             .offset(x = pageWidthDp * blk.leftNorm, y = pageHeightDp * blk.topNorm)
-                            .width(pageWidthDp * (blk.rightNorm - blk.leftNorm).coerceAtLeast(0.06f))
-                            .height(pageHeightDp * (blk.bottomNorm - blk.topNorm).coerceAtLeast(0.05f))
+                            .width(pageWidthDp * (blk.rightNorm - blk.leftNorm).coerceAtLeast(0.04f))
+                            .height(pageHeightDp * (blk.bottomNorm - blk.topNorm).coerceAtLeast(0.03f))
                             .clickable { onTapExistingImageBlock(blk) }
+                    )
+                }
+            }
+
+            // Adobe/Foxit-style editable PDF text boxes (ABOVE image/shape boxes, shown ONLY when activeEditTool == PAN)
+            if (isEditMode && activeEditTool == PdfAnnotationTool.PAN && existingTextBlocks.isNotEmpty()) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    existingTextBlocks.forEach { blk ->
+                        val l = blk.leftNorm * size.width
+                        val t = blk.topNorm * size.height
+                        val w = max(12f, (blk.rightNorm - blk.leftNorm) * size.width)
+                        val h = max(10f, (blk.bottomNorm - blk.topNorm) * size.height)
+                        drawRect(
+                            color = Color(0x1838BDF8),
+                            topLeft = Offset(l, t),
+                            size = Size(w, h)
+                        )
+                        drawRect(
+                            color = Color(0xFF38BDF8),
+                            topLeft = Offset(l, t),
+                            size = Size(w, h),
+                            style = Stroke(
+                                width = 1.6f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f), 0f)
+                            )
+                        )
+                    }
+                }
+                existingTextBlocks.forEach { blk ->
+                    Box(
+                        modifier = Modifier
+                            .offset(x = pageWidthDp * blk.leftNorm, y = pageHeightDp * blk.topNorm)
+                            .width(pageWidthDp * (blk.rightNorm - blk.leftNorm).coerceAtLeast(0.03f))
+                            .height(pageHeightDp * (blk.bottomNorm - blk.topNorm).coerceAtLeast(0.018f))
+                            .clickable { onTapExistingTextBlock(blk) }
                     )
                 }
             }
 
 
 
+
+            // Scanned-Page OCR Editable Text Boxes (rendered BELOW active edited layers so edited layers stay draggable!)
+            if (isEditMode && activeEditTool == PdfAnnotationTool.PAN && scannedTextBlocks.isNotEmpty()) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    scannedTextBlocks.forEach { blk ->
+                        val l = blk.leftNorm * size.width
+                        val t = blk.topNorm * size.height
+                        val w = max(14f, (blk.rightNorm - blk.leftNorm) * size.width)
+                        val h = max(10f, (blk.bottomNorm - blk.topNorm) * size.height)
+                        drawRect(
+                            color = Color(0x1C10B981),
+                            topLeft = Offset(l, t),
+                            size = Size(w, h)
+                        )
+                        drawRect(
+                            color = Color(0xFF10B981),
+                            topLeft = Offset(l, t),
+                            size = Size(w, h),
+                            style = Stroke(
+                                width = 1.8f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f), 0f)
+                            )
+                        )
+                    }
+                }
+                scannedTextBlocks.forEach { blk ->
+                    Box(
+                        modifier = Modifier
+                            .offset(x = pageWidthDp * blk.leftNorm, y = pageHeightDp * blk.topNorm)
+                            .width(pageWidthDp * (blk.rightNorm - blk.leftNorm).coerceAtLeast(0.03f))
+                            .height(pageHeightDp * (blk.bottomNorm - blk.topNorm).coerceAtLeast(0.018f))
+                            .clickable { onTapScannedTextBlock(blk) }
+                    )
+                }
+            }
 
             // Interactive Movable, Resizable & Double-Tap-Editable Layers (FreeText & ImageStamp) in Edit Mode
             if (isEditMode && activeEditTool == PdfAnnotationTool.PAN) {
@@ -1790,7 +1841,13 @@ private fun SmoothPdfPageItem(
                                                 },
                                                 onDrag = { change, dragAmount ->
                                                     change.consume()
-                                                    dragDeltaPx += dragAmount
+                                                    val rad = Math.toRadians(annot.rotationDeg.toDouble())
+                                                    val cosA = kotlin.math.cos(rad).toFloat()
+                                                    val sinA = kotlin.math.sin(rad).toFloat()
+                                                    dragDeltaPx += Offset(
+                                                        dragAmount.x * cosA - dragAmount.y * sinA,
+                                                        dragAmount.x * sinA + dragAmount.y * cosA
+                                                    )
                                                 },
                                                 onDragEnd = {
                                                     if (dragDeltaPx != Offset.Zero) {
@@ -1883,7 +1940,13 @@ private fun SmoothPdfPageItem(
                                             },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
-                                                imgDragDeltaPx += dragAmount
+                                                val rad = Math.toRadians(annot.rotationDeg.toDouble())
+                                                val cosA = kotlin.math.cos(rad).toFloat()
+                                                val sinA = kotlin.math.sin(rad).toFloat()
+                                                imgDragDeltaPx += Offset(
+                                                    dragAmount.x * cosA - dragAmount.y * sinA,
+                                                    dragAmount.x * sinA + dragAmount.y * cosA
+                                                )
                                             },
                                             onDragEnd = {
                                                 if (imgDragDeltaPx != Offset.Zero) {
@@ -1921,43 +1984,8 @@ private fun SmoothPdfPageItem(
                 }
             }
 
-            // Scanned-Page OCR Editable Text Boxes (emerald dashed border — tap to Telea-inpaint & edit in matched font!)
-            if (isEditMode && scannedTextBlocks.isNotEmpty()) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    scannedTextBlocks.forEach { blk ->
-                        val l = blk.leftNorm * size.width
-                        val t = blk.topNorm * size.height
-                        val w = max(16f, (blk.rightNorm - blk.leftNorm) * size.width)
-                        val h = max(12f, (blk.bottomNorm - blk.topNorm) * size.height)
-                        drawRect(
-                            color = Color(0x1C10B981),
-                            topLeft = Offset(l, t),
-                            size = Size(w, h)
-                        )
-                        drawRect(
-                            color = Color(0xFF10B981),
-                            topLeft = Offset(l, t),
-                            size = Size(w, h),
-                            style = Stroke(
-                                width = 1.8f,
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f), 0f)
-                            )
-                        )
-                    }
-                }
-                scannedTextBlocks.forEach { blk ->
-                    Box(
-                        modifier = Modifier
-                            .offset(x = pageWidthDp * blk.leftNorm, y = pageHeightDp * blk.topNorm)
-                            .width(pageWidthDp * (blk.rightNorm - blk.leftNorm).coerceAtLeast(0.06f))
-                            .height(pageHeightDp * (blk.bottomNorm - blk.topNorm).coerceAtLeast(0.028f))
-                            .clickable { onTapScannedTextBlock(blk) }
-                    )
-                }
-            }
-
-            // Transparent tap targets directly over each detected signature widget (Foxit-style)
-            detectedSigWidgets.forEach { dw ->
+            // Transparent tap targets directly over each detected signature widget (Reader mode only)
+            if (!isEditMode) detectedSigWidgets.forEach { dw ->
                 Box(
                     modifier = Modifier
                         .offset(x = pageWidthDp * dw.leftNorm, y = pageHeightDp * dw.topNorm)

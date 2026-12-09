@@ -208,7 +208,9 @@ class PdfEditorViewModel @Inject constructor(
     private var activeHandle: PdfDocumentHandle? = null
     private var sourceLocalPath: String? = null
     private var workingDraftFile: File? = null
+    private var originalPristineFile: File? = null
     private var preWatermarkBackupFile: File? = null
+    private var watermarkDraftRevision: Int = -1
     private var activePassword: String? = null
     private var loadedUri: String? = null
     private var renderJob: Job? = null
@@ -229,7 +231,7 @@ class PdfEditorViewModel @Inject constructor(
         if (!draft.exists()) return null
         return runCatching {
             val dir = File(context.cacheDir, "undo_drafts").apply { mkdirs() }
-            val snap = File(dir, "snap_${System.currentTimeMillis()}_${undoStack.size}.pdf")
+            val snap = File(dir, "snap_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.pdf")
             draft.copyTo(snap, overwrite = true)
             snap.absolutePath
         }.getOrNull()
@@ -307,16 +309,21 @@ class PdfEditorViewModel @Inject constructor(
                 val entity = storageRepository.importPickedDocument(uri)
                 val localCopy = storageRepository.materializeReadOnlyCopy(uri)
                 val draftsDir = File(context.filesDir, "active_drafts").apply { mkdirs() }
+                val safeBase = entity.displayName.removeSuffix(".pdf").replace(Regex("[^A-Za-z0-9._-]"), "_").take(32).ifBlank { "Draft" }
                 val draftFile = if (localCopy.parentFile?.name == "active_drafts") {
                     localCopy
                 } else {
-                    val safeBase = entity.displayName.removeSuffix(".pdf").replace(Regex("[^A-Za-z0-9._-]"), "_").take(32).ifBlank { "Draft" }
                     File(draftsDir, "${safeBase}_draft_${Math.abs(uriString.hashCode()) % 10000}.pdf").also { dst ->
                         withContext(ioDispatcher) { localCopy.copyTo(dst, overwrite = true) }
                     }
                 }
+                val pristineFile = File(draftsDir, "${safeBase}_pristine_${Math.abs(uriString.hashCode()) % 10000}.pdf")
+                withContext(ioDispatcher) {
+                    localCopy.copyTo(pristineFile, overwrite = true)
+                }
+                originalPristineFile = pristineFile
                 workingDraftFile = draftFile
-                sourceLocalPath = draftFile.absolutePath
+                sourceLocalPath = pristineFile.absolutePath
 
                 when (val res = pdfEngine.openDocument(draftFile.absolutePath)) {
                     is PdfOpenResult.Opened -> {
@@ -465,25 +472,8 @@ class PdfEditorViewModel @Inject constructor(
     fun nextPage() = goToPage(_uiState.value.currentPage + 1)
 
     // ---- Mode & Tool Controls ----
-    fun selectEditorMode(mode: PdfEditorMode) {
-        val defaultTool = when (mode) {
-            PdfEditorMode.COMMENT -> PdfAnnotationTool.HIGHLIGHT
-            PdfEditorMode.FILL_AND_SIGN -> PdfAnnotationTool.FILL_TEXT
-        }
-        val defaultColor = when (mode) {
-            PdfEditorMode.COMMENT -> Color.parseColor("#FFEB3B")
-            PdfEditorMode.FILL_AND_SIGN -> Color.parseColor("#111827")
-        }
-        _uiState.update {
-            it.copy(
-                editorMode = mode,
-                activeTool = defaultTool,
-                activeColorArgb = defaultColor
-            )
-        }
-    }
-
-    fun selectTool(tool: PdfAnnotationTool) {
+fun selectTool(tool: PdfAnnotationTool) {
+        finishInlineTextEdit()
         // Tapping an already-active tool deselects it and returns to Select/Auto-Edit mode
         if (tool != PdfAnnotationTool.PAN && _uiState.value.activeTool == tool) {
             _uiState.update {
@@ -814,12 +804,14 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun beginObjectDragUndoSnapshot() {
+        if (_uiState.value.isBusyTool) return
         undoStack.add(EditorUndoSnapshot(_uiState.value.annotations))
         redoStack.clear()
         _uiState.update { it.copy(canUndo = undoStack.isNotEmpty(), canRedo = false, hasUnsavedChanges = true) }
     }
 
     fun moveSelectedObjectLive(dxNorm: Float, dyNorm: Float) {
+        if (_uiState.value.isBusyTool) return
         val id = _uiState.value.selectedAnnotationId ?: return
         _uiState.update { st ->
             st.copy(
@@ -845,6 +837,7 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun resizeSelectedObjectLive(dxNorm: Float, dyNorm: Float) {
+        if (_uiState.value.isBusyTool) return
         val id = _uiState.value.selectedAnnotationId ?: return
         _uiState.update { st ->
             st.copy(
@@ -977,16 +970,17 @@ class PdfEditorViewModel @Inject constructor(
     fun openCommentsSheet(show: Boolean) = _uiState.update { it.copy(showCommentsSheet = show) }
 
     fun undo() {
-        if (undoStack.isEmpty()) return
-        val prev = undoStack.removeAt(undoStack.lastIndex)
-        val currentBackup = if (prev.draftBackupPath != null) snapshotDraftForUndo() else null
-        redoStack.add(EditorUndoSnapshot(_uiState.value.annotations, currentBackup))
+        if (undoStack.isEmpty() || _uiState.value.isBusyTool) return
+        val prev = undoStack.last()
+        val curAnnots = _uiState.value.annotations
 
         val backupPath = prev.draftBackupPath
         val draft = workingDraftFile
         if (backupPath != null && draft != null) {
             val backupFile = File(backupPath)
             viewModelScope.launch {
+                _uiState.update { it.copy(isBusyTool = true, busyMessage = "Undoing change...") }
+                val currentBackup = withContext(ioDispatcher) { snapshotDraftForUndo() }
                 val restored = withContext(ioDispatcher) {
                     runCatching {
                         if (backupFile.exists()) {
@@ -995,25 +989,36 @@ class PdfEditorViewModel @Inject constructor(
                         } else false
                     }.getOrDefault(false)
                 }
+                if (!restored) {
+                    _uiState.update { it.copy(isBusyTool = false, errorMessage = "Could not restore previous PDF state.") }
+                    return@launch
+                }
+                undoStack.removeAt(undoStack.lastIndex)
+                redoStack.add(EditorUndoSnapshot(curAnnots, currentBackup))
                 val pageIdx = _uiState.value.currentPage
-                val updatedTextBlocks = if (restored) existingTextEngine.extractTextBlocks(draft.absolutePath, pageIdx, activePassword).getOrDefault(emptyList()) else null
-                val updatedImgBlocks = if (restored) extractCombinedImageAndGraphicBlocks(draft.absolutePath, pageIdx, updatedTextBlocks.orEmpty()) else null
+                val updatedTextBlocks = existingTextEngine.extractTextBlocks(draft.absolutePath, pageIdx, activePassword).getOrDefault(emptyList())
+                val updatedImgBlocks = extractCombinedImageAndGraphicBlocks(draft.absolutePath, pageIdx, updatedTextBlocks)
                 _uiState.update { st ->
                     st.copy(
+                        isBusyTool = false,
                         annotations = prev.annotations,
                         selectedAnnotationId = null,
                         inlineEditingTextId = null,
                         canUndo = undoStack.isNotEmpty(),
                         canRedo = redoStack.isNotEmpty(),
                         hasUnsavedChanges = prev.annotations.isNotEmpty() || undoStack.isNotEmpty(),
-                        draftRevision = if (restored) st.draftRevision + 1 else st.draftRevision,
+                        hasDraftEdits = undoStack.isNotEmpty(),
+                        draftRevision = st.draftRevision + 1,
                         workingDraftPath = draft.absolutePath,
-                        pageTextBlocksByPage = if (updatedTextBlocks != null) st.pageTextBlocksByPage + (pageIdx to updatedTextBlocks) else st.pageTextBlocksByPage,
-                        pageImageBlocksByPage = if (updatedImgBlocks != null) st.pageImageBlocksByPage + (pageIdx to updatedImgBlocks) else st.pageImageBlocksByPage
+                        scannedTextBlocksByPage = emptyMap(),
+                        pageTextBlocksByPage = mapOf(pageIdx to updatedTextBlocks),
+                        pageImageBlocksByPage = mapOf(pageIdx to updatedImgBlocks)
                     )
                 }
             }
         } else {
+            undoStack.removeAt(undoStack.lastIndex)
+            redoStack.add(EditorUndoSnapshot(curAnnots, null))
             _uiState.update {
                 it.copy(
                     annotations = prev.annotations,
@@ -1021,23 +1026,24 @@ class PdfEditorViewModel @Inject constructor(
                     inlineEditingTextId = null,
                     canUndo = undoStack.isNotEmpty(),
                     canRedo = redoStack.isNotEmpty(),
-                    hasUnsavedChanges = prev.annotations.isNotEmpty()
+                    hasUnsavedChanges = prev.annotations.isNotEmpty() || undoStack.isNotEmpty()
                 )
             }
         }
     }
 
     fun redo() {
-        if (redoStack.isEmpty()) return
-        val next = redoStack.removeAt(redoStack.lastIndex)
-        val currentBackup = if (next.draftBackupPath != null) snapshotDraftForUndo() else null
-        undoStack.add(EditorUndoSnapshot(_uiState.value.annotations, currentBackup))
+        if (redoStack.isEmpty() || _uiState.value.isBusyTool) return
+        val next = redoStack.last()
+        val curAnnots = _uiState.value.annotations
 
         val backupPath = next.draftBackupPath
         val draft = workingDraftFile
         if (backupPath != null && draft != null) {
             val backupFile = File(backupPath)
             viewModelScope.launch {
+                _uiState.update { it.copy(isBusyTool = true, busyMessage = "Redoing change...") }
+                val currentBackup = withContext(ioDispatcher) { snapshotDraftForUndo() }
                 val restored = withContext(ioDispatcher) {
                     runCatching {
                         if (backupFile.exists()) {
@@ -1046,25 +1052,35 @@ class PdfEditorViewModel @Inject constructor(
                         } else false
                     }.getOrDefault(false)
                 }
+                if (!restored) {
+                    _uiState.update { it.copy(isBusyTool = false, errorMessage = "Could not restore redo PDF state.") }
+                    return@launch
+                }
+                redoStack.removeAt(redoStack.lastIndex)
+                undoStack.add(EditorUndoSnapshot(curAnnots, currentBackup))
                 val pageIdx = _uiState.value.currentPage
-                val updatedTextBlocks = if (restored) existingTextEngine.extractTextBlocks(draft.absolutePath, pageIdx, activePassword).getOrDefault(emptyList()) else null
-                val updatedImgBlocks = if (restored) extractCombinedImageAndGraphicBlocks(draft.absolutePath, pageIdx, updatedTextBlocks.orEmpty()) else null
+                val updatedTextBlocks = existingTextEngine.extractTextBlocks(draft.absolutePath, pageIdx, activePassword).getOrDefault(emptyList())
+                val updatedImgBlocks = extractCombinedImageAndGraphicBlocks(draft.absolutePath, pageIdx, updatedTextBlocks)
                 _uiState.update { st ->
                     st.copy(
+                        isBusyTool = false,
                         annotations = next.annotations,
                         selectedAnnotationId = null,
                         inlineEditingTextId = null,
                         canUndo = undoStack.isNotEmpty(),
                         canRedo = redoStack.isNotEmpty(),
                         hasUnsavedChanges = true,
-                        draftRevision = if (restored) st.draftRevision + 1 else st.draftRevision,
+                        draftRevision = st.draftRevision + 1,
                         workingDraftPath = draft.absolutePath,
-                        pageTextBlocksByPage = if (updatedTextBlocks != null) st.pageTextBlocksByPage + (pageIdx to updatedTextBlocks) else st.pageTextBlocksByPage,
-                        pageImageBlocksByPage = if (updatedImgBlocks != null) st.pageImageBlocksByPage + (pageIdx to updatedImgBlocks) else st.pageImageBlocksByPage
+                        scannedTextBlocksByPage = emptyMap(),
+                        pageTextBlocksByPage = mapOf(pageIdx to updatedTextBlocks),
+                        pageImageBlocksByPage = mapOf(pageIdx to updatedImgBlocks)
                     )
                 }
             }
         } else {
+            redoStack.removeAt(redoStack.lastIndex)
+            undoStack.add(EditorUndoSnapshot(curAnnots, null))
             _uiState.update {
                 it.copy(
                     annotations = next.annotations,
@@ -1085,6 +1101,7 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun resetEditMenuSelection() {
+        finishInlineTextEdit()
         _uiState.update {
             it.copy(
                 activeCategory = null,
@@ -1097,6 +1114,7 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun clearActiveTool() {
+        finishInlineTextEdit()
         _uiState.update {
             it.copy(
                 activeTool = PdfAnnotationTool.PAN,
@@ -1106,6 +1124,7 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun selectCategory(cat: EditorCategory) {
+        finishInlineTextEdit()
         val current = _uiState.value.activeCategory
         if (current == cat) {
             // Tapping the active tab closes its submenu and clears any active tool
@@ -1149,12 +1168,24 @@ class PdfEditorViewModel @Inject constructor(
         val annots = _uiState.value.annotations
         if (annots.isEmpty()) return true
         val tmp = File(context.cacheDir, "flush_${System.currentTimeMillis()}.pdf")
-        val res = annotationEngine.saveAnnotatedCopy(draft.absolutePath, tmp.absolutePath, annots)
+        val res = annotationEngine.saveAnnotatedCopy(draft.absolutePath, tmp.absolutePath, annots, password = activePassword)
         if (res.isSuccess && tmp.exists()) {
             withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
             undoStack.clear()
             redoStack.clear()
-            _uiState.update { it.copy(annotations = emptyList(), canUndo = false, canRedo = false, hasDraftEdits = true, hasUnsavedChanges = true) }
+            _uiState.update {
+                it.copy(
+                    annotations = emptyList(),
+                    selectedAnnotationId = null,
+                    inlineEditingTextId = null,
+                    canUndo = false,
+                    canRedo = false,
+                    hasDraftEdits = true,
+                    hasUnsavedChanges = true,
+                    draftRevision = it.draftRevision + 1,
+                    workingDraftPath = draft.absolutePath
+                )
+            }
             return true
         }
         runCatching { tmp.delete() }
@@ -1178,6 +1209,9 @@ class PdfEditorViewModel @Inject constructor(
                         currentPage = safePage,
                         hasDraftEdits = true,
                         hasUnsavedChanges = true,
+                        pageTextBlocksByPage = emptyMap(),
+                        pageImageBlocksByPage = emptyMap(),
+                        scannedTextBlocksByPage = emptyMap(),
                         statusMessage = toast, draftRevision = it.draftRevision + 1, workingDraftPath = draft.absolutePath
                     )
                 }
@@ -1755,6 +1789,8 @@ class PdfEditorViewModel @Inject constructor(
 
     // ---- Manual Save to Storage (Only when User Explicitly Taps Save!) ----
     fun saveAnnotatedCopyToUri(destinationUri: Uri) {
+        if (_uiState.value.isBusyTool || _uiState.value.isSaving) return
+        finishInlineTextEdit()
         val draft = workingDraftFile ?: return
         val annots = _uiState.value.annotations
         viewModelScope.launch {
@@ -1762,7 +1798,7 @@ class PdfEditorViewModel @Inject constructor(
             try {
                 val sourceToExport = if (annots.isNotEmpty()) {
                     val tempOut = File(context.cacheDir, "export_${System.currentTimeMillis()}.pdf")
-                    val res = annotationEngine.saveAnnotatedCopy(draft.absolutePath, tempOut.absolutePath, annots)
+                    val res = annotationEngine.saveAnnotatedCopy(draft.absolutePath, tempOut.absolutePath, annots, password = activePassword)
                     if (res.isFailure || !tempOut.exists()) {
                         _uiState.update { it.copy(errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Failed to save.") }
                         return@launch
@@ -1830,7 +1866,7 @@ class PdfEditorViewModel @Inject constructor(
 
     fun requestExit(onBack: () -> Unit) {
         val st = _uiState.value
-        if (st.hasUnsavedChanges || st.hasDraftEdits || st.annotations.isNotEmpty()) {
+        if (st.hasUnsavedChanges || st.hasDraftEdits) {
             _uiState.update { it.copy(showDiscardDialog = true) }
         } else {
             onBack()
@@ -1843,15 +1879,18 @@ class PdfEditorViewModel @Inject constructor(
      * restores the working draft back to the untouched original source PDF, and clears checkpoints.
      */
     fun discardAllUnsavedEditsAndResetDraft(onDone: () -> Unit) {
+        if (_uiState.value.isBusyTool) {
+            ocrEngine.cancelOngoingOcr()
+        }
         viewModelScope.launch {
-            val src = sourceLocalPath
+            _uiState.update { it.copy(isBusyTool = true, showDiscardDialog = false, busyMessage = "Discarding changes...") }
+            val pristine = originalPristineFile ?: sourceLocalPath?.let { File(it) }
             val draft = workingDraftFile
-            if (src != null && draft != null) {
+            if (pristine != null && draft != null && pristine.absolutePath != draft.absolutePath) {
                 withContext(ioDispatcher) {
                     runCatching {
-                        val srcFile = File(src)
-                        if (srcFile.exists()) {
-                            srcFile.copyTo(draft, overwrite = true)
+                        if (pristine.exists()) {
+                            pristine.copyTo(draft, overwrite = true)
                         }
                     }
                 }
@@ -1859,19 +1898,24 @@ class PdfEditorViewModel @Inject constructor(
             loadedUri?.let { key ->
                 runCatching { checkpointStore.clearCheckpoint(key) }
             }
+            preWatermarkBackupFile = null
+            watermarkDraftRevision = -1
             undoStack.clear()
             redoStack.clear()
             _uiState.update { st ->
                 st.copy(
+                    isBusyTool = false,
                     annotations = emptyList(),
                     selectedAnnotationId = null,
                     inlineEditingTextId = null,
+                    pageTextBlocks = emptyList(),
                     scannedTextBlocksByPage = emptyMap(),
                     pageTextBlocksByPage = emptyMap(),
                     pageImageBlocksByPage = emptyMap(),
                     activeCategory = null,
                     activeTool = PdfAnnotationTool.PAN,
                     isEditExistingTextMode = false,
+                    hasActiveWatermark = false,
                     canUndo = false,
                     canRedo = false,
                     hasUnsavedChanges = false,
@@ -1887,6 +1931,12 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun dismissDiscardDialog() = _uiState.update { it.copy(showDiscardDialog = false) }
+
+    fun cancelActiveOcr() {
+        ocrEngine.cancelOngoingOcr()
+        _uiState.update { it.copy(isBusyTool = false, statusMessage = "OCR cancelled") }
+    }
+
     fun clearMessages() = _uiState.update { it.copy(statusMessage = null, errorMessage = null) }
 
     // ---- Stage 4: Crash Recovery Actions ----
@@ -2184,25 +2234,7 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     // ---- v11.0: 3-Section Unified Workspace (Read Mode <-> Edit Mode), Strict 6-Item Menu & Foxit Validation ----
-    fun setReadMode(readMode: Boolean) {
-        _uiState.update {
-            it.copy(
-                isReadMode = readMode,
-                activeTool = if (readMode) PdfAnnotationTool.PAN else it.activeTool,
-                selectedAnnotationId = if (readMode) null else it.selectedAnnotationId,
-            )
-        }
-        if (!readMode) {
-            val draftPath = workingDraftFile?.absolutePath ?: return
-            val pageIdx = _uiState.value.currentPage
-            viewModelScope.launch {
-                val blocks = existingTextEngine.extractTextBlocks(draftPath, pageIdx, activePassword).getOrDefault(emptyList())
-                _uiState.update { if (it.currentPage == pageIdx) it.copy(pageTextBlocks = blocks) else it }
-            }
-        }
-    }
-
-    fun toggleInvertPdfTheme() {
+fun toggleInvertPdfTheme() {
         _uiState.update { it.copy(invertPdfColors = !it.invertPdfColors) }
         synchronized(pageBitmapCache) { pageBitmapCache.clear() }
         renderPage(_uiState.value.currentPage)
@@ -2354,28 +2386,17 @@ class PdfEditorViewModel @Inject constructor(
         }
     }
 
-    fun toggleEditExistingTextMode() {
-        val next = !_uiState.value.isEditExistingTextMode
-        _uiState.update {
-            it.copy(
-                isEditExistingTextMode = next,
-                activeTool = PdfAnnotationTool.PAN,
-                selectedAnnotationId = if (next) null else it.selectedAnnotationId,
-                inlineEditingTextId = null,
-                statusMessage = if (next) "Tap any PDF text box to edit it directly" else null
-            )
-        }
-        if (next) {
-            loadExistingTextBlocksForPage(_uiState.value.currentPage)
-        }
-    }
-
-    private suspend fun extractCombinedImageAndGraphicBlocks(
+private suspend fun extractCombinedImageAndGraphicBlocks(
         draftPath: String,
         pageIndex: Int,
         textBlocks: List<ExistingPdfTextBlock>
     ): List<ExistingPdfImageBlock> {
-        val nativeImgs = existingTextEngine.extractImageBlocks(draftPath, pageIndex, activePassword).getOrDefault(emptyList())
+        val rawNativeImgs = existingTextEngine.extractImageBlocks(draftPath, pageIndex, activePassword).getOrDefault(emptyList())
+        val nativeImgs = if (textBlocks.isEmpty()) {
+            rawNativeImgs.filterNot { ((it.rightNorm - it.leftNorm) * (it.bottomNorm - it.topNorm)) >= 0.85f }
+        } else {
+            rawNativeImgs
+        }
         val rendered = existingTextEngine.renderPageBitmapForAnalysis(draftPath, pageIndex, maxSidePx = 1000, password = activePassword)
             ?: return nativeImgs
         val (bmp, _, _) = rendered
@@ -2433,6 +2454,7 @@ class PdfEditorViewModel @Inject constructor(
      * (baking any user rotation first), ignoring native PDF text outside the image.
      */
     fun editScanTextOnSelectedImage() {
+        if (_uiState.value.isBusyTool) return
         val sel = _uiState.value.selectedAnnotation as? PdfEditAnnotation.ImageStamp ?: run {
             makeScanTextEditableOnCurrentPage()
             return
@@ -2511,8 +2533,22 @@ class PdfEditorViewModel @Inject constructor(
                 } else {
                     uprightBmp
                 }
+                val cropW = cropBmp.width.toFloat().coerceAtLeast(1f)
+                val cropH = cropBmp.height.toFloat().coerceAtLeast(1f)
+                val fullW = uprightBmp.width.toFloat().coerceAtLeast(1f)
+                val fullH = uprightBmp.height.toFloat().coerceAtLeast(1f)
                 val words = try {
-                    ocrEngine.recognizeScannedPageWords(cropBmp)
+                    val rawWords = ocrEngine.recognizeScannedPageWords(cropBmp)
+                    if (inset > 0) {
+                        rawWords.map { w ->
+                            w.copy(
+                                leftNorm = ((w.leftNorm * cropW + inset) / fullW).coerceIn(0f, 1f),
+                                topNorm = ((w.topNorm * cropH + inset) / fullH).coerceIn(0f, 1f),
+                                rightNorm = ((w.rightNorm * cropW + inset) / fullW).coerceIn(0f, 1f),
+                                bottomNorm = ((w.bottomNorm * cropH + inset) / fullH).coerceIn(0f, 1f)
+                            )
+                        }
+                    } else rawWords
                 } finally {
                     if (cropBmp !== uprightBmp) runCatching { cropBmp.recycle() }
                 }
@@ -2574,6 +2610,7 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun makeScanTextEditableOnCurrentPage() {
+        if (_uiState.value.isBusyTool) return
         val draft = workingDraftFile ?: return
         val pageIndex = _uiState.value.currentPage
         viewModelScope.launch {
@@ -2621,7 +2658,18 @@ class PdfEditorViewModel @Inject constructor(
                     return@launch
                 }
                 _uiState.update { it.copy(busyMessage = "Running high-precision scan OCR on Page ${pageIndex + 1}...") }
-                val words: List<OcrWordBox> = ocrEngine.recognizeScannedPageWords(pageBmp)
+                val nativeBlocksForFilter = existingTextEngine.extractTextBlocks(draft.absolutePath, pageIndex, activePassword).getOrDefault(emptyList())
+                val nativeImgsForOcr = existingTextEngine.extractImageBlocks(draft.absolutePath, pageIndex, activePassword).getOrDefault(emptyList())
+                // On mixed pages (native text + embedded photos), mask out embedded photos (< 60% page area)
+                // so OCR doesn't hallucinate garbage text over photos; user can still tap any photo -> Edit Scan Text!
+                val photoExcludeRegions = if (nativeBlocksForFilter.isNotEmpty()) {
+                    nativeImgsForOcr
+                        .filter { ((it.rightNorm - it.leftNorm) * (it.bottomNorm - it.topNorm)) < 0.60f }
+                        .map { floatArrayOf(it.leftNorm, it.topNorm, it.rightNorm, it.bottomNorm) }
+                } else {
+                    emptyList()
+                }
+                val words: List<OcrWordBox> = ocrEngine.recognizeScannedPageWords(pageBmp, photoExcludeRegions)
                 if (words.isNotEmpty()) {
                     ocrResultCache.savePage(draft.absolutePath, pageIndex, words)
                 }
@@ -2647,14 +2695,18 @@ class PdfEditorViewModel @Inject constructor(
                     ocrWords = words
                 )
                 // Keep native PDF text as blue boxes and show emerald boxes strictly on scanned-image lines
-                val scanBlocks = rawScanBlocks.filter { sb ->
-                    val cx = (sb.leftNorm + sb.rightNorm) * 0.5f
-                    val cy = (sb.topNorm + sb.bottomNorm) * 0.5f
-                    nativeBlocks.none { nb ->
-                        cx in (nb.leftNorm - 0.01f)..(nb.rightNorm + 0.01f) &&
-                            cy in (nb.topNorm - 0.01f)..(nb.bottomNorm + 0.01f)
+                val scanBlocks = if (nativeBlocks.isEmpty()) {
+                    rawScanBlocks
+                } else {
+                    rawScanBlocks.filter { sb ->
+                        val cx = (sb.leftNorm + sb.rightNorm) * 0.5f
+                        val cy = (sb.topNorm + sb.bottomNorm) * 0.5f
+                        nativeBlocks.none { nb ->
+                            cx in (nb.leftNorm - 0.01f)..(nb.rightNorm + 0.01f) &&
+                                cy in (nb.topNorm - 0.01f)..(nb.bottomNorm + 0.01f)
+                        }
                     }
-                }.ifEmpty { rawScanBlocks }
+                }
 
                 _uiState.update { st ->
                     st.copy(
@@ -2664,10 +2716,10 @@ class PdfEditorViewModel @Inject constructor(
                         inlineEditingTextId = null,
                         activeTool = PdfAnnotationTool.PAN,
                         scannedTextBlocksByPage = st.scannedTextBlocksByPage + (pageIndex to scanBlocks),
-                        statusMessage = if (scanBlocks.isNotEmpty()) {
-                            "${scanBlocks.size} scanned text lines ready — tap any green box to edit"
-                        } else {
-                            "No editable text lines detected on Page ${pageIndex + 1}."
+                        statusMessage = when {
+                            scanBlocks.isNotEmpty() -> "${scanBlocks.size} scanned text lines ready — tap any green box to edit"
+                            nativeBlocks.isNotEmpty() -> "This page already has editable native text — tap any blue box directly."
+                            else -> "No editable text lines detected on Page ${pageIndex + 1}."
                         }
                     )
                 }
@@ -2686,6 +2738,7 @@ class PdfEditorViewModel @Inject constructor(
      *    size, bold/italic, and sampled ink color!
      */
     fun convertScannedTextBlockToInlineLayer(block: ScannedEditableTextBlock) {
+        if (_uiState.value.isBusyTool) return
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Inpainting paper background & matching font...") }
@@ -2833,6 +2886,7 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun convertExistingImageBlockToLayer(block: ExistingPdfImageBlock) {
+        if (_uiState.value.isBusyTool) return
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Selecting embedded PDF image...") }
@@ -2892,6 +2946,7 @@ class PdfEditorViewModel @Inject constructor(
      * an editable, movable, resizable FreeText layer at the exact same coordinates with inline typing!
      */
     fun convertExistingTextBlockToInlineLayer(block: ExistingPdfTextBlock) {
+        if (_uiState.value.isBusyTool) return
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Preparing PDF text for editing...") }
@@ -2968,6 +3023,7 @@ class PdfEditorViewModel @Inject constructor(
                 )
                 commitAnnotationList(_uiState.value.annotations + layer, draftBackupPath = preEditBackup)
                 val updatedBlocks = existingTextEngine.extractTextBlocks(draft.absolutePath, block.pageIndex, activePassword).getOrDefault(emptyList())
+                val updatedImgs = extractCombinedImageAndGraphicBlocks(draft.absolutePath, block.pageIndex, updatedBlocks)
                 _uiState.update { st ->
                     st.copy(
                         isBusyTool = false,
@@ -2978,6 +3034,7 @@ class PdfEditorViewModel @Inject constructor(
                         draftRevision = st.draftRevision + 1,
                         workingDraftPath = draft.absolutePath,
                         pageTextBlocksByPage = st.pageTextBlocksByPage + (block.pageIndex to updatedBlocks),
+                        pageImageBlocksByPage = st.pageImageBlocksByPage + (block.pageIndex to updatedImgs),
                         statusMessage = "Editing PDF text directly — drag to move or type inline"
                     )
                 }
@@ -3254,10 +3311,16 @@ class PdfEditorViewModel @Inject constructor(
         scopeMode: Int,
         customRange: String
     ) {
+        if (_uiState.value.isBusyTool) return
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Applying watermark...", showWatermarkDialog = false) }
+            val hadPostWmEdits = _uiState.value.annotations.isNotEmpty() ||
+                (watermarkDraftRevision >= 0 && _uiState.value.draftRevision > watermarkDraftRevision)
             flushPendingAnnotationsIntoDraft()
+            if (hadPostWmEdits) {
+                preWatermarkBackupFile = null
+            }
             val backup = preWatermarkBackupFile ?: File(context.cacheDir, "pre_wm_${System.currentTimeMillis()}.pdf").also {
                 withContext(ioDispatcher) { draft.copyTo(it, overwrite = true) }
                 preWatermarkBackupFile = it
@@ -3280,6 +3343,7 @@ class PdfEditorViewModel @Inject constructor(
                 withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
                 _uiState.update { it.copy(hasActiveWatermark = true) }
                 reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "Watermark applied")
+                watermarkDraftRevision = _uiState.value.draftRevision
             } else {
                 runCatching { tmp.delete() }
                 _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Watermark failed.") }
@@ -3293,6 +3357,7 @@ class PdfEditorViewModel @Inject constructor(
         scopeMode: Int,
         customRange: String
     ) {
+        if (_uiState.value.isBusyTool) return
         val draft = workingDraftFile ?: return
         val imgPath = _uiState.value.watermarkImagePath ?: run {
             _uiState.update { it.copy(errorMessage = "Choose a PNG/image first.") }
@@ -3300,7 +3365,12 @@ class PdfEditorViewModel @Inject constructor(
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Applying image watermark...", showWatermarkDialog = false) }
+            val hadPostWmEdits = _uiState.value.annotations.isNotEmpty() ||
+                (watermarkDraftRevision >= 0 && _uiState.value.draftRevision > watermarkDraftRevision)
             flushPendingAnnotationsIntoDraft()
+            if (hadPostWmEdits) {
+                preWatermarkBackupFile = null
+            }
             val backup = preWatermarkBackupFile ?: File(context.cacheDir, "pre_wm_${System.currentTimeMillis()}.pdf").also {
                 withContext(ioDispatcher) { draft.copyTo(it, overwrite = true) }
                 preWatermarkBackupFile = it
@@ -3321,6 +3391,7 @@ class PdfEditorViewModel @Inject constructor(
                 withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
                 _uiState.update { it.copy(hasActiveWatermark = true) }
                 reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "Image watermark applied")
+                watermarkDraftRevision = _uiState.value.draftRevision
             } else {
                 runCatching { tmp.delete() }
                 _uiState.update { it.copy(isBusyTool = false, errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Image watermark failed.") }
@@ -3329,12 +3400,24 @@ class PdfEditorViewModel @Inject constructor(
     }
 
     fun removeWatermarkInPlace() {
+        if (_uiState.value.isBusyTool) return
         val draft = workingDraftFile ?: return
         val backup = preWatermarkBackupFile ?: return
         if (!backup.exists()) return
+        if (_uiState.value.annotations.isNotEmpty() || (watermarkDraftRevision >= 0 && _uiState.value.draftRevision > watermarkDraftRevision)) {
+            _uiState.update {
+                it.copy(
+                    showWatermarkDialog = false,
+                    statusMessage = "Edits were made after adding watermark — delete watermark skipped to protect your edits."
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Removing watermark...", showWatermarkDialog = false) }
             withContext(ioDispatcher) { backup.copyTo(draft, overwrite = true) }
+            preWatermarkBackupFile = null
+            watermarkDraftRevision = -1
             _uiState.update { it.copy(hasActiveWatermark = false) }
             reloadWorkingDraftAndSyncRecent(_uiState.value.currentPage, "Watermark deleted cleanly")
         }

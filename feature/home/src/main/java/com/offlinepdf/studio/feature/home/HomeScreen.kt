@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FormatListNumbered
@@ -70,6 +71,7 @@ import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
@@ -131,6 +133,8 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var renamingDoc by remember { mutableStateOf<DocumentEntity?>(null) }
+    var renameInput by remember { mutableStateOf("") }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
 
@@ -577,6 +581,7 @@ fun HomeScreen(
                                     onEdit = { onOpenEditor(doc.uriString, null) },
                                     onVerifySig = { onOpenEditor(doc.uriString, "VERIFY_SIGNATURE") },
                                     onToggleStar = { viewModel.toggleFavorite(doc) },
+                                    onRename = { renamingDoc = doc; renameInput = doc.displayName },
                                     onRemove = { viewModel.removeFromLibrary(doc) }
                                 )
                             }
@@ -714,6 +719,35 @@ fun HomeScreen(
             }
         )
     }
+
+    renamingDoc?.let { targetDoc ->
+        AlertDialog(
+            onDismissRequest = { renamingDoc = null },
+            title = { Text("Rename Document") },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    singleLine = true,
+                    label = { Text("Display Name") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.renameInLibrary(targetDoc, renameInput)
+                        renamingDoc = null
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingDoc = null }) { Text("Cancel") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -833,6 +867,7 @@ private fun AuraPdfDocumentCard(
     onEdit: () -> Unit,
     onVerifySig: () -> Unit,
     onToggleStar: () -> Unit,
+    onRename: () -> Unit = {},
     onRemove: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -925,6 +960,11 @@ private fun AuraPdfDocumentCard(
                         text = { Text("Verify Digital Signature") },
                         leadingIcon = { Icon(Icons.Outlined.VerifiedUser, contentDescription = null) },
                         onClick = { menuExpanded = false; onVerifySig() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Rename") },
+                        leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = null) },
+                        onClick = { menuExpanded = false; onRename() }
                     )
                     DropdownMenuItem(
                         text = { Text("Remove from Recent") },

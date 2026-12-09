@@ -179,19 +179,28 @@ class MuPdfAnnotationEngine @Inject constructor(
                 val r = PdfAnnotationCoordinateMath.toPdfX((item.xNorm + item.widthNorm).coerceAtMost(0.98f), x0, w)
                 val b = PdfAnnotationCoordinateMath.toPdfY((item.yNorm + item.heightNorm).coerceAtMost(0.98f), y0, h)
                 val boxW = max(r - l, 48f)
-                val boxH = max(b - t, item.fontSizePt * 1.45f)
+                val lineCount = max(1, item.text.count { it == '\n' } + 1)
+                val boxH = max(b - t, item.fontSizePt * 1.45f * lineCount)
                 val needsCustomGlyphRender = GoogleFontsPackManager.isCustomOrNonBase14Font(item.fontFamily) ||
                     item.text.any { it.code > 127 } || item.isUnderline || abs(item.rotationDeg) > 1.5f
 
-                val renderedPng = if (needsCustomGlyphRender) {
-                    renderHighDpiFreeTextPng(item, boxW, boxH)?.also { tempFiles.add(it) }
+                val renderedResult = if (needsCustomGlyphRender) {
+                    renderHighDpiFreeTextPng(item, boxW, boxH)?.also { tempFiles.add(it.first) }
                 } else null
 
-                if (renderedPng != null && renderedPng.exists()) {
+                if (renderedResult != null && renderedResult.first.exists()) {
+                    val (renderedPng, finalBoxW, finalBoxH) = renderedResult
                     val annot = page.createAnnotation(PDFAnnotation.TYPE_STAMP)
                     val fitzImg = Image(renderedPng.absolutePath)
                     try {
-                        annot.setRect(Rect(l, t, l + boxW, t + boxH))
+                        val stampRect = if (abs(item.rotationDeg) > 1.5f) {
+                            val cx = l + boxW * 0.5f
+                            val cy = t + boxH * 0.5f
+                            Rect(cx - finalBoxW * 0.5f, cy - finalBoxH * 0.5f, cx + finalBoxW * 0.5f, cy + finalBoxH * 0.5f)
+                        } else {
+                            Rect(l, t, l + finalBoxW, t + finalBoxH)
+                        }
+                        annot.setRect(stampRect)
                         annot.setStampImage(fitzImg)
                         annot.setOpacity(item.opacity.coerceIn(0.1f, 1.0f))
                         annot.setAuthor("Aura PDF Editz")
@@ -205,7 +214,7 @@ class MuPdfAnnotationEngine @Inject constructor(
                     val annot = page.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
                     try {
                         annot.setRect(Rect(l, t, l + boxW, t + boxH))
-                        annot.setDefaultAppearance(fontName, item.fontSizePt.coerceIn(8f, 56f), rgb)
+                        annot.setDefaultAppearance(fontName, item.fontSizePt.coerceIn(6f, 72f), rgb)
                         if (item.bgColorArgb != 0) {
                             annot.setColor(PdfAnnotationCoordinateMath.argbToRgbFloats(item.bgColorArgb))
                         }
@@ -282,25 +291,29 @@ class MuPdfAnnotationEngine @Inject constructor(
         item: PdfEditAnnotation.FreeText,
         boxWPt: Float,
         boxHPt: Float
-    ): File? = runCatching {
+    ): Triple<File, Float, Float>? = runCatching {
         val dpiScale = 3.5f // ~252 DPI crisp glyph rendering
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        val textPaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             color = item.colorArgb
-            textSize = item.fontSizePt.coerceIn(8f, 56f) * dpiScale
+            textSize = item.fontSizePt.coerceIn(6f, 72f) * dpiScale
             typeface = fontPackManager.resolveTypeface(item.fontFamily, item.isBold, item.isItalic)
             isUnderlineText = item.isUnderline
-            textAlign = when (item.alignment) {
-                1 -> Paint.Align.CENTER
-                2 -> Paint.Align.RIGHT
-                else -> Paint.Align.LEFT
-            }
         }
-        val lines = item.text.split("\n")
-        val fm = paint.fontMetrics
-        val lineHeight = (fm.descent - fm.ascent) * 1.15f
-        val maxLineW = lines.maxOfOrNull { paint.measureText(it) } ?: 32f
-        val bmpW = max((boxWPt * dpiScale).toInt(), (maxLineW + 16f).toInt()).coerceIn(32, 3200)
-        val bmpH = max((boxHPt * dpiScale).toInt(), (lines.size * lineHeight + 16f).toInt()).coerceIn(24, 2400)
+        val layoutAlign = when (item.alignment) {
+            1 -> android.text.Layout.Alignment.ALIGN_CENTER
+            2 -> android.text.Layout.Alignment.ALIGN_OPPOSITE
+            else -> android.text.Layout.Alignment.ALIGN_NORMAL
+        }
+        val padPx = (2f * dpiScale).toInt()
+        val bmpW = (boxWPt * dpiScale).toInt().coerceIn(48, 3200)
+        val layoutW = (bmpW - padPx * 2).coerceAtLeast(24)
+        val staticLayout = android.text.StaticLayout.Builder
+            .obtain(item.text, 0, item.text.length, textPaint, layoutW)
+            .setAlignment(layoutAlign)
+            .setLineSpacing(0f, 1.15f)
+            .setIncludePad(false)
+            .build()
+        val bmpH = max((boxHPt * dpiScale).toInt(), staticLayout.height + padPx * 2).coerceIn(24, 2400)
 
         val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
         try {
@@ -308,16 +321,11 @@ class MuPdfAnnotationEngine @Inject constructor(
             if (item.bgColorArgb != 0) {
                 canvas.drawColor(item.bgColorArgb)
             }
-            val drawX = when (item.alignment) {
-                1 -> bmpW * 0.5f
-                2 -> bmpW - 6f
-                else -> 4f
-            }
-            var baseline = -fm.ascent + 4f
-            for (line in lines) {
-                canvas.drawText(line, drawX, baseline, paint)
-                baseline += lineHeight
-            }
+            canvas.save()
+            canvas.translate(padPx.toFloat(), padPx.toFloat())
+            staticLayout.draw(canvas)
+            canvas.restore()
+
             val finalBmp = if (abs(item.rotationDeg) > 1.5f) {
                 val m = AndroidMatrix().apply { postRotate(item.rotationDeg) }
                 Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
@@ -325,7 +333,9 @@ class MuPdfAnnotationEngine @Inject constructor(
             try {
                 val out = File.createTempFile("freetext_hd_", ".png")
                 FileOutputStream(out).use { finalBmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                out
+                val finalWPt = finalBmp.width.toFloat() / dpiScale
+                val finalHPt = finalBmp.height.toFloat() / dpiScale
+                Triple(out, finalWPt, finalHPt)
             } finally {
                 if (finalBmp !== bmp) finalBmp.recycle()
             }
@@ -340,8 +350,9 @@ class MuPdfAnnotationEngine @Inject constructor(
             val m = AndroidMatrix().apply { postRotate(deg) }
             val rot = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
             try {
-                val out = File(src.parentFile, "rot_${System.currentTimeMillis()}_${src.name}")
-                FileOutputStream(out).use { rot.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                val baseName = src.nameWithoutExtension
+                val out = File(src.parentFile, "rot_${System.currentTimeMillis()}_${baseName}.png")
+                FileOutputStream(out).use { rot.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 out
             } finally {
                 if (rot != bmp) rot.recycle()

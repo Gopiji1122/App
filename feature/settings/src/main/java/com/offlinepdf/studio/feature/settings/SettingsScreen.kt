@@ -63,6 +63,24 @@ fun SettingsScreen(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("App Language", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("en" to "English", "hi" to "हिन्दी").forEach { (code, label) ->
+                        FilterChip(
+                            selected = state.preferences.languageCode == code,
+                            onClick = { viewModel.setLanguage(code) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Storage & Temporary Cache", style = MaterialTheme.typography.titleMedium)
@@ -87,7 +105,7 @@ fun SettingsScreen(
             ) {
                 Text("Privacy & Open-Source Licenses", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    text = "Offline-first & private: zero ads, zero trackers, zero cloud accounts, and zero file uploads. Internet is used strictly for optional read-only digital signature revocation (CRL) checks.",
+                    text = "Offline-first & private: zero ads, zero trackers, zero cloud accounts, and zero file uploads. Internet is used strictly for optional read-only downloads: PKI signature revocation (CRL) checks, free Google Fonts pack, and on-demand Tesseract OCR language packs. Your PDFs are never uploaded.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

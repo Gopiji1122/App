@@ -60,6 +60,15 @@ class PdfGraphicObjectDetector @Inject constructor(
         val cvReady = runCatching { OpenCvInitializer.ensureInitialized() }.getOrDefault(false)
         if (!cvReady) return@withContext emptyList()
 
+        // If this is a full-page scanned image (no native text + an existing native image covers >= 65% of the page),
+        // do NOT spawn stray amber graphic boxes over scanned text lines — Edit Scan handles scanned pages!
+        val hasFullPageImage = existingImageRects.any { er ->
+            er.size >= 4 && ((er[2] - er[0]).coerceAtLeast(0f) * (er[3] - er[1]).coerceAtLeast(0f)) >= 0.65f
+        }
+        if (nativeTextRects.isEmpty() && hasFullPageImage) {
+            return@withContext emptyList()
+        }
+
         val w = pageBitmap.width
         val h = pageBitmap.height
 
@@ -83,8 +92,14 @@ class PdfGraphicObjectDetector @Inject constructor(
                     val ty0 = (tr[1] * h - 2f).toInt().coerceIn(0, h - 1)
                     val tx1 = (tr[2] * w + 2f).toInt().coerceIn(tx0 + 1, w)
                     val ty1 = (tr[3] * h + 2f).toInt().coerceIn(ty0 + 1, h)
-                    // Sample corner background pixel right next to text so pastel boxes (blue/orange/cream) stay filled!
-                    val samplePx = pageBitmap.getPixel(tx0.coerceIn(0, w - 1), ty0.coerceIn(0, h - 1))
+                    // Sample 4 outer corners and take the brightest pixel so dark ink/border at 1 corner never paints the text box dark!
+                    val corners = listOf(
+                        pageBitmap.getPixel(tx0.coerceIn(0, w - 1), ty0.coerceIn(0, h - 1)),
+                        pageBitmap.getPixel((tx1 - 1).coerceIn(0, w - 1), ty0.coerceIn(0, h - 1)),
+                        pageBitmap.getPixel(tx0.coerceIn(0, w - 1), (ty1 - 1).coerceIn(0, h - 1)),
+                        pageBitmap.getPixel((tx1 - 1).coerceIn(0, w - 1), (ty1 - 1).coerceIn(0, h - 1))
+                    )
+                    val samplePx = corners.maxByOrNull { Color.red(it) + Color.green(it) + Color.blue(it) } ?: corners.first()
                     val fillColor = Scalar(
                         Color.blue(samplePx).toDouble(),
                         Color.green(samplePx).toDouble(),
@@ -172,22 +187,32 @@ class PdfGraphicObjectDetector @Inject constructor(
                             ((tr[0] + tr[2]) * 0.5f) in l..r &&
                             ((tr[1] + tr[3]) * 0.5f) in t..b
                     }
-                    if (enclosedTextCount >= 4 && areaFrac < 0.45) continue
+                    if (enclosedTextCount >= 4) continue
 
-                    // Skip duplicates already detected by MuPDF native image extractor
+                    // Skip duplicates or sub-regions already contained inside a MuPDF native image
                     val dupNative = existingImageRects.any { er ->
-                        er.size >= 4 && iou(l, t, r, b, er[0], er[1], er[2], er[3]) > 0.45f
+                        er.size >= 4 && (
+                            iou(l, t, r, b, er[0], er[1], er[2], er[3]) > 0.45f ||
+                                containmentRatio(l, t, r, b, er[0], er[1], er[2], er[3]) >= 0.40f
+                            )
                     }
                     if (dupNative) continue
 
                     // Classify shape vs image cleanly via OpenCV contour geometry
                     val cntArea = Imgproc.contourArea(cnt)
-                    val perim = Imgproc.arcLength(MatOfPoint2f(*cnt.toArray()), true).coerceAtLeast(1.0)
-                    val circularity = (4.0 * PI * cntArea) / (perim * perim)
+                    val cnt2f = MatOfPoint2f(*cnt.toArray())
                     val approx = MatOfPoint2f()
-                    Imgproc.approxPolyDP(MatOfPoint2f(*cnt.toArray()), approx, 0.025 * perim, true)
-                    val vertices = approx.rows()
-                    approx.release()
+                    val perim: Double
+                    val vertices: Int
+                    try {
+                        perim = Imgproc.arcLength(cnt2f, true).coerceAtLeast(1.0)
+                        Imgproc.approxPolyDP(cnt2f, approx, 0.025 * perim, true)
+                        vertices = approx.rows()
+                    } finally {
+                        cnt2f.release()
+                        approx.release()
+                    }
+                    val circularity = (4.0 * PI * cntArea) / (perim * perim)
 
                     val aspect = br.width.toFloat() / max(1, br.height).toFloat()
                     val extent = cntArea / max(1.0, rectArea)
@@ -239,5 +264,16 @@ class PdfGraphicObjectDetector @Inject constructor(
         val a1 = max(0.0001f, (r1 - l1) * (b1 - t1))
         val a2 = max(0.0001f, (r2 - l2) * (b2 - t2))
         return inter / (a1 + a2 - inter).coerceAtLeast(0.0001f)
+    }
+
+    private fun containmentRatio(l1: Float, t1: Float, r1: Float, b1: Float, l2: Float, t2: Float, r2: Float, b2: Float): Float {
+        val ix0 = max(l1, l2)
+        val iy0 = max(t1, t2)
+        val ix1 = min(r1, r2)
+        val iy1 = min(b1, b2)
+        if (ix1 <= ix0 || iy1 <= iy0) return 0f
+        val inter = (ix1 - ix0) * (iy1 - iy0)
+        val a1 = max(0.0001f, (r1 - l1) * (b1 - t1))
+        return inter / a1
     }
 }
