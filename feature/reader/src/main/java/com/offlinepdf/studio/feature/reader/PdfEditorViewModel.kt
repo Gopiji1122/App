@@ -2435,14 +2435,13 @@ fun selectTool(tool: PdfAnnotationTool) {
                     _uiState.update { it.copy(busyMessage = "OCR page $cur / $tot...") }
                 }) {
                     is OcrRunResult.Success -> {
-                        val updatedMap = cached.toMutableMap()
-                        withContext(ioDispatcher) {
+                        val updatedMap = withContext(ioDispatcher) {
                             res.pages.forEachIndexed { idx, p ->
                                 val actualIdx = if (currentPageOnly) curPageIdx else idx
                                 val normalized = p.copy(pageIndex = actualIdx)
                                 ocrResultCache.savePageResult(draft.absolutePath, normalized)
-                                updatedMap[actualIdx] = normalized.words.map { OcrWordBox(it.text, it.leftNorm, it.topNorm, it.rightNorm, it.bottomNorm) }
                             }
+                            ocrResultCache.loadAllPages(draft.absolutePath)
                         }
                         val pagesList = (0 until totalPages).map { idx ->
                             updatedMap[idx].orEmpty().joinToString(" ") { it.text }.trim()
