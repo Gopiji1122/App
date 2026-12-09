@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -1267,10 +1268,10 @@ internal fun DrawScope.drawPageAnnotationsOverlay(
                 nativeCanvas.restore()
             }
             is PdfEditAnnotation.Hyperlink -> {
-                val x0 = minOf(annot.leftNorm, annot.rightNorm) * w
-                val x1 = maxOf(annot.leftNorm, annot.rightNorm) * w
-                val y0 = minOf(annot.topNorm, annot.bottomNorm) * h
-                val y1 = maxOf(annot.topNorm, annot.bottomNorm) * h
+                val x0 = px(minOf(annot.leftNorm, annot.rightNorm))
+                val x1 = px(maxOf(annot.leftNorm, annot.rightNorm))
+                val y0 = py(minOf(annot.topNorm, annot.bottomNorm))
+                val y1 = py(maxOf(annot.topNorm, annot.bottomNorm))
                 val linkBlue = Color(annot.colorArgb)
                 if (annot.linkStyle == 1) {
                     drawRect(
@@ -1302,7 +1303,7 @@ internal fun DrawScope.drawPageAnnotationsOverlay(
                         )
                     )
                 }
-                if (isSelected) {
+                if (annot.id == selectedAnnotationId) {
                     drawRect(
                         color = Color(0xFF2563EB),
                         topLeft = Offset(x0 - 3f, y0 - 3f),
@@ -2865,7 +2866,7 @@ private fun PageNumbersSubMenuSheet(
                     Text("Page Numbers & Header/Footer", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                     Text(
                         text = if (includePageNumbers) {
-                            "${position.label} • "$previewSample" • ${fontSizePt.toInt()}pt"
+                            "${position.label} • \"$previewSample\" • ${fontSizePt.toInt()}pt"
                         } else {
                             "Header / Footer only • ${fontSizePt.toInt()}pt"
                         },
@@ -3732,12 +3733,12 @@ private fun RedactSubMenuSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf(
-                        "Emails" to "[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}",
-                        "Phone (IN/Intl)" to "(\+?\d{1,3}[-\s]?)?\d{10}",
-                        "Aadhaar (12-digit)" to "\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b",
-                        "PAN Card" to "\b[A-Z]{5}\d{4}[A-Z]\b",
-                        "Card Numbers" to "\b(?:\d{4}[\s-]?){3}\d{4}\b",
-                        "URLs" to "https?://[^\s]+"
+                        "Emails" to """[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}""",
+                        "Phone (IN/Intl)" to """(\+?\d{1,3}[-\s]?)?\d{10}""",
+                        "Aadhaar (12-digit)" to """\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b""",
+                        "PAN Card" to """\b[A-Z]{5}\d{4}[A-Z]\b""",
+                        "Card Numbers" to """\b(?:\d{4}[\s-]?){3}\d{4}\b""",
+                        "URLs" to """https?://[^\s]+"""
                     ).forEach { (label, rx) ->
                         OverlayMiniPill(label, isRegex && query == rx) {
                             query = rx

@@ -1197,10 +1197,9 @@ fun selectTool(tool: PdfAnnotationTool) {
             displayText = label,
             linkStyle = linkStyle
         )
-        pushUndo()
+        commitAnnotationList(_uiState.value.annotations + item)
         _uiState.update { st ->
             st.copy(
-                annotations = st.annotations + item,
                 selectedAnnotationId = item.id,
                 showInsertLinkSheet = false,
                 statusMessage = "Link inserted — drag to position"
@@ -1678,7 +1677,7 @@ fun selectTool(tool: PdfAnnotationTool) {
             // Materialize newly picked PDF and extract thumbnail + title
             val otherItem = withContext(ioDispatcher) {
                 runCatching {
-                    val srcMeta = runCatching { storageRepository.getDisplayMetadata(otherPdfUri) }.getOrNull()
+                    val srcMeta = runCatching { storageRepository.queryMetadata(otherPdfUri) }.getOrNull()
                     val copied = File(mergeDir, "ext_${System.currentTimeMillis()}.pdf")
                     context.contentResolver.openInputStream(otherPdfUri)?.use { input ->
                         FileOutputStream(copied).use { out -> input.copyTo(out, 64 * 1024) }
@@ -2442,7 +2441,7 @@ fun selectTool(tool: PdfAnnotationTool) {
                                 val actualIdx = if (currentPageOnly) curPageIdx else idx
                                 val normalized = p.copy(pageIndex = actualIdx)
                                 ocrResultCache.savePageResult(draft.absolutePath, normalized)
-                                updatedMap[actualIdx] = normalized.words
+                                updatedMap[actualIdx] = normalized.words.map { OcrWordBox(it.text, it.leftNorm, it.topNorm, it.rightNorm, it.bottomNorm) }
                             }
                         }
                         val pagesList = (0 until totalPages).map { idx ->

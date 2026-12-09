@@ -862,7 +862,7 @@ fun PdfReaderScreen(
                                         leadingIcon = { Icon(Icons.Outlined.Share, null) },
                                         onClick = {
                                             showOverflowMenu = false
-                                            coroutineScope.launch { sharePdfUri(context, uriString, state.documentTitle) }
+                                            scope.launch { sharePdfUri(context, uriString, state.documentTitle) }
                                         }
                                     )
                                     DropdownMenuItem(
