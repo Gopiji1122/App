@@ -17,6 +17,7 @@ import com.offlinepdf.studio.core.pdf.PdfEngine
 import com.offlinepdf.studio.core.pdf.PdfGeometryHelper
 import com.offlinepdf.studio.core.pdf.PdfMetadata
 import com.offlinepdf.studio.core.pdf.PdfOpenResult
+import com.offlinepdf.studio.core.pdf.PdfOutlineEntry
 import com.offlinepdf.studio.core.pdf.PdfSearchBox
 import com.offlinepdf.studio.core.pdf.PdfSearchHit
 import com.offlinepdf.studio.core.pdf.PdfSignatureInspectionItem
@@ -56,6 +57,7 @@ data class ReaderUiState(
     val errorMessage: String? = null,
     val statusToast: String? = null,
     val metadata: PdfMetadata = PdfMetadata(),
+    val outlineEntries: List<PdfOutlineEntry> = emptyList(),
     val bookmarks: List<BookmarkEntity> = emptyList(),
     val searchQuery: String = "",
     val searchHits: List<PdfSearchHit> = emptyList(),
@@ -102,6 +104,7 @@ class PdfReaderViewModel @Inject constructor(
     private var activePassword: String? = null
 
     private var openDocumentJob: Job? = null
+    private var pagePersistJob: Job? = null
     private var bookmarkJob: Job? = null
     private var searchJob: Job? = null
     private var prefetchJob: Job? = null
@@ -142,6 +145,7 @@ class PdfReaderViewModel @Inject constructor(
                         }
                         activeHandle = result.handle
                         prewarmAspectRatios(result.handle, result.metadata.pageCount)
+                        val outline = withContext(ioDispatcher) { runCatching { result.handle.getOutline() }.getOrDefault(emptyList()) }
                         val resumePage = entity.lastReadPage.coerceIn(
                             0,
                             (result.metadata.pageCount - 1).coerceAtLeast(0)
@@ -160,6 +164,7 @@ class PdfReaderViewModel @Inject constructor(
                                 initialResumePage = resumePage,
                                 currentPage = resumePage,
                                 metadata = result.metadata,
+                                outlineEntries = outline,
                                 verifiedSignatureWidgets = emptyList(),
                                 activeValidateWidget = null,
                                 signatureReport = null
@@ -205,6 +210,7 @@ class PdfReaderViewModel @Inject constructor(
             if (ok) {
                 activePassword = password
                 val meta = withContext(ioDispatcher) { handle.getMetadata() }
+                val outline = withContext(ioDispatcher) { runCatching { handle.getOutline() }.getOrDefault(emptyList()) }
                 prewarmAspectRatios(handle, meta.pageCount)
                 storageRepository.updatePageCountAndProgress(uri, meta.pageCount, 0)
                 _uiState.update {
@@ -212,7 +218,8 @@ class PdfReaderViewModel @Inject constructor(
                         needsPassword = false,
                         passwordError = null,
                         pageCount = meta.pageCount,
-                        metadata = meta
+                        metadata = meta,
+                        outlineEntries = outline
                     )
                 }
                 localPdfPath?.let { detectSignaturesInBackground(it, password) }
@@ -407,11 +414,10 @@ class PdfReaderViewModel @Inject constructor(
         if (pageIndex < 0 || pageIndex >= total) return
         if (_uiState.value.currentPage == pageIndex) return
         _uiState.update { it.copy(currentPage = pageIndex) }
-        viewModelScope.launch(ioDispatcher) {
-            runCatching { documentDao.updateReadingProgress(uri, pageIndex, System.currentTimeMillis()) }
-        }
-        viewModelScope.launch {
-            storageRepository.updatePageCountAndProgress(uri, total, pageIndex)
+        pagePersistJob?.cancel()
+        pagePersistJob = viewModelScope.launch(ioDispatcher) {
+            delay(350)
+            runCatching { storageRepository.updatePageCountAndProgress(uri, total, pageIndex) }
         }
     }
 
@@ -779,12 +785,14 @@ class PdfReaderViewModel @Inject constructor(
                 localPdfPath = file.absolutePath
                 runCatching { oldHandle?.close() }
                 prewarmAspectRatios(newHandle, meta.pageCount)
+                val outline = withContext(ioDispatcher) { runCatching { newHandle.getOutline() }.getOrDefault(emptyList()) }
                 val safePage = keepPage.coerceIn(0, (meta.pageCount - 1).coerceAtLeast(0))
                 _uiState.update {
                     it.copy(
                         pageCount = meta.pageCount,
                         currentPage = safePage,
                         metadata = meta,
+                        outlineEntries = outline,
                         fileSizeBytes = file.length(),
                         draftRenderVersion = it.draftRenderVersion + 1
                     )
@@ -798,6 +806,7 @@ class PdfReaderViewModel @Inject constructor(
 
     private fun cancelBackgroundJobs() {
         openDocumentJob?.cancel()
+        pagePersistJob?.cancel()
         bookmarkJob?.cancel()
         searchJob?.cancel()
         prefetchJob?.cancel()

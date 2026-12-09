@@ -440,7 +440,7 @@ class MuPdfToolsEngine @Inject constructor(
                     coroutineContext.ensureActive()
                     when {
                         spec.isBlankInsert -> {
-                            if (blankDoc == null) {
+                            val resolvedBlank = blankDoc ?: run {
                                 val tmpB = File.createTempFile("org_blank_", ".pdf")
                                 blankTempFile = tmpB
                                 val bPdf = android.graphics.pdf.PdfDocument()
@@ -450,9 +450,9 @@ class MuPdfToolsEngine @Inject constructor(
                                 bPdf.finishPage(p)
                                 FileOutputStream(tmpB).use { bPdf.writeTo(it) }
                                 bPdf.close()
-                                blankDoc = openWritablePdf(tmpB.absolutePath, null)
+                                openWritablePdf(tmpB.absolutePath, null).also { blankDoc = it }
                             }
-                            dst.graftPage(-1, blankDoc!!, 0)
+                            dst.graftPage(-1, resolvedBlank, 0)
                         }
                         !spec.replacementPdfPath.isNullOrBlank() -> {
                             val repDoc = extraDocs.getOrPut(spec.replacementPdfPath) {
@@ -684,13 +684,16 @@ class MuPdfToolsEngine @Inject constructor(
                     } finally {
                         src.destroy()
                     }
-                    if (bestFile == null || passFile.length() < bestFile!!.length()) {
-                        bestFile?.delete()
+                    val prevBest = bestFile
+                    val currentBest = if (prevBest == null || passFile.length() < prevBest.length()) {
+                        prevBest?.delete()
                         bestFile = passFile
+                        passFile
                     } else {
                         passFile.delete()
+                        prevBest
                     }
-                    if (bestFile!!.length() <= safeTarget) {
+                    if (currentBest.length() <= safeTarget) {
                         break
                     }
                 }
@@ -1094,6 +1097,42 @@ class MuPdfToolsEngine @Inject constructor(
                 )
             } finally {
                 src.destroy()
+            }
+        }
+    }
+
+    suspend fun extractSinglePageText(
+        sourcePath: String,
+        pageIndex: Int,
+        password: String? = null
+    ): Result<String> = withContext(ioDispatcher) {
+        runCatching {
+            val doc = openWritablePdf(sourcePath, password)
+            try {
+                if (pageIndex !in 0 until doc.countPages()) return@runCatching ""
+                val page = doc.loadPage(pageIndex)
+                try {
+                    val stext = page.toStructuredText()
+                    try {
+                        val sb = StringBuilder()
+                        stext.blocks?.forEach { block ->
+                            block?.lines?.forEach { line ->
+                                line?.chars?.forEach { ch ->
+                                    if (ch != null && ch.c > 0) sb.append(Character.toChars(ch.c))
+                                }
+                                sb.appendLine()
+                            }
+                            sb.appendLine()
+                        }
+                        sb.toString().trim()
+                    } finally {
+                        stext.destroy()
+                    }
+                } finally {
+                    page.destroy()
+                }
+            } finally {
+                doc.destroy()
             }
         }
     }

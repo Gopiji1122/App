@@ -191,28 +191,43 @@ class SafDocumentRepository @Inject constructor(
         workingCopyFileFor(uri).delete()
     }
 
+    private fun allTempCacheDirs(): List<File> = listOf(
+        File(context.filesDir, "pdf_working_copies"),
+        File(context.cacheDir, "pdf_working_copies"),
+        File(context.cacheDir, "shared_pdfs"),
+        File(context.cacheDir, "shared_scans"),
+        File(context.cacheDir, "editor_images"),
+        File(context.cacheDir, "pdf_thumbs"),
+        File(context.cacheDir, "compare_pdfs"),
+        File(context.cacheDir, "home_img_to_pdf"),
+        File(context.cacheDir, "ocr_index_cache"),
+        File(context.cacheDir, "undo_drafts"),
+        File(context.cacheDir, "org_replace"),
+        File(context.cacheDir, "merge_queue"),
+        File(context.cacheDir, "scan_inpaint_patches")
+    )
+
+    private fun looseCacheTempFiles(): List<File> =
+        context.cacheDir.listFiles()?.filter { f ->
+            f.isFile && (f.name.endsWith(".pdf") || f.name.endsWith(".tmp") || f.name.endsWith(".png") || f.name.endsWith(".jpg"))
+        }.orEmpty()
+
     suspend fun clearWorkingCache(): Long = withContext(ioDispatcher) {
-        val dir1 = File(context.filesDir, "pdf_working_copies")
-        val dir2 = File(context.cacheDir, "pdf_working_copies")
-        val sharedDir = File(context.cacheDir, "shared_pdfs")
-        val editorImgDir = File(context.cacheDir, "editor_images")
+        val dirs = allTempCacheDirs()
+        val loose = looseCacheTempFiles()
         val staleDrafts = findStaleDraftFiles()
-        val freed = calculateDirSize(dir1) + calculateDirSize(dir2) +
-            calculateDirSize(sharedDir) + calculateDirSize(editorImgDir) +
+        val freed = dirs.sumOf { calculateDirSize(it) } +
+            loose.sumOf { it.length() } +
             staleDrafts.sumOf { it.length() }
-        dir1.deleteRecursively()
-        dir2.deleteRecursively()
-        sharedDir.deleteRecursively()
-        editorImgDir.deleteRecursively()
+        dirs.forEach { runCatching { it.deleteRecursively() } }
+        loose.forEach { runCatching { it.delete() } }
         staleDrafts.forEach { runCatching { it.delete() } }
         freed
     }
 
     suspend fun getWorkingCacheSizeBytes(): Long = withContext(ioDispatcher) {
-        calculateDirSize(File(context.filesDir, "pdf_working_copies")) +
-            calculateDirSize(File(context.cacheDir, "pdf_working_copies")) +
-            calculateDirSize(File(context.cacheDir, "shared_pdfs")) +
-            calculateDirSize(File(context.cacheDir, "editor_images")) +
+        allTempCacheDirs().sumOf { calculateDirSize(it) } +
+            looseCacheTempFiles().sumOf { it.length() } +
             findStaleDraftFiles().sumOf { it.length() }
     }
 

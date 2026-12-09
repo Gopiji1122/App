@@ -111,9 +111,9 @@ class HomeViewModel @Inject constructor(
                 return@launch
             }
             val file = runCatching { repository.materializeReadOnlyCopy(Uri.parse(doc.uriString)) }.getOrNull()
-                ?: return@launch
+                ?: run { requestedThumbs.remove(doc.uriString); return@launch }
             val bmp = toolsEngine.renderFirstPageThumbnail(file.absolutePath, maxWidthPx = 150)
-                ?: return@launch
+                ?: run { requestedThumbs.remove(doc.uriString); return@launch }
             withContext(Dispatchers.IO) {
                 runCatching {
                     FileOutputStream(cacheFile).use { out -> bmp.compress(Bitmap.CompressFormat.JPEG, 82, out) }
@@ -191,36 +191,40 @@ class HomeViewModel @Inject constructor(
         if (uris.isEmpty()) return
         viewModelScope.launch {
             val imgDir = File(context.cacheDir, "home_img_to_pdf").apply { mkdirs() }
-            val pages = withContext(Dispatchers.IO) {
-                uris.mapNotNull { uri ->
-                    runCatching {
-                        val dst = File(imgDir, "${UUID.randomUUID()}.jpg")
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            FileOutputStream(dst).use { out -> input.copyTo(out, 64 * 1024) }
-                        } ?: return@runCatching null
-                        ScannedPageItem(
-                            id = UUID.randomUUID().toString(),
-                            rawImagePath = dst.absolutePath,
-                            warpedImagePath = dst.absolutePath,
-                            enhancedImagePath = dst.absolutePath
-                        )
-                    }.getOrNull()
+            try {
+                val pages = withContext(Dispatchers.IO) {
+                    uris.mapNotNull { uri ->
+                        runCatching {
+                            val dst = File(imgDir, "${UUID.randomUUID()}.jpg")
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                FileOutputStream(dst).use { out -> input.copyTo(out, 64 * 1024) }
+                            } ?: return@runCatching null
+                            ScannedPageItem(
+                                id = UUID.randomUUID().toString(),
+                                rawImagePath = dst.absolutePath,
+                                warpedImagePath = dst.absolutePath,
+                                enhancedImagePath = dst.absolutePath
+                            )
+                        }.getOrNull()
+                    }
                 }
-            }
-            if (pages.isEmpty()) return@launch
-            val draftsDir = File(context.filesDir, "active_drafts").apply { mkdirs() }
-            val draftFile = File(draftsDir, "Images_PDF_${System.currentTimeMillis() % 10000}.pdf")
-            val fileUri = Uri.fromFile(draftFile)
-            val opts = ExportOptions(
-                format = ExportFormat.PDF,
-                pageSize = ExportPageSize.A4,
-                orientation = ExportOrientation.AUTO,
-                jpegQuality = 90
-            )
-            val res = scanExportEngine.exportPages(pages, opts, fileUri)
-            if (res is ScanExportResult.Success) {
-                val entity = repository.importPickedDocument(fileUri, pageCount = res.exportedPages)
-                onDraftReady(entity.uriString)
+                if (pages.isEmpty()) return@launch
+                val draftsDir = File(context.filesDir, "active_drafts").apply { mkdirs() }
+                val draftFile = File(draftsDir, "Images_PDF_${System.currentTimeMillis() % 10000}.pdf")
+                val fileUri = Uri.fromFile(draftFile)
+                val opts = ExportOptions(
+                    format = ExportFormat.PDF,
+                    pageSize = ExportPageSize.A4,
+                    orientation = ExportOrientation.AUTO,
+                    jpegQuality = 90
+                )
+                val res = scanExportEngine.exportPages(pages, opts, fileUri)
+                if (res is ScanExportResult.Success) {
+                    val entity = repository.importPickedDocument(fileUri, pageCount = res.exportedPages)
+                    onDraftReady(entity.uriString)
+                }
+            } finally {
+                withContext(Dispatchers.IO) { runCatching { imgDir.deleteRecursively() } }
             }
         }
     }
@@ -258,12 +262,22 @@ class HomeViewModel @Inject constructor(
 
     override fun onCleared() {
         thumbMap.value.values.forEach { runCatching { if (!it.isRecycled) it.recycle() } }
+        _compareState.value.pdfABitmap?.let { runCatching { if (!it.isRecycled) it.recycle() } }
+        _compareState.value.pdfBBitmap?.let { runCatching { if (!it.isRecycled) it.recycle() } }
         super.onCleared()
     }
 
     // ---- Compare Two PDFs (Home Tool) ----
     fun openCompareDialog() = _compareState.update { it.copy(isOpen = true, error = null) }
-    fun closeCompareDialog() = _compareState.update { it.copy(isOpen = false) }
+    fun closeCompareDialog() {
+        val st = _compareState.value
+        _compareState.update { ComparePdfState(isOpen = false) }
+        runCatching { st.pdfABitmap?.let { if (!it.isRecycled) it.recycle() } }
+        runCatching { st.pdfBBitmap?.let { if (!it.isRecycled) it.recycle() } }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { File(context.cacheDir, "compare_pdfs").deleteRecursively() }
+        }
+    }
     fun setCompareSync(sync: Boolean) = _compareState.update { it.copy(syncPages = sync) }
 
     fun loadComparePdf(isLeft: Boolean, uri: Uri) {
@@ -355,15 +369,18 @@ class HomeViewModel @Inject constructor(
         val pathA = st.pdfAPath ?: return
         val pathB = st.pdfBPath ?: return
         viewModelScope.launch {
-            val txtA = toolsEngine.extractTextPerPage(pathA).getOrNull()?.getOrNull(st.pdfAPageIndex).orEmpty()
-            val txtB = toolsEngine.extractTextPerPage(pathB).getOrNull()?.getOrNull(st.pdfBPageIndex).orEmpty()
-            val linesA = txtA.lines().map { it.trim() }.filter { it.isNotEmpty() }
-            val linesB = txtB.lines().map { it.trim() }.filter { it.isNotEmpty() }
-            val setA = linesA.toSet()
-            val setB = linesB.toSet()
-            val diffs = mutableListOf<Pair<String, String>>()
-            linesA.filter { it !in setB }.take(40).forEach { diffs.add("-" to it) }
-            linesB.filter { it !in setA }.take(40).forEach { diffs.add("+" to it) }
+            val txtA = toolsEngine.extractSinglePageText(pathA, st.pdfAPageIndex).getOrDefault("")
+            val txtB = toolsEngine.extractSinglePageText(pathB, st.pdfBPageIndex).getOrDefault("")
+            val diffs = withContext(Dispatchers.Default) {
+                val linesA = txtA.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                val linesB = txtB.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                val setA = linesA.toSet()
+                val setB = linesB.toSet()
+                val out = mutableListOf<Pair<String, String>>()
+                linesA.filter { it !in setB }.take(40).forEach { out.add("-" to it) }
+                linesB.filter { it !in setA }.take(40).forEach { out.add("+" to it) }
+                out
+            }
             _compareState.update { it.copy(diffLines = diffs) }
         }
     }

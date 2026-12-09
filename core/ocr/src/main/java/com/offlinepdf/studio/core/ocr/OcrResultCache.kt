@@ -63,13 +63,24 @@ class OcrResultCache @Inject constructor(
                 pagesMap[pageIdx] = list
             }
             memoryCache[key] = pagesMap
+            trimMemoryCacheIfNeeded(key)
             pagesMap.toMap()
         }.getOrDefault(emptyMap())
+    }
+
+    private fun trimMemoryCacheIfNeeded(keepKey: String) {
+        if (memoryCache.size <= 6) return
+        val iter = memoryCache.keys.iterator()
+        while (memoryCache.size > 6 && iter.hasNext()) {
+            val k = iter.next()
+            if (k != keepKey) iter.remove()
+        }
     }
 
     fun savePage(filePath: String, pageIndex: Int, words: List<OcrWordBox>) {
         val key = keyForFile(filePath)
         val pagesMap = memoryCache.getOrPut(key) { ConcurrentHashMap() }
+        trimMemoryCacheIfNeeded(key)
         pagesMap[pageIndex] = words
         persistToDisk(key, pagesMap)
     }

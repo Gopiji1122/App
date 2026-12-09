@@ -925,8 +925,9 @@ private fun AuraPdfDocumentCard(
                 modifier = Modifier.size(width = 46.dp, height = 60.dp)
             ) {
                 if (thumbnail != null && !thumbnail.isRecycled) {
+                    val thumbImg = remember(thumbnail) { thumbnail.asImageBitmap() }
                     Image(
-                        bitmap = thumbnail.asImageBitmap(),
+                        bitmap = thumbImg,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -1183,7 +1184,7 @@ private fun ComparePdfsDialog(
                                         modifier = Modifier.fillMaxSize().padding(10.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        items(state.diffLines.size) { idx ->
+                                        items(state.diffLines.size, key = { idx -> "$idx:${state.diffLines[idx].first}:${state.diffLines[idx].second.hashCode()}" }) { idx ->
                                             val (sign, line) = state.diffLines[idx]
                                             val bg = if (sign == "+") Color(0xFF14532D) else Color(0xFF7F1D1D)
                                             val fg = if (sign == "+") Color(0xFFBBF7D0) else Color(0xFFFECACA)

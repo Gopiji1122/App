@@ -345,12 +345,6 @@ class MuPdfDocumentHandle(
     }
 
     private fun applyNightInversion(source: Bitmap): Bitmap {
-        val inverted = Bitmap.createBitmap(
-            source.width,
-            source.height,
-            source.config ?: Bitmap.Config.ARGB_8888
-        )
-        val canvas = Canvas(inverted)
         val paint = Paint().apply {
             colorFilter = ColorMatrixColorFilter(
                 ColorMatrix(
@@ -363,10 +357,19 @@ class MuPdfDocumentHandle(
                 )
             )
         }
+        if (source.isMutable) {
+            Canvas(source).drawBitmap(source, 0f, 0f, paint)
+            return source
+        }
+        val inverted = Bitmap.createBitmap(
+            source.width,
+            source.height,
+            source.config ?: Bitmap.Config.ARGB_8888
+        )
         try {
-            canvas.drawBitmap(source, 0f, 0f, paint)
+            Canvas(inverted).drawBitmap(source, 0f, 0f, paint)
         } finally {
-            if (inverted !== source && !source.isRecycled) source.recycle()
+            if (!source.isRecycled) source.recycle()
         }
         return inverted
     }

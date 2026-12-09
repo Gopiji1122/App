@@ -861,7 +861,7 @@ fun PdfReaderScreen(
                                         leadingIcon = { Icon(Icons.Outlined.Share, null) },
                                         onClick = {
                                             showOverflowMenu = false
-                                            sharePdfUri(context, uriString, state.documentTitle)
+                                            coroutineScope.launch { sharePdfUri(context, uriString, state.documentTitle) }
                                         }
                                     )
                                     DropdownMenuItem(
@@ -1270,7 +1270,7 @@ fun PdfReaderScreen(
                             Text("Import All TOC Headings to Editable Bookmarks")
                         }
                         LazyColumn(modifier = Modifier.height(280.dp)) {
-                            items(state.outlineEntries.size) { idx ->
+                            items(state.outlineEntries.size, key = { idx -> "toc_${idx}_${state.outlineEntries[idx].pageIndex}" }) { idx ->
                                 val entry = state.outlineEntries[idx]
                                 Row(
                                     modifier = Modifier
@@ -1650,8 +1650,9 @@ private fun SmoothPdfPageItem(
         val pageHeightDp = maxHeight
         val displayBmp = zoomedTile ?: bitmap
         if (displayBmp != null && !displayBmp.isRecycled) {
+            val imageBmp = remember(displayBmp) { displayBmp.asImageBitmap() }
             Image(
-                bitmap = displayBmp.asImageBitmap(),
+                bitmap = imageBmp,
                 contentDescription = "Page ${pageIndex + 1}",
                 contentScale = ContentScale.FillBounds,
                 modifier = Modifier.fillMaxSize()
@@ -2234,19 +2235,21 @@ private fun ThumbnailGridItem(
     }
 }
 
-private fun sharePdfUri(context: android.content.Context, uriString: String, title: String = "Document.pdf") {
+private suspend fun sharePdfUri(context: android.content.Context, uriString: String, title: String = "Document.pdf") {
     runCatching {
         val parsed = Uri.parse(uriString)
         val shareUri: Uri = if (parsed.scheme.equals("file", ignoreCase = true) || parsed.scheme.isNullOrBlank()) {
-            val rawFile = File(parsed.path ?: uriString)
-            val shareDir = File(context.cacheDir, "shared_pdfs").apply { mkdirs() }
-            val safeName = title.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Document.pdf" }
-            val finalName = if (safeName.endsWith(".pdf", ignoreCase = true)) safeName else "$safeName.pdf"
-            val cachedCopy = File(shareDir, finalName)
-            if (rawFile.exists()) {
-                rawFile.copyTo(cachedCopy, overwrite = true)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val rawFile = File(parsed.path ?: uriString)
+                val shareDir = File(context.cacheDir, "shared_pdfs").apply { mkdirs() }
+                val safeName = title.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Document.pdf" }
+                val finalName = if (safeName.endsWith(".pdf", ignoreCase = true)) safeName else "$safeName.pdf"
+                val cachedCopy = File(shareDir, finalName)
+                if (rawFile.exists()) {
+                    rawFile.copyTo(cachedCopy, overwrite = true)
+                }
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", cachedCopy)
             }
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", cachedCopy)
         } else {
             parsed
         }

@@ -346,11 +346,11 @@ class PdfEditorViewModel @Inject constructor(
                 val draftFile = if (localCopy.parentFile?.name == "active_drafts") {
                     localCopy
                 } else {
-                    File(draftsDir, "${safeBase}_draft_${Math.abs(uriString.hashCode()) % 10000}.pdf").also { dst ->
+                    File(draftsDir, "${safeBase}_draft_${uriString.hashCode().toUInt().toString(16)}.pdf").also { dst ->
                         withContext(ioDispatcher) { localCopy.copyTo(dst, overwrite = true) }
                     }
                 }
-                val pristineFile = File(draftsDir, "${safeBase}_pristine_${Math.abs(uriString.hashCode()) % 10000}.pdf")
+                val pristineFile = File(draftsDir, "${safeBase}_pristine_${uriString.hashCode().toUInt().toString(16)}.pdf")
                 withContext(ioDispatcher) {
                     localCopy.copyTo(pristineFile, overwrite = true)
                 }
@@ -525,10 +525,23 @@ fun selectTool(tool: PdfAnnotationTool) {
         _uiState.update { it.copy(fontSizePt = clamped) }
     }
 
+    private fun clearRedoStackAndDeleteBackups() {
+        redoStack.forEach { snap -> snap.draftBackupPath?.let { runCatching { File(it).delete() } } }
+        redoStack.clear()
+    }
+
+    private fun pushUndoSnapshot(snapshot: EditorUndoSnapshot) {
+        undoStack.add(snapshot)
+        clearRedoStackAndDeleteBackups()
+        while (undoStack.size > 25) {
+            val evicted = undoStack.removeAt(0)
+            evicted.draftBackupPath?.let { runCatching { File(it).delete() } }
+        }
+    }
+
     // ---- Annotation Creation ----
     private fun commitAnnotationList(nextList: List<PdfEditAnnotation>, draftBackupPath: String? = null) {
-        undoStack.add(EditorUndoSnapshot(_uiState.value.annotations, draftBackupPath))
-        redoStack.clear()
+        pushUndoSnapshot(EditorUndoSnapshot(_uiState.value.annotations, draftBackupPath))
         _uiState.update {
             it.copy(
                 annotations = nextList,
@@ -803,8 +816,7 @@ fun selectTool(tool: PdfAnnotationTool) {
 
     fun beginObjectDragUndoSnapshot() {
         if (_uiState.value.isBusyTool) return
-        undoStack.add(EditorUndoSnapshot(_uiState.value.annotations))
-        redoStack.clear()
+        pushUndoSnapshot(EditorUndoSnapshot(_uiState.value.annotations))
         _uiState.update { it.copy(canUndo = undoStack.isNotEmpty(), canRedo = false, hasUnsavedChanges = true) }
     }
 
@@ -2783,6 +2795,24 @@ fun selectTool(tool: PdfAnnotationTool) {
             loadedUri?.let { key ->
                 runCatching { checkpointStore.clearCheckpoint(key) }
             }
+            if (draft != null && draft.exists()) {
+                when (val reopened = pdfEngine.openDocument(draft.absolutePath)) {
+                    is PdfOpenResult.Opened -> {
+                        runCatching { activeHandle?.close() }
+                        activeHandle = reopened.handle
+                    }
+                    is PdfOpenResult.PasswordRequired -> {
+                        val pw = activePassword
+                        if (!pw.isNullOrEmpty() && withContext(ioDispatcher) { reopened.handle.authenticate(pw) }) {
+                            runCatching { activeHandle?.close() }
+                            activeHandle = reopened.handle
+                        } else {
+                            runCatching { reopened.handle.close() }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
             preWatermarkBackupFile = null
             watermarkDraftRevision = -1
             undoStack.clear()
@@ -4368,6 +4398,21 @@ private suspend fun extractCombinedImageAndGraphicBlocks(
 
     override fun onCleared() {
         clearOrganizerThumbs()
+        _uiState.value.imageBitmaps.values.forEach { bmp ->
+            runCatching { if (!bmp.isRecycled) bmp.recycle() }
+        }
+        _uiState.value.mergeQueue.forEach { item ->
+            item.thumbnail?.let { bmp -> runCatching { if (!bmp.isRecycled) bmp.recycle() } }
+        }
+        undoStack.forEach { it.draftBackupPath?.let { p -> runCatching { File(p).delete() } } }
+        redoStack.forEach { it.draftBackupPath?.let { p -> runCatching { File(p).delete() } } }
+        undoStack.clear()
+        redoStack.clear()
+        preWatermarkBackupFile?.let { runCatching { it.delete() } }
+        preWatermarkBackupFile = null
+        runCatching { File(context.cacheDir, "undo_drafts").deleteRecursively() }
+        runCatching { File(context.cacheDir, "merge_queue").deleteRecursively() }
+        runCatching { File(context.cacheDir, "org_replace").deleteRecursively() }
         closeHandle()
         super.onCleared()
     }
