@@ -69,7 +69,7 @@ fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("en" to "English", "hi" to "हिन्दी").forEach { (code, label) ->
                         FilterChip(
-                            selected = state.preferences.languageCode == code,
+                            selected = state.preferences.languageTag == code,
                             onClick = { viewModel.setLanguage(code) },
                             label = { Text(label) }
                         )
