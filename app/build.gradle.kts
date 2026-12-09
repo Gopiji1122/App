@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 115
-        versionName = "12.9.26-clean-build"
+        versionCode = 116
+        versionName = "12.9.27-scanner-ux-upgrade"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

@@ -54,12 +54,16 @@ enum class ScannerStage {
     REVIEW
 }
 
+enum class IdCardLayoutMode(val label: String, val subtitle: String) {
+    SINGLE_A4("Single A4 Page", "Front & Back combined on 1 A4 sheet"),
+    SEPARATE_PAGES("Separate Pages", "Front & Back scanned as 2 separate pages")
+}
+
 enum class CapturePresetMode(val label: String, val guideText: String) {
-    WHITEBOARD("Whiteboard", "Frame whiteboard — glare & uneven lighting auto-corrected"),
-    BOOK("Book", "Align book spine with center dashed line — splits into 2 pages"),
-    DOCUMENT("Document", "Hold steady over document — auto-whitening preserves colored ink"),
+    BOOK("Book", "Rotate phone landscape — align book spine with center line"),
+    DOCUMENT("Document", "Frame document — neural auto-crop & HD scan"),
     ID_CARD("ID card", "Step 1/2: Place Front of ID inside frame"),
-    BUSINESS_CARD("Business card", "Center business card inside frame")
+    PHOTO("Photo", "Real HD photo — zero auto-color or filters")
 }
 
 enum class ReviewTool {
@@ -86,17 +90,14 @@ data class ScannerUiState(
     val documentTitle: String = "",
     val hasUnsavedChanges: Boolean = false,
     val showDiscardDialog: Boolean = false,
-    // Live camera state
+    // Live camera state (Always Batch + Always HD + Neural Auto-Crop)
     val capturePreset: CapturePresetMode = CapturePresetMode.DOCUMENT,
-    val batchMode: Boolean = true,
-    val autoCaptureEnabled: Boolean = true,
+    val idCardLayout: IdCardLayoutMode = IdCardLayoutMode.SINGLE_A4,
+    val showIdCardLayoutDialog: Boolean = false,
     val flashEnabled: Boolean = false,
-    val qualityMode: ScanQualityMode = ScanQualityMode.FAST,
-    val captureSoundEnabled: Boolean = true,
-    val detectionSensitivity: String = "NORMAL",
+    val qualityMode: ScanQualityMode = ScanQualityMode.HD,
     val liveDetectedQuad: DocumentQuad? = null,
     val liveConfidence: Float = 0f,
-    val autoCaptureProgress: Float = 0f,
     val cameraQualityHint: String? = null,
     val idCardFrontPendingPath: String? = null,
     val retakingPageId: String? = null,
@@ -125,7 +126,6 @@ data class ScannerUiState(
     val markupStrokeWidthNorm: Float = 0.008f,
     val pendingMarkupStrokes: List<MarkupStroke> = emptyList(),
     // Sheets & dialogs
-    val showSettingsSheet: Boolean = false,
     val showExportSheet: Boolean = false,
     val showRenameDialog: Boolean = false,
     val showDeleteConfirm: Boolean = false,
@@ -189,14 +189,11 @@ class ScannerViewModel @Inject constructor(
                 .getOrDefault(ScanFilterMode.AUTO_COLOR)
             _uiState.update {
                 it.copy(
-                    autoCaptureEnabled = prefs.scannerAutoCapture,
-                    batchMode = prefs.scannerBatchMode,
                     flashEnabled = prefs.scannerDefaultFlash,
-                    captureSoundEnabled = prefs.scannerCaptureSound,
-                    detectionSensitivity = prefs.scannerDetectionSensitivity,
+                    qualityMode = ScanQualityMode.HD,
                     exportOptions = it.exportOptions.copy(
                         pageSize = ExportPageSize.A4,
-                        jpegQuality = prefs.scannerDefaultPdfQuality.coerceIn(55, 96)
+                        jpegQuality = prefs.scannerDefaultPdfQuality.coerceIn(70, 98)
                     )
                 )
             }
@@ -290,11 +287,7 @@ class ScannerViewModel @Inject constructor(
             _uiState.update {
                 ScannerUiState(
                     documentTitle = defaultTitle,
-                    autoCaptureEnabled = it.autoCaptureEnabled,
-                    batchMode = it.batchMode,
-                    qualityMode = it.qualityMode,
-                    captureSoundEnabled = it.captureSoundEnabled,
-                    detectionSensitivity = it.detectionSensitivity
+                    idCardLayout = it.idCardLayout
                 )
             }
             onNavigateHome()
@@ -307,68 +300,42 @@ class ScannerViewModel @Inject constructor(
             it.copy(
                 capturePreset = preset,
                 idCardFrontPendingPath = null,
-                statusMessage = preset.guideText
+                liveDetectedQuad = if (preset == CapturePresetMode.PHOTO) null else it.liveDetectedQuad,
+                showIdCardLayoutDialog = preset == CapturePresetMode.ID_CARD,
+                statusMessage = if (preset == CapturePresetMode.ID_CARD) null else preset.guideText
             )
         }
     }
 
-    fun setBatchMode(batch: Boolean) {
-        _uiState.update {
-            it.copy(
-                batchMode = batch,
-                statusMessage = if (batch) "Batch mode: scan multiple pages continuously" else "Single mode: edit after each page"
-            )
-        }
-        viewModelScope.launch { prefsRepository.setScannerBatchMode(batch) }
+    fun openIdCardLayoutDialog() {
+        _uiState.update { it.copy(showIdCardLayoutDialog = true) }
     }
 
-    fun toggleAutoCapture() {
-        val next = !_uiState.value.autoCaptureEnabled
+    fun dismissIdCardLayoutDialog() {
+        _uiState.update { it.copy(showIdCardLayoutDialog = false) }
+    }
+
+    fun selectIdCardLayout(layout: IdCardLayoutMode) {
         _uiState.update {
             it.copy(
-                autoCaptureEnabled = next,
-                autoCaptureProgress = 0f,
-                liveDetectedQuad = if (next) it.liveDetectedQuad else null,
-                statusMessage = if (next) "Auto-capture ON" else "Manual capture — tap shutter"
+                capturePreset = CapturePresetMode.ID_CARD,
+                idCardLayout = layout,
+                idCardFrontPendingPath = null,
+                showIdCardLayoutDialog = false,
+                statusMessage = "ID Card (${layout.label}) — Step 1/2: Scan Front"
             )
         }
-        viewModelScope.launch { prefsRepository.setScannerAutoCapture(next) }
     }
 
     fun toggleFlash() {
         _uiState.update { it.copy(flashEnabled = !it.flashEnabled) }
     }
 
-    fun toggleQualityMode() {
-        val next = if (_uiState.value.qualityMode == ScanQualityMode.FAST) ScanQualityMode.HD else ScanQualityMode.FAST
+    fun updateLiveDetection(quad: DocumentQuad?, confidence: Float, hint: String?) {
         _uiState.update {
             it.copy(
-                qualityMode = next,
-                statusMessage = if (next == ScanQualityMode.HD) "HD Mode: 3200px crisp detail" else "Fast Mode: instant capture"
-            )
-        }
-    }
-
-    fun toggleCaptureSound(enabled: Boolean) {
-        _uiState.update { it.copy(captureSoundEnabled = enabled) }
-        viewModelScope.launch { prefsRepository.setScannerCaptureSound(enabled) }
-    }
-
-    fun setDetectionSensitivity(level: String) {
-        _uiState.update { it.copy(detectionSensitivity = level) }
-        viewModelScope.launch { prefsRepository.setScannerDetectionSensitivity(level) }
-    }
-
-    fun openSettingsSheet(show: Boolean) {
-        _uiState.update { it.copy(showSettingsSheet = show) }
-    }
-
-    fun updateLiveDetection(quad: DocumentQuad?, confidence: Float, progress: Float, hint: String?) {
-        _uiState.update {
-            it.copy(
-                liveDetectedQuad = if (it.autoCaptureEnabled) quad else null,
+                liveDetectedQuad = if (it.capturePreset == CapturePresetMode.PHOTO) null else quad,
                 liveConfidence = confidence,
-                autoCaptureProgress = if (it.autoCaptureEnabled) progress else 0f,
                 cameraQualityHint = hint
             )
         }
@@ -406,14 +373,14 @@ class ScannerViewModel @Inject constructor(
     }
 
     fun openCameraToAddPage() {
-        commitPendingCropIfNeeded {
+        commitActivePendingEdits {
+            clearToolBackup()
             _uiState.update {
                 it.copy(
                     stage = ScannerStage.CAMERA,
                     activeTool = ReviewTool.NONE,
                     retakingPageId = null,
-                    liveDetectedQuad = null,
-                    autoCaptureProgress = 0f
+                    liveDetectedQuad = null
                 )
             }
         }
@@ -427,42 +394,63 @@ class ScannerViewModel @Inject constructor(
                 activeTool = ReviewTool.NONE,
                 retakingPageId = page.id,
                 liveDetectedQuad = null,
-                autoCaptureProgress = 0f,
                 statusMessage = "Retaking Page ${_uiState.value.activePageIndex + 1}"
             )
         }
     }
 
     private fun defaultFilterForPreset(preset: CapturePresetMode): ScanFilterMode = when (preset) {
-        CapturePresetMode.WHITEBOARD -> ScanFilterMode.ENHANCED_DOCUMENT
+        CapturePresetMode.PHOTO -> ScanFilterMode.ORIGINAL
         else -> ScanFilterMode.AUTO_COLOR
     }
 
     fun onPhotoCaptured(rawFile: File) {
         viewModelScope.launch {
-            val quality = _uiState.value.qualityMode
+            val quality = ScanQualityMode.HD
             val preset = _uiState.value.capturePreset
+            val idLayout = _uiState.value.idCardLayout
             val retakingId = _uiState.value.retakingPageId
             val idFrontPending = _uiState.value.idCardFrontPendingPath
             _uiState.update {
                 it.copy(
                     isCapturing = false,
                     isProcessing = true,
-                    processingMessage = if (quality == ScanQualityMode.HD) "Enhancing HD scan..." else "Enhancing page..."
+                    processingMessage = if (preset == CapturePresetMode.PHOTO) "Saving high-quality photo..." else "Enhancing HD scan..."
                 )
             }
 
             try {
             val resultPages = withContext(defaultDispatcher) {
+                val pageId = retakingId ?: UUID.randomUUID().toString()
+                val croppedFile = File(sessionDir, "crop_${pageId}.jpg")
+                val enhancedFile = File(sessionDir, "enh_${pageId}.jpg")
+
+                // Real Photo Mode: 100% untouched original colors/contrast at max resolution
+                if (preset == CapturePresetMode.PHOTO) {
+                    processor.normalizeExifOrientation(rawFile.absolutePath, maxSide = 4800)
+                    rawFile.copyTo(croppedFile, overwrite = true)
+                    rawFile.copyTo(enhancedFile, overwrite = true)
+                    return@withContext Pair(
+                        listOf(
+                            ScannedPageItem(
+                                id = pageId,
+                                rawImagePath = rawFile.absolutePath,
+                                warpedImagePath = croppedFile.absolutePath,
+                                enhancedImagePath = enhancedFile.absolutePath,
+                                quad = DocumentQuad.fullFrame(0f),
+                                filterMode = ScanFilterMode.ORIGINAL
+                            )
+                        ),
+                        null
+                    )
+                }
+
                 processor.normalizeExifOrientation(rawFile.absolutePath, maxSide = 4200)
                 val previewBmp = processor.decodeDownsampledBitmap(rawFile.absolutePath, maxSide = 960)
                 val detectedQuad = previewBmp?.let { bmp ->
                     try { edgeDetector.detectDocumentQuad(bmp) } finally { bmp.recycle() }
                 } ?: _uiState.value.liveDetectedQuad ?: DocumentQuad.fullFrame(0.02f)
 
-                val pageId = retakingId ?: UUID.randomUUID().toString()
-                val croppedFile = File(sessionDir, "crop_${pageId}.jpg")
-                val enhancedFile = File(sessionDir, "enh_${pageId}.jpg")
                 val filter = defaultFilterForPreset(preset)
 
                 val warpedOk = processor.warpAndRotate(rawFile.absolutePath, croppedFile, detectedQuad, 0, 0f, quality)
@@ -471,26 +459,39 @@ class ScannerViewModel @Inject constructor(
                 }
                 val enhOk = processor.enhanceDocument(croppedFile.absolutePath, enhancedFile, filter, CustomAdjustments(), quality)
                 if (!enhOk || !enhancedFile.exists()) {
-                    // Preserve clean warped image as fallback so page is never blank/corrupt
                     runCatching { croppedFile.copyTo(enhancedFile, overwrite = true) }
                 }
 
                 if (preset == CapturePresetMode.ID_CARD && retakingId == null) {
-                    if (idFrontPending == null) {
-                        return@withContext Pair<List<ScannedPageItem>, String?>(emptyList(), enhancedFile.absolutePath)
+                    if (idLayout == IdCardLayoutMode.SINGLE_A4) {
+                        if (idFrontPending == null) {
+                            return@withContext Pair<List<ScannedPageItem>, String?>(emptyList(), enhancedFile.absolutePath)
+                        } else {
+                            val combinedId = UUID.randomUUID().toString()
+                            val combinedFile = File(sessionDir, "id_${combinedId}.jpg")
+                            processor.combineIdCardFrontBack(idFrontPending, enhancedFile.absolutePath, combinedFile)
+                            val combinedItem = ScannedPageItem(
+                                id = combinedId,
+                                rawImagePath = combinedFile.absolutePath,
+                                warpedImagePath = combinedFile.absolutePath,
+                                enhancedImagePath = combinedFile.absolutePath,
+                                quad = DocumentQuad.fullFrame(0f),
+                                filterMode = ScanFilterMode.ORIGINAL
+                            )
+                            return@withContext Pair(listOf(combinedItem), null)
+                        }
                     } else {
-                        val combinedId = UUID.randomUUID().toString()
-                        val combinedFile = File(sessionDir, "id_${combinedId}.jpg")
-                        processor.combineIdCardFrontBack(idFrontPending, enhancedFile.absolutePath, combinedFile)
-                        val combinedItem = ScannedPageItem(
-                            id = combinedId,
-                            rawImagePath = combinedFile.absolutePath,
-                            warpedImagePath = combinedFile.absolutePath,
-                            enhancedImagePath = combinedFile.absolutePath,
-                            quad = DocumentQuad.fullFrame(0f),
-                            filterMode = ScanFilterMode.ORIGINAL
+                        // Separate Pages mode: save Front as its own page, then prompt Back as next separate page
+                        val item = ScannedPageItem(
+                            id = pageId,
+                            rawImagePath = rawFile.absolutePath,
+                            warpedImagePath = croppedFile.absolutePath,
+                            enhancedImagePath = enhancedFile.absolutePath,
+                            quad = detectedQuad,
+                            filterMode = filter
                         )
-                        return@withContext Pair(listOf(combinedItem), null)
+                        val nextPrompt = if (idFrontPending == null) "__SEPARATE_BACK__" else null
+                        return@withContext Pair(listOf(item), nextPrompt)
                     }
                 }
 
@@ -529,7 +530,8 @@ class ScannerViewModel @Inject constructor(
                 )
             }
 
-            if (resultPages.second != null) {
+            val newItems = resultPages.first
+            if (resultPages.second != null && newItems.isEmpty()) {
                 _uiState.update {
                     it.copy(
                         isProcessing = false,
@@ -541,7 +543,6 @@ class ScannerViewModel @Inject constructor(
                 return@launch
             }
 
-            val newItems = resultPages.first
             if (retakingId != null && newItems.isNotEmpty()) {
                 val replaced = _uiState.value.pages.map { if (it.id == retakingId) newItems.first() else it }
                 val idx = replaced.indexOfFirst { it.id == retakingId }.coerceAtLeast(0)
@@ -563,22 +564,21 @@ class ScannerViewModel @Inject constructor(
                 persistSession(replaced)
             } else if (newItems.isNotEmpty()) {
                 val updated = _uiState.value.pages + newItems
-                val goDirectToReview = !_uiState.value.batchMode
+                val awaitingBack = resultPages.second == "__SEPARATE_BACK__"
                 _uiState.update {
                     it.copy(
                         pages = updated,
                         activePageIndex = updated.lastIndex,
-                        idCardFrontPendingPath = null,
+                        idCardFrontPendingPath = if (awaitingBack) "__SEPARATE_BACK__" else null,
                         hasUnsavedChanges = true,
-                        stage = if (goDirectToReview) ScannerStage.REVIEW else ScannerStage.CAMERA,
-                        flashEnabled = if (goDirectToReview) false else it.flashEnabled,
+                        stage = ScannerStage.CAMERA,
                         activeTool = ReviewTool.NONE,
                         pendingCropQuad = updated.last().quad,
                         cropDirty = false,
                         isProcessing = false,
                         processingMessage = null,
                         previewRevision = it.previewRevision + 1,
-                        statusMessage = if (goDirectToReview) null else "Captured (${updated.size})"
+                        statusMessage = if (awaitingBack) "Front saved — Step 2/2: Scan Back of ID card" else "Captured (${updated.size})"
                     )
                 }
                 persistSession(updated)
@@ -646,18 +646,21 @@ class ScannerViewModel @Inject constructor(
         }
     }
 
-    // ---- Inline Multi-Page Navigation (auto-saves pending Crop when sliding pages!) ----
+    // ---- Inline Multi-Page Navigation (auto-saves ANY active tool edits before switching pages!) ----
     fun selectPage(index: Int) {
         val pages = _uiState.value.pages
         if (index !in pages.indices || index == _uiState.value.activePageIndex) return
-        commitPendingCropIfNeeded {
-            val target = _uiState.value.pages.getOrNull(index) ?: return@commitPendingCropIfNeeded
+        commitActivePendingEdits {
+            clearToolBackup()
+            val target = _uiState.value.pages.getOrNull(index) ?: return@commitActivePendingEdits
+            val keepTool = _uiState.value.activeTool
             _uiState.update {
                 it.copy(
                     activePageIndex = index,
                     pendingCropQuad = target.quad,
                     cropDirty = false,
-                    pendingFineRotation = target.fineRotationDegrees,
+                    pendingRotation90 = 0,
+                    pendingFineRotation = 0f,
                     liveAdjustBrightness = target.customAdjustments.brightness,
                     liveAdjustContrast = target.customAdjustments.contrast,
                     pendingMarkupStrokes = emptyList(),
@@ -665,6 +668,9 @@ class ScannerViewModel @Inject constructor(
                     cleanupUndoCount = cleanupUndoFiles[target.id]?.size ?: 0,
                     compareOriginal = false
                 )
+            }
+            if (keepTool in setOf(ReviewTool.ROTATE, ReviewTool.FILTERS, ReviewTool.ADJUST, ReviewTool.CLEANUP, ReviewTool.MARKUP, ReviewTool.RESIZE)) {
+                captureToolBackupForActivePage()
             }
             refreshUndoRedoFlags()
         }
@@ -687,9 +693,8 @@ class ScannerViewModel @Inject constructor(
     }
 
     fun selectReviewTool(tool: ReviewTool) {
-        // If leaving CROP tool, auto-apply any pending corner changes seamlessly!
-        if (_uiState.value.activeTool == ReviewTool.CROP && tool != ReviewTool.CROP) {
-            commitPendingCropIfNeeded {
+        if (_uiState.value.activeTool != ReviewTool.NONE && _uiState.value.activeTool != tool) {
+            commitActivePendingEdits {
                 switchToolState(tool)
             }
         } else {
@@ -819,6 +824,87 @@ class ScannerViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Auto-commits any pending unsaved edit in Crop, Rotate, Adjust, or Markup
+     * before switching pages or tools so user edits are never silently lost.
+     */
+    private fun commitActivePendingEdits(onDone: () -> Unit) {
+        val s = _uiState.value
+        val page = s.activePage
+        if (page == null) {
+            onDone()
+            return
+        }
+        when (s.activeTool) {
+            ReviewTool.CROP -> commitPendingCropIfNeeded(onDone)
+            ReviewTool.ROTATE -> {
+                if (s.pendingRotation90 == 0 && kotlin.math.abs(s.pendingFineRotation) < 0.1f) {
+                    onDone()
+                    return
+                }
+                val total90 = ((page.rotationDegrees + s.pendingRotation90) % 360 + 360) % 360
+                val totalFine = (page.fineRotationDegrees + s.pendingFineRotation).coerceIn(-45f, 45f)
+                val quality = s.qualityMode
+                viewModelScope.launch {
+                    _uiState.update { it.copy(isProcessing = true, processingMessage = "Saving rotation...") }
+                    val updated = withContext(defaultDispatcher) {
+                        processor.warpAndRotate(page.rawImagePath, File(page.warpedImagePath), page.quad, total90, totalFine, quality)
+                        processor.enhanceDocument(page.warpedImagePath, File(page.enhancedImagePath), page.filterMode, page.customAdjustments, quality)
+                        page.copy(rotationDegrees = total90, fineRotationDegrees = totalFine)
+                    }
+                    replaceActivePage(updated, closeTool = false)
+                    _uiState.update { it.copy(pendingRotation90 = 0, pendingFineRotation = 0f) }
+                    onDone()
+                }
+            }
+            ReviewTool.ADJUST -> {
+                val adj = page.customAdjustments
+                if (kotlin.math.abs(s.liveAdjustBrightness - adj.brightness) < 0.5f &&
+                    kotlin.math.abs(s.liveAdjustContrast - adj.contrast) < 0.01f
+                ) {
+                    onDone()
+                    return
+                }
+                val nextAdj = adj.copy(brightness = s.liveAdjustBrightness, contrast = s.liveAdjustContrast)
+                val quality = s.qualityMode
+                viewModelScope.launch {
+                    _uiState.update { it.copy(isProcessing = true, processingMessage = "Saving adjustments...") }
+                    val updated = withContext(defaultDispatcher) {
+                        processor.enhanceDocument(page.warpedImagePath, File(page.enhancedImagePath), page.filterMode, nextAdj, quality)
+                        page.copy(customAdjustments = nextAdj)
+                    }
+                    replaceActivePage(updated, closeTool = false)
+                    onDone()
+                }
+            }
+            ReviewTool.MARKUP -> {
+                val strokes = s.pendingMarkupStrokes
+                if (strokes.isEmpty()) {
+                    onDone()
+                    return
+                }
+                val quality = s.qualityMode
+                viewModelScope.launch {
+                    _uiState.update { it.copy(isProcessing = true, processingMessage = "Saving markup...") }
+                    withContext(defaultDispatcher) {
+                        processor.applyMarkupStrokes(page.enhancedImagePath, File(page.enhancedImagePath), strokes, quality)
+                    }
+                    invalidateResizeBase(page.id)
+                    _uiState.update {
+                        it.copy(
+                            pendingMarkupStrokes = emptyList(),
+                            isProcessing = false,
+                            processingMessage = null,
+                            previewRevision = it.previewRevision + 1
+                        )
+                    }
+                    onDone()
+                }
+            }
+            else -> onDone()
+        }
+    }
+
     private fun commitPendingCropIfNeeded(onDone: () -> Unit) {
         val s = _uiState.value
         val page = s.activePage
@@ -928,8 +1014,6 @@ class ScannerViewModel @Inject constructor(
     }
 
     // ---- Filters & Live Adjust ----
-    fun quickAutoCleanActivePage() = applyFilterToActivePage(ScanFilterMode.AUTO_COLOR)
-
     fun applyFilterToActivePage(mode: ScanFilterMode) {
         val page = _uiState.value.activePage ?: return
         pushUndo(page)

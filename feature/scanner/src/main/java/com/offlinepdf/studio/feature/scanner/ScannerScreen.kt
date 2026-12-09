@@ -5,7 +5,6 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.MediaActionSound
 import android.util.Size as AndroidSize
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -69,7 +68,10 @@ import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.AspectRatio
-import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.ScreenRotation
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CleaningServices
@@ -83,7 +85,6 @@ import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.Filter
 import androidx.compose.material.icons.outlined.FlashOff
 import androidx.compose.material.icons.outlined.FlashOn
-import androidx.compose.material.icons.outlined.Hd
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowLeft
@@ -95,9 +96,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Reorder
 import androidx.compose.material.icons.outlined.RotateLeft
 import androidx.compose.material.icons.outlined.RotateRight
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -113,7 +112,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -168,9 +166,7 @@ import com.offlinepdf.studio.core.imageprocessing.ExportFormat
 import com.offlinepdf.studio.core.imageprocessing.ExportOrientation
 import com.offlinepdf.studio.core.imageprocessing.ExportPageSize
 import com.offlinepdf.studio.core.imageprocessing.NormalizedPoint
-import com.offlinepdf.studio.core.imageprocessing.QuadStabilityTracker
 import com.offlinepdf.studio.core.imageprocessing.ScanFilterMode
-import com.offlinepdf.studio.core.imageprocessing.ScanQualityMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
@@ -443,49 +439,79 @@ fun ScannerScreen(
         )
     }
 
-    if (state.showSettingsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { viewModel.openSettingsSheet(false) },
+    if (state.showIdCardLayoutDialog) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissIdCardLayoutDialog() },
             containerColor = SurfaceDark,
-            contentColor = Color.White
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Text("Scanner Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(
-                    text = if (viewModel.edgeDetector.isNeuralActive)
-                        "Neural 4-Corner Detection: Active (DocAligner ONNX)"
-                    else
-                        "Detection Engine: Color-Aware OpenCV",
-                    color = AccentBlue,
-                    fontSize = 12.sp
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.Badge,
+                    contentDescription = null,
+                    tint = AccentBlue,
+                    modifier = Modifier.size(28.dp)
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Shutter Sound")
-                    Switch(checked = state.captureSoundEnabled, onCheckedChange = viewModel::toggleCaptureSound)
-                }
-                Text("Auto-Capture Sensitivity", fontSize = 13.sp, color = Color.LightGray)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("LOW" to "Strict", "NORMAL" to "Balanced", "HIGH" to "Fast").forEach { (code, label) ->
-                        FilterChip(
-                            selected = state.detectionSensitivity == code,
-                            onClick = { viewModel.setDetectionSensitivity(code) },
-                            label = { Text(label) }
-                        )
+            },
+            title = {
+                Text("ID Card Scan Layout", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Choose how Front & Back of the ID card should be saved:",
+                        color = Color(0xFFB8B8C0),
+                        fontSize = 13.sp
+                    )
+                    IdCardLayoutMode.entries.forEach { layout ->
+                        val selected = state.idCardLayout == layout
+                        Surface(
+                            onClick = { viewModel.selectIdCardLayout(layout) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) AccentBlue.copy(alpha = 0.18f) else Color(0xFF1C1C20),
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) AccentBlue else Color.White.copy(alpha = 0.12f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                RadioButton(
+                                    selected = selected,
+                                    onClick = { viewModel.selectIdCardLayout(layout) },
+                                    colors = RadioButtonDefaults.colors(
+                                        selectedColor = AccentBlue,
+                                        unselectedColor = Color.Gray
+                                    )
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = layout.label,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp
+                                    )
+                                    Text(
+                                        text = layout.subtitle,
+                                        color = Color(0xFFB8B8C0),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.dismissIdCardLayoutDialog() }) {
+                    Text("Close", color = AccentBlue)
+                }
             }
-        }
+        )
     }
 
     if (state.showExportSheet) {
@@ -572,21 +598,17 @@ private fun LiveCameraScannerView(
     var imageCaptureRef by remember { mutableStateOf<ImageCapture?>(null) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var focusIndicator by remember { mutableStateOf<Offset?>(null) }
-    val stabilityTracker = remember { QuadStabilityTracker() }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
-    val shutterSound = remember { runCatching { MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) } }.getOrNull() }
 
-    val latestAutoCapture by rememberUpdatedState(state.autoCaptureEnabled)
     val latestCapturing by rememberUpdatedState(state.isCapturing)
     val latestProcessing by rememberUpdatedState(state.isProcessing)
-    val latestSensitivity by rememberUpdatedState(state.detectionSensitivity)
-    val latestSound by rememberUpdatedState(state.captureSoundEnabled)
+    val latestPreset by rememberUpdatedState(state.capturePreset)
+    val isPhotoMode = state.capturePreset == CapturePresetMode.PHOTO
 
     fun triggerCapture() {
         val capture = imageCaptureRef ?: return
         if (latestCapturing || latestProcessing) return
         viewModel.setCapturing(true)
-        if (latestSound) runCatching { shutterSound?.play(MediaActionSound.SHUTTER_CLICK) }
         val outFile = viewModel.createCaptureOutputFile()
         val outputOptions = ImageCapture.OutputFileOptions.Builder(outFile).build()
         capture.takePicture(
@@ -594,7 +616,6 @@ private fun LiveCameraScannerView(
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    stabilityTracker.reset()
                     viewModel.onPhotoCaptured(outFile)
                 }
                 override fun onError(exception: ImageCaptureException) {
@@ -608,7 +629,8 @@ private fun LiveCameraScannerView(
         cameraRef?.cameraControl?.enableTorch(state.flashEnabled)
     }
 
-    LaunchedEffect(previewViewRef, state.qualityMode) {
+    // Rebind camera only when switching between Photo (max quality) and Document/Book/ID (fast HD)
+    LaunchedEffect(previewViewRef, isPhotoMode) {
         val pv = previewViewRef ?: return@LaunchedEffect
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
@@ -620,14 +642,16 @@ private fun LiveCameraScannerView(
                     .build()
                     .also { it.surfaceProvider = pv.surfaceProvider }
 
-                val captureMode = if (state.qualityMode == ScanQualityMode.HD)
+                // Photo mode: absolute maximum quality (JPEG 100); Docs/Book/ID: crisp HD with low shutter lag
+                val captureMode = if (isPhotoMode) {
                     ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
-                else
+                } else {
                     ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+                }
 
                 val capture = ImageCapture.Builder()
                     .setCaptureMode(captureMode)
-                    .setJpegQuality(if (state.qualityMode == ScanQualityMode.HD) 96 else 90)
+                    .setJpegQuality(if (isPhotoMode) 100 else 95)
                     .setTargetRotation(rotation)
                     .build()
 
@@ -650,7 +674,7 @@ private fun LiveCameraScannerView(
                 analyzer.setAnalyzer(analysisExecutor) { imageProxy ->
                     try {
                         val now = System.currentTimeMillis()
-                        if (!latestAutoCapture || now - lastAnalyzedMs < 95L || latestCapturing || latestProcessing) {
+                        if (latestPreset == CapturePresetMode.PHOTO || now - lastAnalyzedMs < 130L || latestCapturing || latestProcessing) {
                             return@setAnalyzer
                         }
                         lastAnalyzedMs = now
@@ -669,17 +693,12 @@ private fun LiveCameraScannerView(
                         } finally {
                             uprightBmp.recycle()
                         }
-                        val stability = stabilityTracker.onFrameEvaluated(frameResult, latestSensitivity, now)
                         ContextCompat.getMainExecutor(context).execute {
                             viewModel.updateLiveDetection(
-                                quad = stability.detectedQuad,
-                                confidence = stability.confidence,
-                                progress = stability.progress,
-                                hint = stability.qualityHint
+                                quad = frameResult.quad,
+                                confidence = frameResult.confidence,
+                                hint = null
                             )
-                            if (latestAutoCapture && stability.shouldAutoCapture) {
-                                triggerCapture()
-                            }
                         }
                     } finally {
                         imageProxy.close()
@@ -709,7 +728,6 @@ private fun LiveCameraScannerView(
             runCatching { cameraRef?.cameraControl?.enableTorch(false) }
             viewModel.turnOffFlash()
             runCatching { analysisExecutor.shutdown() }
-            runCatching { shutterSound?.release() }
         }
     }
 
@@ -720,7 +738,7 @@ private fun LiveCameraScannerView(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // 1. Minimal pure-black Top Bar (Home | Fast/HD | Settings)
+        // 1. Clean pure-black Top Bar (Home left | Flash right)
         Row(
             modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -730,34 +748,43 @@ private fun LiveCameraScannerView(
                 Icon(Icons.Outlined.Home, contentDescription = "Home", tint = Color.White, modifier = Modifier.size(26.dp))
             }
 
-            Surface(
-                onClick = { viewModel.toggleQualityMode() },
-                shape = RoundedCornerShape(20.dp),
-                color = if (state.qualityMode == ScanQualityMode.HD) AccentBlue.copy(alpha = 0.22f) else Color(0xFF1E1E22),
-                border = BorderStroke(1.dp, if (state.qualityMode == ScanQualityMode.HD) AccentBlue else Color.White.copy(alpha = 0.16f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            if (state.capturePreset == CapturePresetMode.ID_CARD) {
+                Surface(
+                    onClick = { viewModel.openIdCardLayoutDialog() },
+                    shape = RoundedCornerShape(18.dp),
+                    color = AccentBlue.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, AccentBlue)
                 ) {
-                    Icon(
-                        imageVector = if (state.qualityMode == ScanQualityMode.HD) Icons.Outlined.Hd else Icons.Outlined.Speed,
-                        contentDescription = null,
-                        tint = if (state.qualityMode == ScanQualityMode.HD) AccentBlue else Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = if (state.qualityMode == ScanQualityMode.HD) "HD" else "Fast",
-                        color = if (state.qualityMode == ScanQualityMode.HD) AccentBlue else Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = state.idCardLayout.label,
+                            color = AccentBlue,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = "Change ID Card Layout",
+                            tint = AccentBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
+            } else {
+                Spacer(Modifier.width(1.dp))
             }
 
-            IconButton(onClick = { viewModel.openSettingsSheet(true) }) {
-                Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = Color.White, modifier = Modifier.size(24.dp))
+            IconButton(onClick = { viewModel.toggleFlash() }) {
+                Icon(
+                    imageVector = if (state.flashEnabled) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
+                    contentDescription = "Flash",
+                    tint = if (state.flashEnabled) Color(0xFFFFD54F) else Color.White,
+                    modifier = Modifier.size(26.dp)
+                )
             }
         }
 
@@ -796,23 +823,34 @@ private fun LiveCameraScannerView(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Mode-specific framing guides + Auto-Capture corner overlay (HIDDEN in Manual mode!)
+            // Mode-specific framing guides + Live Neural 4-Corner overlay (for auto-crop, disabled in Photo mode)
             Canvas(modifier = Modifier.fillMaxSize()) {
                 when (state.capturePreset) {
                     CapturePresetMode.BOOK -> {
-                        // Dashed center spine divider for 2-page Book Split
+                        // Landscape 2-page book spread frame (rotate phone horizontally to frame both pages)
+                        val padX = size.width * 0.06f
+                        val padY = size.height * 0.08f
+                        val frameW = size.width - padX * 2f
+                        val frameH = size.height - padY * 2f
+                        drawRoundRect(
+                            color = AccentBlue.copy(alpha = 0.85f),
+                            topLeft = Offset(padX, padY),
+                            size = Size(frameW, frameH),
+                            cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                        // Horizontal dashed center spine line (matches phone rotated horizontally for 2-page spread)
                         drawLine(
-                            color = AccentBlue.copy(alpha = 0.9f),
-                            start = Offset(size.width / 2f, size.height * 0.08f),
-                            end = Offset(size.width / 2f, size.height * 0.92f),
+                            color = AccentBlue.copy(alpha = 0.95f),
+                            start = Offset(padX, size.height / 2f),
+                            end = Offset(size.width - padX, size.height / 2f),
                             strokeWidth = 2.5.dp.toPx(),
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
                         )
                     }
-                    CapturePresetMode.ID_CARD, CapturePresetMode.BUSINESS_CARD -> {
+                    CapturePresetMode.ID_CARD -> {
                         val cardW = size.width * 0.84f
-                        val ratio = if (state.capturePreset == CapturePresetMode.ID_CARD) 1.586f else 1.75f
-                        val cardH = (cardW / ratio).coerceAtMost(size.height * 0.55f)
+                        val cardH = (cardW / 1.586f).coerceAtMost(size.height * 0.55f)
                         val left = (size.width - cardW) / 2f
                         val top = (size.height - cardH) / 2f
                         drawRoundRect(
@@ -826,8 +864,8 @@ private fun LiveCameraScannerView(
                     else -> Unit
                 }
 
-                // Only draw live auto-capture corner box when Auto-Capture is ON!
-                if (state.autoCaptureEnabled) {
+                // Live neural 4-corner framing guide for auto-cropping (skipped in Photo mode)
+                if (state.capturePreset != CapturePresetMode.PHOTO) {
                     state.liveDetectedQuad?.let { q ->
                         val tl = Offset(q.topLeft.x * size.width, q.topLeft.y * size.height)
                         val tr = Offset(q.topRight.x * size.width, q.topRight.y * size.height)
@@ -841,8 +879,8 @@ private fun LiveCameraScannerView(
                         drawPath(path, AccentBlue, style = Stroke(width = 3.dp.toPx(), join = StrokeJoin.Round))
 
                         listOf(tl, tr, br, bl).forEach { pt ->
-                            drawCircle(Color.White, radius = 11.dp.toPx(), center = pt)
-                            drawCircle(AccentBlue, radius = 8.5.dp.toPx(), center = pt)
+                            drawCircle(Color.White, radius = 10.dp.toPx(), center = pt)
+                            drawCircle(AccentBlue, radius = 7.5.dp.toPx(), center = pt)
                         }
                     }
                 }
@@ -852,74 +890,53 @@ private fun LiveCameraScannerView(
                 }
             }
 
-            // Clear Auto / Manual mode badge at top of viewfinder
+            // Mode-aware instruction pill (top-center in Book/Photo so viewfinder stays clear, center in ID card)
+            val pillText = when {
+                state.idCardFrontPendingPath != null -> "Step 2/2: Flip & scan Back of ID card"
+                state.capturePreset == CapturePresetMode.BOOK -> "Rotate phone horizontally — align spine on center line"
+                state.capturePreset == CapturePresetMode.ID_CARD -> "Step 1/2: Align Front of ID card"
+                state.capturePreset == CapturePresetMode.PHOTO -> "Original Photo · Max Quality"
+                state.liveDetectedQuad != null -> "Document detected · Tap shutter"
+                else -> "Align document · Tap shutter"
+            }
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 10.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = Color.Black.copy(alpha = 0.58f)
-            ) {
-                Text(
-                    text = if (state.autoCaptureEnabled) "Auto Capture" else "Manual Capture",
-                    color = if (state.autoCaptureEnabled) AccentBlue else Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                )
-            }
-
-            // Centered mode-aware status / instruction pill
-            val pillText = when {
-                state.idCardFrontPendingPath != null -> "Step 2/2: Flip & scan Back of ID card"
-                !state.autoCaptureEnabled -> when (state.capturePreset) {
-                    CapturePresetMode.BOOK -> "Align spine with center line — tap shutter"
-                    CapturePresetMode.ID_CARD -> "Step 1/2: Align Front of ID — tap shutter"
-                    CapturePresetMode.BUSINESS_CARD -> "Align card in frame — tap shutter"
-                    else -> "Manual mode — tap shutter to capture"
-                }
-                state.cameraQualityHint != null -> state.cameraQualityHint
-                state.liveDetectedQuad != null && state.autoCaptureProgress > 0.25f -> "Capturing... hold steady"
-                state.liveDetectedQuad != null -> "Document detected"
-                state.capturePreset == CapturePresetMode.BOOK -> "Align spine with center line"
-                state.capturePreset == CapturePresetMode.ID_CARD -> "Step 1/2: Place Front of ID in frame"
-                state.capturePreset == CapturePresetMode.BUSINESS_CARD -> "Center business card in frame"
-                else -> "Looking for document"
-            }
-            Surface(
-                modifier = Modifier.align(Alignment.Center),
-                shape = RoundedCornerShape(22.dp),
+                    .padding(top = 12.dp, start = 16.dp, end = 16.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = Color.Black.copy(alpha = 0.62f)
             ) {
-                Text(
-                    text = pillText,
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
-
-            // Bottom-center floating Single | Batch pill
-            Surface(
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
-                shape = RoundedCornerShape(24.dp),
-                color = Color.Black.copy(alpha = 0.65f)
-            ) {
-                Row(modifier = Modifier.padding(3.dp)) {
-                    SegmentedModePill("Single", !state.batchMode) { viewModel.setBatchMode(false) }
-                    SegmentedModePill("Batch", state.batchMode) { viewModel.setBatchMode(true) }
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (state.capturePreset == CapturePresetMode.BOOK) {
+                        Icon(
+                            imageVector = Icons.Outlined.ScreenRotation,
+                            contentDescription = null,
+                            tint = AccentBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Text(
+                        text = pillText,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
 
-        // 3. Horizontal Mode Strip
+        // 3. Horizontal 4-Mode Strip (Book | Document | ID card | Photo)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
             CapturePresetMode.entries.forEach { preset ->
@@ -931,41 +948,22 @@ private fun LiveCameraScannerView(
                     fontSize = 14.sp,
                     modifier = Modifier
                         .clickable { viewModel.selectCapturePreset(preset) }
-                        .padding(vertical = 4.dp, horizontal = 2.dp)
+                        .padding(vertical = 4.dp, horizontal = 6.dp)
                 )
             }
         }
 
-        // 4. Clean 5-Slot Bottom Control Bar
+        // 4. Clean 3-Slot Bottom Control Bar (Gallery | Shutter | Captured Pages Thumbnail)
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onOpenGallery) {
-                Icon(Icons.Outlined.PhotoLibrary, contentDescription = "Gallery", tint = Color.White, modifier = Modifier.size(26.dp))
+                Icon(Icons.Outlined.PhotoLibrary, contentDescription = "Gallery", tint = Color.White, modifier = Modifier.size(28.dp))
             }
 
-            // Auto / Manual toggle with clear label underneath
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.clickable { viewModel.toggleAutoCapture() }.padding(horizontal = 4.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.DocumentScanner,
-                    contentDescription = "Auto Capture",
-                    tint = if (state.autoCaptureEnabled) AccentBlue else Color.Gray,
-                    modifier = Modifier.size(24.dp)
-                )
-                Text(
-                    text = if (state.autoCaptureEnabled) "Auto" else "Manual",
-                    color = if (state.autoCaptureEnabled) AccentBlue else Color.Gray,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-
-            // Center Shutter Ring (progress ring ONLY shown in Auto mode!)
+            // Center Shutter Ring
             Box(
                 modifier = Modifier.size(72.dp).clickable { triggerCapture() },
                 contentAlignment = Alignment.Center
@@ -973,30 +971,12 @@ private fun LiveCameraScannerView(
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val stroke = 4.dp.toPx()
                     drawCircle(color = Color.White, style = Stroke(width = stroke))
-                    if (state.autoCaptureEnabled && state.autoCaptureProgress > 0.02f) {
-                        drawArc(
-                            color = AccentBlue,
-                            startAngle = -90f,
-                            sweepAngle = 360f * state.autoCaptureProgress.coerceIn(0f, 1f),
-                            useCenter = false,
-                            style = Stroke(width = stroke + 1.5.dp.toPx(), cap = StrokeCap.Round)
-                        )
-                    }
                 }
                 Box(
                     modifier = Modifier
-                        .size(54.dp)
+                        .size(56.dp)
                         .clip(CircleShape)
-                        .background(if (state.isCapturing) AccentBlue else Color.White.copy(alpha = 0.14f))
-                )
-            }
-
-            IconButton(onClick = { viewModel.toggleFlash() }) {
-                Icon(
-                    imageVector = if (state.flashEnabled) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
-                    contentDescription = "Flash",
-                    tint = if (state.flashEnabled) Color(0xFFFFD54F) else Color.White,
-                    modifier = Modifier.size(26.dp)
+                        .background(if (state.isCapturing) AccentBlue else Color.White.copy(alpha = 0.2f))
                 )
             }
 
@@ -1025,23 +1005,6 @@ private fun LiveCameraScannerView(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SegmentedModePill(text: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        color = if (selected) AccentBlue else Color.Transparent
-    ) {
-        Text(
-            text = text,
-            color = if (selected) Color.White else Color.White.copy(alpha = 0.8f),
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-        )
     }
 }
 
@@ -1101,9 +1064,7 @@ private fun ReviewAndEditScreen(
                 }
             }
 
-            IconButton(onClick = { viewModel.quickAutoCleanActivePage() }) {
-                Icon(Icons.Outlined.AutoFixHigh, contentDescription = "Auto Clean", tint = Color.White, modifier = Modifier.size(24.dp))
-            }
+            Spacer(Modifier.size(48.dp))
         }
 
         // 2. Dark Charcoal Page Stage + Inline Auto-Detect/Full Pills (when Crop active) + Page Nav Bar
@@ -1206,8 +1167,8 @@ private fun ReviewAndEditScreen(
                 }
             }
 
-            // Page Navigation Bar STAYS VISIBLE in NONE and CROP modes (slide pages while cropping!)
-            if (state.activeTool == ReviewTool.NONE || isInlineCrop) {
+            // Page Navigation Bar stays visible across ALL tools so user can switch pages seamlessly (auto-saves edits!)
+            if (state.activeTool != ReviewTool.REORDER) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1287,9 +1248,9 @@ private fun ReviewAndEditScreen(
             }
         }
 
-        // 3. Collapsible Horizontal Thumbnail Filmstrip (stays usable even in Crop mode!)
+        // 3. Collapsible Horizontal Thumbnail Filmstrip (stays usable across all editing tools!)
         AnimatedVisibility(
-            visible = state.filmstripExpanded && (state.activeTool == ReviewTool.NONE || isInlineCrop),
+            visible = state.filmstripExpanded && state.activeTool != ReviewTool.REORDER,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut()
         ) {
@@ -1659,11 +1620,12 @@ private fun FiltersToolPanel(state: ScannerUiState, viewModel: ScannerViewModel)
 
 @Composable
 private fun AdjustToolPanel(state: ScannerUiState, viewModel: ScannerViewModel) {
+    val pageId = state.activePage?.id
     val adj = state.activePage?.customAdjustments ?: CustomAdjustments()
-    var brightness by remember(adj) { mutableFloatStateOf(adj.brightness) }
-    var contrast by remember(adj) { mutableFloatStateOf(adj.contrast) }
-    var sharpness by remember(adj) { mutableFloatStateOf(adj.sharpness) }
-    var strength by remember(adj) { mutableFloatStateOf(adj.filterStrength) }
+    var brightness by remember(pageId, adj) { mutableFloatStateOf(adj.brightness) }
+    var contrast by remember(pageId, adj) { mutableFloatStateOf(adj.contrast) }
+    var sharpness by remember(pageId, adj) { mutableFloatStateOf(adj.sharpness) }
+    var strength by remember(pageId, adj) { mutableFloatStateOf(adj.filterStrength) }
 
     Column(
         modifier = Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 16.dp, vertical = 10.dp),
