@@ -630,7 +630,7 @@ class PdfReaderViewModel @Inject constructor(
     fun removeImportedCa(fileName: String) {
         viewModelScope.launch {
             signatureVerifier.removeTrustedCa(fileName)
-            val updated = signatureVerifier.listImportedCaNames()
+            val updated = signatureVerifier.listImportedTrustedCaNames()
             _uiState.update { it.copy(importedCaNames = updated, statusToast = "Removed trusted CA: $fileName") }
         }
     }
