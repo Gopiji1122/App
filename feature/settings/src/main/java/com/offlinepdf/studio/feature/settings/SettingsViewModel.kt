@@ -50,7 +50,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setThemeMode(mode: String) {
-        viewModelScope.launch { prefsRepository.setThemeMode(mode) }
+        viewModelScope.launch { prefsRepository.setThemeMode(mode.uppercase()) }
     }
 
     fun setLanguage(tag: String) {
@@ -58,14 +58,6 @@ class SettingsViewModel @Inject constructor(
             prefsRepository.setLanguageTag(tag)
             AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))
         }
-    }
-
-    fun setHapticFeedback(enabled: Boolean) {
-        viewModelScope.launch { prefsRepository.setHapticFeedback(enabled) }
-    }
-
-    fun setAnimationsEnabled(enabled: Boolean) {
-        viewModelScope.launch { prefsRepository.setAnimationsEnabled(enabled) }
     }
 
     fun clearCache() {

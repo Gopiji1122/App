@@ -60,6 +60,7 @@ class EditSessionCheckpointStore @Inject constructor(
                         obj.put("text", a.text); obj.put("fs", a.fontSizePt)
                         obj.put("bold", a.isBold); obj.put("italic", a.isItalic)
                         obj.put("bg", a.bgColorArgb); obj.put("rot", a.rotationDeg); obj.put("op", a.opacity)
+                        obj.put("ul", a.isUnderline); obj.put("ff", a.fontFamily); obj.put("align", a.alignment)
                     }
                     is PdfEditAnnotation.ImageStamp -> {
                         obj.put("type", "IMAGE")
@@ -136,7 +137,8 @@ class EditSessionCheckpointStore @Inject constructor(
                             o.getDouble("w").toFloat(), o.getDouble("h").toFloat(),
                             o.getString("text"), o.getDouble("fs").toFloat(),
                             o.optBoolean("bold", false), o.optBoolean("italic", false),
-                            o.optInt("bg", 0), o.optDouble("rot", 0.0).toFloat(), o.optDouble("op", 1.0).toFloat()
+                            o.optInt("bg", 0), o.optDouble("rot", 0.0).toFloat(), o.optDouble("op", 1.0).toFloat(),
+                            o.optBoolean("ul", false), o.optString("ff", "Sans"), o.optInt("align", 0)
                         )
                     )
                     "IMAGE" -> {

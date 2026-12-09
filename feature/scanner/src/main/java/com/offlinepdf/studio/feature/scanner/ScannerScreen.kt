@@ -6,6 +6,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.util.Size as AndroidSize
+import android.view.OrientationEventListener
+import android.view.Surface as AndroidSurface
+import androidx.camera.core.TorchState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Observer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -224,7 +230,20 @@ fun ScannerScreen(
         ActivityResultContracts.CreateDocument("image/png")
     ) { uri -> if (uri != null) viewModel.exportToUri(uri, ExportFormat.PNG) }
 
+    val rootLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(rootLifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasCameraPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+        }
+        rootLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { rootLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     fun launchExport(format: ExportFormat) {
+        if (state.isProcessing) return
         pendingExportFormat = format
         val name = viewModel.suggestedExportFileName(format)
         val mime = viewModel.suggestedExportMimeType(format)
@@ -253,6 +272,7 @@ fun ScannerScreen(
     }
 
     BackHandler {
+        if (state.isProcessing || state.isCapturing) return@BackHandler
         when {
             state.stage == ScannerStage.REVIEW && state.activeTool != ReviewTool.NONE -> {
                 viewModel.cancelActiveTool()
@@ -316,7 +336,14 @@ fun ScannerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.55f)),
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Surface(shape = RoundedCornerShape(16.dp), color = SurfaceDark) {
@@ -568,6 +595,7 @@ fun ScannerScreen(
 
 @Composable
 private fun CameraPermissionPrompt(onGrant: () -> Unit, onHome: () -> Unit) {
+    val context = LocalContext.current
     Column(
         modifier = Modifier.fillMaxSize().background(Color.Black).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -580,6 +608,20 @@ private fun CameraPermissionPrompt(onGrant: () -> Unit, onHome: () -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = onHome) { Text("Home", color = Color.White) }
             Button(onClick = onGrant, colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)) { Text("Allow Camera") }
+        }
+        Spacer(Modifier.height(10.dp))
+        TextButton(
+            onClick = {
+                runCatching {
+                    val intent = android.content.Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.fromParts("package", context.packageName, null)
+                    )
+                    context.startActivity(intent)
+                }
+            }
+        ) {
+            Text("Open App Settings", color = AccentBlue, fontSize = 13.sp)
         }
     }
 }
@@ -625,8 +667,60 @@ private fun LiveCameraScannerView(
         )
     }
 
+    var hasFlashUnit by remember { mutableStateOf(true) }
+
+    // Sync hardware torch state back to UI (handles lock/unlock, phone calls, and hardware failures)
+    DisposableEffect(cameraRef) {
+        val cam = cameraRef
+        if (cam != null) {
+            hasFlashUnit = cam.cameraInfo.hasFlashUnit()
+            val torchObserver = Observer<Int> { torchState ->
+                viewModel.setFlashState(torchState == TorchState.ON)
+            }
+            cam.cameraInfo.torchState.observeForever(torchObserver)
+            onDispose {
+                cam.cameraInfo.torchState.removeObserver(torchObserver)
+            }
+        } else {
+            onDispose {}
+        }
+    }
+
+    // Dynamically update ImageCapture.targetRotation on device rotation (essential for Landscape Book mode!)
+    DisposableEffect(context) {
+        val orientationListener = object : OrientationEventListener(context) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                val targetRot = when {
+                    orientation in 45..134 -> AndroidSurface.ROTATION_270
+                    orientation in 135..224 -> AndroidSurface.ROTATION_180
+                    orientation in 225..314 -> AndroidSurface.ROTATION_90
+                    else -> AndroidSurface.ROTATION_0
+                }
+                imageCaptureRef?.targetRotation = targetRot
+            }
+        }
+        if (orientationListener.canDetectOrientation()) {
+            orientationListener.enable()
+        }
+        onDispose {
+            orientationListener.disable()
+        }
+    }
+
     LaunchedEffect(state.flashEnabled, cameraRef) {
-        cameraRef?.cameraControl?.enableTorch(state.flashEnabled)
+        val cam = cameraRef ?: return@LaunchedEffect
+        if (!cam.cameraInfo.hasFlashUnit()) {
+            if (state.flashEnabled) viewModel.setFlashState(false)
+            return@LaunchedEffect
+        }
+        val future = cam.cameraControl.enableTorch(state.flashEnabled)
+        future.addListener({
+            runCatching { future.get() }.onFailure {
+                val actualOn = cam.cameraInfo.torchState.value == TorchState.ON
+                viewModel.setFlashState(actualOn)
+            }
+        }, ContextCompat.getMainExecutor(context))
     }
 
     // Rebind camera only when switching between Photo (max quality) and Document/Book/ID (fast HD)
@@ -778,11 +872,18 @@ private fun LiveCameraScannerView(
                 Spacer(Modifier.width(1.dp))
             }
 
-            IconButton(onClick = { viewModel.toggleFlash() }) {
+            IconButton(
+                onClick = { viewModel.toggleFlash() },
+                enabled = hasFlashUnit
+            ) {
                 Icon(
-                    imageVector = if (state.flashEnabled) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
+                    imageVector = if (state.flashEnabled && hasFlashUnit) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
                     contentDescription = "Flash",
-                    tint = if (state.flashEnabled) Color(0xFFFFD54F) else Color.White,
+                    tint = when {
+                        !hasFlashUnit -> Color.Gray
+                        state.flashEnabled -> Color(0xFFFFD54F)
+                        else -> Color.White
+                    },
                     modifier = Modifier.size(26.dp)
                 )
             }
@@ -1362,8 +1463,7 @@ private fun ReviewAndEditScreen(
                                 fontSize = 15.sp,
                                 modifier = Modifier
                                     .clickable {
-                                        if (isInlineCrop) viewModel.applyCropAndPerspective()
-                                        onQuickSavePdf()
+                                        viewModel.commitPendingEditsThen { onQuickSavePdf() }
                                     }
                                     .padding(start = 22.dp, end = 14.dp, top = 12.dp, bottom = 12.dp)
                             )
@@ -1371,8 +1471,7 @@ private fun ReviewAndEditScreen(
                             Box(
                                 modifier = Modifier
                                     .clickable {
-                                        if (isInlineCrop) viewModel.applyCropAndPerspective()
-                                        viewModel.openExportSheet(true)
+                                        viewModel.commitPendingEditsThen { viewModel.openExportSheet(true) }
                                     }
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {

@@ -9,6 +9,12 @@ import com.artifex.mupdf.fitz.PDFDocument
 import com.artifex.mupdf.fitz.PDFPage
 import com.artifex.mupdf.fitz.Rect
 import com.artifex.mupdf.fitz.android.AndroidDrawDevice
+import android.graphics.Canvas
+import android.graphics.Color
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import com.offlinepdf.studio.core.common.GoogleFontsPackManager
 import com.offlinepdf.studio.core.common.IoDispatcher
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -58,7 +64,8 @@ data class ExistingPdfImageBlock(
  */
 @Singleton
 class MuPdfExistingTextEngine @Inject constructor(
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val fontPackManager: GoogleFontsPackManager
 ) {
     private data class CharStyleInfo(
         val fontFamily: String,
@@ -827,21 +834,53 @@ class MuPdfExistingTextEngine @Inject constructor(
                         val nt = PdfAnnotationCoordinateMath.toPdfY(min(targetTopNorm, targetBottomNorm), b.y0, ph)
                         val nr = PdfAnnotationCoordinateMath.toPdfX(max(targetLeftNorm, targetRightNorm), b.x0, pw)
                         val nb = PdfAnnotationCoordinateMath.toPdfY(max(targetTopNorm, targetBottomNorm), b.y0, ph)
-                        val pdfFont = resolvePdfBase14Font(fontFamily, isBold, isItalic)
-                        val rgb = PdfAnnotationCoordinateMath.argbToRgbFloats(colorArgb)
-                        val freeText = pdfPage.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
-                        try {
-                            freeText.setRect(Rect(nl, nt, max(nr, nl + 48f), max(nb, nt + fontSizePt * 1.5f)))
-                            freeText.setDefaultAppearance(pdfFont, fontSizePt.coerceIn(8f, 56f), rgb)
-                            runCatching {
-                                freeText.javaClass.getMethod("setQuadding", Int::class.javaPrimitiveType)
-                                    .invoke(freeText, alignment.coerceIn(0, 2))
+                        val boxW = max(nr - nl, 48f)
+                        val boxH = max(nb - nt, fontSizePt * 1.5f)
+                        val needsUnicodeOrCustomRender = newText.any { it.code > 127 } ||
+                            GoogleFontsPackManager.isCustomOrNonBase14Font(fontFamily)
+                        val renderedStamp = if (needsUnicodeOrCustomRender) {
+                            renderUnicodeReplacementPng(
+                                text = newText,
+                                fontFamily = fontFamily,
+                                fontSizePt = fontSizePt.coerceIn(8f, 56f),
+                                isBold = isBold,
+                                isItalic = isItalic,
+                                colorArgb = colorArgb,
+                                alignment = alignment,
+                                boxWidthPt = boxW,
+                                boxHeightPt = boxH
+                            )
+                        } else null
+
+                        if (renderedStamp != null) {
+                            val (pngFile, finalW, finalH) = renderedStamp
+                            val stamp = pdfPage.createAnnotation(PDFAnnotation.TYPE_STAMP)
+                            try {
+                                stamp.setRect(Rect(nl, nt, nl + finalW, nt + finalH))
+                                stamp.setStampImage(Image(pngFile.absolutePath))
+                                stamp.setAuthor("Aura PDF Editz")
+                                stamp.update()
+                            } finally {
+                                stamp.destroy()
+                                runCatching { pngFile.delete() }
                             }
-                            freeText.setContents(newText)
-                            freeText.setAuthor("Aura PDF Editz")
-                            freeText.update()
-                        } finally {
-                            freeText.destroy()
+                        } else {
+                            val pdfFont = resolvePdfBase14Font(fontFamily, isBold, isItalic)
+                            val rgb = PdfAnnotationCoordinateMath.argbToRgbFloats(colorArgb)
+                            val freeText = pdfPage.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
+                            try {
+                                freeText.setRect(Rect(nl, nt, nl + boxW, nt + boxH))
+                                freeText.setDefaultAppearance(pdfFont, fontSizePt.coerceIn(8f, 56f), rgb)
+                                runCatching {
+                                    freeText.javaClass.getMethod("setQuadding", Int::class.javaPrimitiveType)
+                                        .invoke(freeText, alignment.coerceIn(0, 2))
+                                }
+                                freeText.setContents(newText)
+                                freeText.setAuthor("Aura PDF Editz")
+                                freeText.update()
+                            } finally {
+                                freeText.destroy()
+                            }
                         }
                     }
                 } finally {
@@ -1099,6 +1138,53 @@ class MuPdfExistingTextEngine @Inject constructor(
             }
         }
     }
+
+    private fun renderUnicodeReplacementPng(
+        text: String,
+        fontFamily: String,
+        fontSizePt: Float,
+        isBold: Boolean,
+        isItalic: Boolean,
+        colorArgb: Int,
+        alignment: Int,
+        boxWidthPt: Float,
+        boxHeightPt: Float
+    ): Triple<File, Float, Float>? = runCatching {
+        val scale = 3.0f
+        val widthPx = (boxWidthPt * scale).toInt().coerceIn(96, 2200)
+        val tp = TextPaint(TextPaint.ANTI_ALIAS_FLAG or TextPaint.SUBPIXEL_TEXT_FLAG).apply {
+            color = colorArgb
+            textSize = fontSizePt * scale
+            typeface = fontPackManager.resolveTypeface(fontFamily, isBold, isItalic)
+        }
+        val layoutAlign = when (alignment) {
+            1 -> Layout.Alignment.ALIGN_CENTER
+            2 -> Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_NORMAL
+        }
+        val padPx = (2f * scale).toInt()
+        val innerW = (widthPx - padPx * 2).coerceAtLeast(32)
+        val layout = StaticLayout.Builder.obtain(text, 0, text.length, tp, innerW)
+            .setAlignment(layoutAlign)
+            .setIncludePad(true)
+            .build()
+        val contentH = layout.height + padPx * 2
+        val heightPx = max((boxHeightPt * scale).toInt(), contentH).coerceIn(48, 2200)
+        val bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bmp)
+            canvas.drawColor(Color.TRANSPARENT)
+            canvas.save()
+            canvas.translate(padPx.toFloat(), padPx.toFloat())
+            layout.draw(canvas)
+            canvas.restore()
+            val out = File.createTempFile("unicode_replace_", ".png")
+            FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            Triple(out, widthPx / scale, heightPx / scale)
+        } finally {
+            bmp.recycle()
+        }
+    }.getOrNull()
 
     companion object {
         fun resolvePdfBase14Font(family: String, isBold: Boolean, isItalic: Boolean): String = when (family.lowercase()) {

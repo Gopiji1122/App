@@ -7,6 +7,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -43,11 +48,30 @@ fun StudioNavHost(
     onExitExternalViewer: () -> Unit = {}
 ) {
     val navController = rememberNavController()
-    val isExternalLaunch = !initialDocumentUri.isNullOrBlank()
+    val initialLaunchUri = remember { initialDocumentUri }
+    var lastHandledExternalUri by remember { mutableStateOf(initialLaunchUri) }
+    val isExternalLaunch = !initialLaunchUri.isNullOrBlank()
     val startDestination = if (isExternalLaunch) EXTERNAL_READER_ROUTE else HOME_ROUTE
 
     fun openReaderInApp(uriString: String) {
         navController.navigate("reader/${encodeUriB64(uriString)}")
+    }
+
+    fun openExportedScanInReader(uriString: String) {
+        navController.navigate("reader/${encodeUriB64(uriString)}") {
+            popUpTo(HOME_ROUTE) { inclusive = false }
+        }
+    }
+
+    // Handle subsequent incoming ACTION_VIEW intents without destroying active NavHost/Editor state
+    LaunchedEffect(initialDocumentUri) {
+        val incoming = initialDocumentUri
+        if (!incoming.isNullOrBlank() && incoming != lastHandledExternalUri) {
+            lastHandledExternalUri = incoming
+            navController.navigate("reader/${encodeUriB64(incoming)}") {
+                launchSingleTop = true
+            }
+        }
     }
 
     fun openEditor(uriString: String, action: String? = null) {
@@ -65,7 +89,7 @@ fun StudioNavHost(
         composable(EXTERNAL_READER_ROUTE) {
             BackHandler { onExitExternalViewer() }
             PdfReaderScreen(
-                uriString = initialDocumentUri.orEmpty(),
+                uriString = initialLaunchUri.orEmpty(),
                 onBack = onExitExternalViewer
             )
         }
@@ -79,12 +103,12 @@ fun StudioNavHost(
         }
         composable(SCAN_ROUTE) {
             ScannerScreen(
-                onOpenExportedPdf = ::openReaderInApp,
+                onOpenExportedPdf = ::openExportedScanInReader,
                 onNavigateHome = { navController.popBackStack(HOME_ROUTE, inclusive = false) }
             )
         }
         composable(SETTINGS_ROUTE) {
-            SettingsScreen()
+            SettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(
             route = READER_ROUTE,

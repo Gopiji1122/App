@@ -276,6 +276,7 @@ class ScannerViewModel @Inject constructor(
     }
 
     fun confirmDiscardAndExit(onNavigateHome: () -> Unit) {
+        if (_uiState.value.isProcessing || _uiState.value.isCapturing) return
         viewModelScope.launch {
             withContext(ioDispatcher) {
                 scanSessionDao.clearAll()
@@ -329,6 +330,15 @@ class ScannerViewModel @Inject constructor(
 
     fun toggleFlash() {
         _uiState.update { it.copy(flashEnabled = !it.flashEnabled) }
+    }
+
+    fun setFlashState(enabled: Boolean) {
+        _uiState.update { if (it.flashEnabled == enabled) it else it.copy(flashEnabled = enabled) }
+    }
+
+    fun commitPendingEditsThen(onDone: () -> Unit) {
+        if (_uiState.value.isProcessing) return
+        commitActivePendingEdits(onDone)
     }
 
     fun updateLiveDetection(quad: DocumentQuad?, confidence: Float, hint: String?) {
@@ -1458,6 +1468,7 @@ class ScannerViewModel @Inject constructor(
     }
 
     fun exportToUri(destinationUri: Uri, formatOverride: ExportFormat? = null) {
+        if (_uiState.value.isProcessing) return
         val pages = _uiState.value.pages
         if (pages.isEmpty()) return
         val options = _uiState.value.exportOptions.let {

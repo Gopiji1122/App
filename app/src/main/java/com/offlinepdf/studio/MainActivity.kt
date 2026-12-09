@@ -7,7 +7,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -37,19 +36,17 @@ class MainActivity : AppCompatActivity() {
             val prefs by preferencesRepository.preferences.collectAsStateWithLifecycle(
                 initialValue = UserPreferences()
             )
-            val themeMode = when (prefs.themeMode) {
+            val themeMode = when (prefs.themeMode.uppercase()) {
                 "LIGHT" -> ThemeMode.LIGHT
                 "DARK" -> ThemeMode.DARK
                 "SYSTEM" -> ThemeMode.SYSTEM
                 else -> ThemeMode.AMOLED
             }
             OfflinePdfStudioTheme(themeMode = themeMode) {
-                key(externalPdfUri) {
-                    StudioNavHost(
-                        initialDocumentUri = externalPdfUri,
-                        onExitExternalViewer = { finish() }
-                    )
-                }
+                StudioNavHost(
+                    initialDocumentUri = externalPdfUri,
+                    onExitExternalViewer = { finish() }
+                )
             }
         }
     }

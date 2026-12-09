@@ -18,6 +18,7 @@ import com.offlinepdf.studio.core.pdf.PdfGeometryHelper
 import com.offlinepdf.studio.core.pdf.PdfMetadata
 import com.offlinepdf.studio.core.pdf.PdfOpenResult
 import com.offlinepdf.studio.core.pdf.PdfOutlineEntry
+import com.offlinepdf.studio.core.pdf.PdfPageLink
 import com.offlinepdf.studio.core.pdf.PdfSearchBox
 import com.offlinepdf.studio.core.pdf.PdfSearchHit
 import com.offlinepdf.studio.core.pdf.PdfSignatureInspectionItem
@@ -242,6 +243,13 @@ class PdfReaderViewModel @Inject constructor(
     }
 
     fun getCachedAspectRatio(pageIndex: Int): Float = aspectRatioCache[pageIndex] ?: 0.707f
+
+    suspend fun getPageLinks(pageIndex: Int): List<PdfPageLink> {
+        val handle = activeHandle ?: return emptyList()
+        return withContext(ioDispatcher) {
+            runCatching { handle.getPageLinks(pageIndex) }.getOrDefault(emptyList())
+        }
+    }
 
     suspend fun getPageAspectRatio(pageIndex: Int): Float {
         aspectRatioCache[pageIndex]?.let { return it }
@@ -794,6 +802,9 @@ class PdfReaderViewModel @Inject constructor(
                         metadata = meta,
                         outlineEntries = outline,
                         fileSizeBytes = file.length(),
+                        verifiedSignatureWidgets = emptyList(),
+                        signatureReport = null,
+                        activeValidateWidget = null,
                         draftRenderVersion = it.draftRenderVersion + 1
                     )
                 }

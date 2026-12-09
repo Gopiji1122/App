@@ -1017,9 +1017,22 @@ fun selectTool(tool: PdfAnnotationTool) {
                     _uiState.update { it.copy(isBusyTool = false, errorMessage = "Could not restore previous PDF state.") }
                     return@launch
                 }
+                closeHandle()
+                when (val reopened = pdfEngine.openDocument(draft.absolutePath)) {
+                    is PdfOpenResult.Opened -> activeHandle = reopened.handle
+                    is PdfOpenResult.PasswordRequired -> {
+                        val pw = activePassword
+                        if (!pw.isNullOrEmpty() && withContext(ioDispatcher) { reopened.handle.authenticate(pw) }) {
+                            activeHandle = reopened.handle
+                        } else {
+                            runCatching { reopened.handle.close() }
+                        }
+                    }
+                    else -> Unit
+                }
                 undoStack.removeAt(undoStack.lastIndex)
                 redoStack.add(EditorUndoSnapshot(curAnnots, currentBackup))
-                val pageIdx = _uiState.value.currentPage
+                val pageIdx = _uiState.value.currentPage.coerceIn(0, ((activeHandle?.pageCount ?: _uiState.value.pageCount) - 1).coerceAtLeast(0))
                 val updatedTextBlocks = existingTextEngine.extractTextBlocks(draft.absolutePath, pageIdx, activePassword).getOrDefault(emptyList())
                 val updatedImgBlocks = extractCombinedImageAndGraphicBlocks(draft.absolutePath, pageIdx, updatedTextBlocks)
                 _uiState.update { st ->
@@ -1032,6 +1045,10 @@ fun selectTool(tool: PdfAnnotationTool) {
                         canRedo = redoStack.isNotEmpty(),
                         hasUnsavedChanges = prev.annotations.isNotEmpty() || undoStack.isNotEmpty(),
                         hasDraftEdits = undoStack.isNotEmpty(),
+                        pageCount = activeHandle?.pageCount ?: st.pageCount,
+                        currentPage = pageIdx,
+                        verifiedSignatureWidgets = emptyList(),
+                        signatureReport = null,
                         draftRevision = st.draftRevision + 1,
                         workingDraftPath = draft.absolutePath,
                         scannedTextBlocksByPage = emptyMap(),
@@ -1080,9 +1097,22 @@ fun selectTool(tool: PdfAnnotationTool) {
                     _uiState.update { it.copy(isBusyTool = false, errorMessage = "Could not restore redo PDF state.") }
                     return@launch
                 }
+                closeHandle()
+                when (val reopened = pdfEngine.openDocument(draft.absolutePath)) {
+                    is PdfOpenResult.Opened -> activeHandle = reopened.handle
+                    is PdfOpenResult.PasswordRequired -> {
+                        val pw = activePassword
+                        if (!pw.isNullOrEmpty() && withContext(ioDispatcher) { reopened.handle.authenticate(pw) }) {
+                            activeHandle = reopened.handle
+                        } else {
+                            runCatching { reopened.handle.close() }
+                        }
+                    }
+                    else -> Unit
+                }
                 redoStack.removeAt(redoStack.lastIndex)
                 undoStack.add(EditorUndoSnapshot(curAnnots, currentBackup))
-                val pageIdx = _uiState.value.currentPage
+                val pageIdx = _uiState.value.currentPage.coerceIn(0, ((activeHandle?.pageCount ?: _uiState.value.pageCount) - 1).coerceAtLeast(0))
                 val updatedTextBlocks = existingTextEngine.extractTextBlocks(draft.absolutePath, pageIdx, activePassword).getOrDefault(emptyList())
                 val updatedImgBlocks = extractCombinedImageAndGraphicBlocks(draft.absolutePath, pageIdx, updatedTextBlocks)
                 _uiState.update { st ->
@@ -1093,6 +1123,10 @@ fun selectTool(tool: PdfAnnotationTool) {
                         inlineEditingTextId = null,
                         canUndo = undoStack.isNotEmpty(),
                         canRedo = redoStack.isNotEmpty(),
+                        pageCount = activeHandle?.pageCount ?: st.pageCount,
+                        currentPage = pageIdx,
+                        verifiedSignatureWidgets = emptyList(),
+                        signatureReport = null,
                         hasUnsavedChanges = true,
                         draftRevision = st.draftRevision + 1,
                         workingDraftPath = draft.absolutePath,
@@ -1283,6 +1317,8 @@ fun selectTool(tool: PdfAnnotationTool) {
                     currentPage = safePage,
                     hasDraftEdits = true,
                     hasUnsavedChanges = true,
+                    verifiedSignatureWidgets = emptyList(),
+                    signatureReport = null,
                     pageTextBlocksByPage = emptyMap(),
                     pageImageBlocksByPage = emptyMap(),
                     scannedTextBlocksByPage = emptyMap(),
@@ -1442,6 +1478,7 @@ fun selectTool(tool: PdfAnnotationTool) {
     }
 
     fun applyPagesOrganizerToDraft() {
+        if (_uiState.value.isBusyTool || _uiState.value.isSaving) return
         val draft = workingDraftFile ?: return
         val specs = _uiState.value.organizerThumbs.map {
             OrganizerPageSpec(
@@ -1453,14 +1490,31 @@ fun selectTool(tool: PdfAnnotationTool) {
             )
         }
         if (specs.isEmpty()) return
+        val prevAnnots = _uiState.value.annotations
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Updating draft pages...", showPagesOrganizerSheet = false) }
             clearOrganizerThumbs()
             _uiState.update { it.copy(organizerThumbs = emptyList()) }
+            val backupPath = withContext(ioDispatcher) { snapshotDraftForUndo() }
+            // Flush live annotations into draft before reordering/rotating/deleting pages so coordinates never desync
+            if (prevAnnots.isNotEmpty()) {
+                flushPendingAnnotationsIntoDraft()
+            }
             val tmp = File(context.cacheDir, "org_${System.currentTimeMillis()}.pdf")
             val res = toolsEngine.organizePages(draft.absolutePath, specs, tmp.absolutePath)
             if (res.isSuccess && tmp.exists()) {
                 withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                pushUndoSnapshot(EditorUndoSnapshot(prevAnnots, backupPath))
+                clearRedoStackAndDeleteBackups()
+                _uiState.update {
+                    it.copy(
+                        annotations = emptyList(),
+                        selectedAnnotationId = null,
+                        inlineEditingTextId = null,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = false
+                    )
+                }
                 reloadWorkingDraftAndSyncRecent(0, "Pages updated (${specs.size} pages)")
             } else {
                 runCatching { tmp.delete() }
@@ -1486,6 +1540,8 @@ fun selectTool(tool: PdfAnnotationTool) {
         count: Int,
         insertAtIndex: Int
     ) {
+        if (_uiState.value.isBusyTool || _uiState.value.isSaving) return
+
         val draft = workingDraftFile ?: return
         val total = _uiState.value.pageCount.coerceAtLeast(1)
         val safePos = insertAtIndex.coerceIn(0, total)
@@ -1521,6 +1577,8 @@ fun selectTool(tool: PdfAnnotationTool) {
     }
 
     fun insertImagePageAtPendingPosition(imageUri: Uri) {
+        if (_uiState.value.isBusyTool || _uiState.value.isSaving) return
+
         val draft = workingDraftFile ?: return
         val total = _uiState.value.pageCount.coerceAtLeast(1)
         val safePos = pendingAddPageInsertIndex.coerceIn(0, total)
@@ -1573,6 +1631,8 @@ fun selectTool(tool: PdfAnnotationTool) {
     }
 
     fun insertPdfPagesAtPendingPosition(pdfUri: Uri) {
+        if (_uiState.value.isBusyTool || _uiState.value.isSaving) return
+
         val draft = workingDraftFile ?: return
         val total = _uiState.value.pageCount.coerceAtLeast(1)
         val safePos = pendingAddPageInsertIndex.coerceIn(0, total)
@@ -1750,7 +1810,7 @@ fun selectTool(tool: PdfAnnotationTool) {
     // ---- Live Interactive Insert Image (Move, Finger Resize, Rotate, Opacity, Duplicate, Delete!) ----
     fun insertImageOntoCurrentPage(imageUri: Uri) {
         viewModelScope.launch {
-            val imgDir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+            val imgDir = File(context.filesDir, "editor_images").apply { mkdirs() }
             val imgFile = File(imgDir, "img_${System.currentTimeMillis()}.png")
             val previewBmp = withContext(ioDispatcher) {
                 runCatching {
@@ -1820,7 +1880,7 @@ fun selectTool(tool: PdfAnnotationTool) {
                     val displayBmp: Bitmap
                     try {
                         val isFullFrame = lN <= 0.005f && tN <= 0.005f && rN >= 0.995f && bN >= 0.995f
-                        val dir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+                        val dir = File(context.filesDir, "editor_images").apply { mkdirs() }
                         croppedFile = File(dir, "crop_${System.currentTimeMillis()}.png")
                         if (isFullFrame) {
                             FileOutputStream(croppedFile).use { out -> full.compress(Bitmap.CompressFormat.PNG, 95, out) }
@@ -1971,6 +2031,8 @@ fun selectTool(tool: PdfAnnotationTool) {
     }
 
     fun applyTargetSizeCompressInPlace(targetKb: Long) {
+        if (_uiState.value.isBusyTool || _uiState.value.isSaving) return
+
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             val beforeKb = (draft.length() / 1024L).coerceAtLeast(1L)
@@ -2055,6 +2117,8 @@ fun selectTool(tool: PdfAnnotationTool) {
     }
 
     fun applySplitRemovePages(rangeSpec: String) {
+        if (_uiState.value.isBusyTool || _uiState.value.isSaving) return
+
         val draft = workingDraftFile ?: return
         val total = _uiState.value.pageCount.coerceAtLeast(1)
         val removeIndices = PdfPageRangeParser.parse(rangeSpec, total).getOrElse { err ->
@@ -2573,13 +2637,23 @@ fun selectTool(tool: PdfAnnotationTool) {
                 }
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
-                resolver.openOutputStream(uri)?.use { out ->
-                    FileInputStream(sourceFile).use { it.copyTo(out) }
-                } ?: return false
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                true
+                try {
+                    val wrote = resolver.openOutputStream(uri)?.use { out ->
+                        FileInputStream(sourceFile).use { it.copyTo(out) }
+                        true
+                    } ?: false
+                    if (!wrote) {
+                        runCatching { resolver.delete(uri, null, null) }
+                        return false
+                    }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    true
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw t
+                }
             } else {
                 @Suppress("DEPRECATION")
                 val dlDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), subFolder)
@@ -2613,6 +2687,8 @@ fun selectTool(tool: PdfAnnotationTool) {
         pendingExportAsPng = asPng
     }
     fun exportDraftImagesToDownloads(asPng: Boolean) {
+        if (_uiState.value.isBusyTool || _uiState.value.isSaving) return
+
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             val ext = if (asPng) "png" else "jpg"
@@ -2711,10 +2787,12 @@ fun selectTool(tool: PdfAnnotationTool) {
                 if (sourceToExport != draft) runCatching { sourceToExport.delete() }
 
                 if (copied) {
+                    loadedUri?.let { key ->
+                        runCatching { checkpointStore.clearCheckpoint(key) }
+                    }
                     runCatching {
-                        storageRepository.registerScannedPdf(
+                        storageRepository.importPickedDocument(
                             uri = destinationUri,
-                            fallbackName = suggestedSaveFileName(),
                             pageCount = _uiState.value.pageCount
                         )
                     }
@@ -3102,6 +3180,8 @@ fun selectTool(tool: PdfAnnotationTool) {
         colorArgb: Int,
         alignment: Int
     ) {
+        if (_uiState.value.isBusyTool || _uiState.value.isSaving) return
+
         val blk = _uiState.value.editingExistingBlock ?: return
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
@@ -3399,7 +3479,7 @@ private suspend fun extractCombinedImageAndGraphicBlocks(
                 val m = AndroidMatrix().apply { postRotate(sel.rotationDeg) }
                 val rot = Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, m, true)
                 rawBmp.recycle()
-                val rotFile = File(File(context.cacheDir, "editor_images").apply { mkdirs() }, "upright_${System.currentTimeMillis()}.png")
+                val rotFile = File(File(context.filesDir, "editor_images").apply { mkdirs() }, "upright_${System.currentTimeMillis()}.png")
                 withContext(ioDispatcher) {
                     FileOutputStream(rotFile).use { fos -> rot.compress(Bitmap.CompressFormat.PNG, 95, fos) }
                 }
@@ -3644,7 +3724,7 @@ private suspend fun extractCombinedImageAndGraphicBlocks(
             if (imgId != null) {
                 val targetStamp = _uiState.value.annotations.firstOrNull { it.id == imgId } as? PdfEditAnnotation.ImageStamp
                 if (targetStamp != null) {
-                    val outDir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+                    val outDir = File(context.filesDir, "editor_images").apply { mkdirs() }
                     val updatedPng = File(outDir, "inpainted_img_${System.currentTimeMillis()}.png")
                     val ok = scannedTextStyleAnalyzer.inpaintRegionDirectlyInsideImage(
                         imageFile = File(targetStamp.imagePath),
@@ -3787,7 +3867,7 @@ private suspend fun extractCombinedImageAndGraphicBlocks(
         val draft = workingDraftFile ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isBusyTool = true, busyMessage = "Selecting embedded PDF image...") }
-            val imgDir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+            val imgDir = File(context.filesDir, "editor_images").apply { mkdirs() }
             val preImgBackup = withContext(ioDispatcher) { snapshotDraftForUndo() }
             val outPng = File(imgDir, "lifted_img_${System.currentTimeMillis()}.png")
             val tmpPdf = File(context.cacheDir, "lift_img_${System.currentTimeMillis()}.pdf")
@@ -3956,7 +4036,7 @@ private suspend fun extractCombinedImageAndGraphicBlocks(
         viewModelScope.launch {
             val pair = withContext(ioDispatcher) {
                 runCatching {
-                    val imgDir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+                    val imgDir = File(context.filesDir, "editor_images").apply { mkdirs() }
                     val dest = File(imgDir, "img_rep_${System.currentTimeMillis()}.png")
                     context.contentResolver.openInputStream(imageUri)?.use { input ->
                         val decoded = BitmapFactory.decodeStream(input) ?: return@runCatching null
@@ -4017,7 +4097,7 @@ private suspend fun extractCombinedImageAndGraphicBlocks(
                             canvas.drawPath(path, paint)
                         }
                     }
-                    val dir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+                    val dir = File(context.filesDir, "editor_images").apply { mkdirs() }
                     val dest = File(dir, "drawn_sig_${System.currentTimeMillis()}.png")
                     FileOutputStream(dest).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
                     bmp.recycle()
@@ -4057,7 +4137,7 @@ private suspend fun extractCombinedImageAndGraphicBlocks(
         viewModelScope.launch {
             val savedPath = withContext(ioDispatcher) {
                 runCatching {
-                    val dir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+                    val dir = File(context.filesDir, "editor_images").apply { mkdirs() }
                     val dest = File(dir, "imported_sig_${System.currentTimeMillis()}.png")
                     context.contentResolver.openInputStream(imageUri)?.use { input ->
                         val raw = BitmapFactory.decodeStream(input) ?: return@runCatching null
@@ -4227,7 +4307,7 @@ private suspend fun extractCombinedImageAndGraphicBlocks(
         viewModelScope.launch {
             val savedPath = withContext(ioDispatcher) {
                 runCatching {
-                    val dir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+                    val dir = File(context.filesDir, "editor_images").apply { mkdirs() }
                     val dest = File(dir, "wm_img_${System.currentTimeMillis()}.png")
                     context.contentResolver.openInputStream(imageUri)?.use { input ->
                         val bmp = BitmapFactory.decodeStream(input) ?: return@runCatching null

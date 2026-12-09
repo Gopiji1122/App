@@ -182,8 +182,29 @@ class SafDocumentRepository @Inject constructor(
     suspend fun renameInLibrary(uri: String, newName: String) = withContext(ioDispatcher) {
         val sanitized = newName.trim().ifEmpty { return@withContext }
         val docFile = runCatching { DocumentFile.fromSingleUri(context, Uri.parse(uri)) }.getOrNull()
-        runCatching { docFile?.renameTo(sanitized) }
-        documentDao.updateDisplayName(uri, sanitized)
+        val renamed = runCatching { docFile?.renameTo(sanitized) == true }.getOrDefault(false)
+        val newUri = if (renamed) docFile?.uri?.toString() else null
+        if (!newUri.isNullOrBlank() && newUri != uri) {
+            val existing = documentDao.getByUri(uri)
+            if (existing != null) {
+                documentDao.upsert(existing.copy(uriString = newUri, displayName = sanitized))
+                documentDao.deleteByUri(uri)
+            } else {
+                documentDao.updateDisplayName(uri, sanitized)
+            }
+            val oldCopy = workingCopyFileFor(uri)
+            val newCopy = workingCopyFileFor(newUri)
+            if (oldCopy.exists() && oldCopy.absolutePath != newCopy.absolutePath) {
+                runCatching {
+                    if (!oldCopy.renameTo(newCopy)) {
+                        oldCopy.copyTo(newCopy, overwrite = true)
+                        oldCopy.delete()
+                    }
+                }
+            }
+        } else {
+            documentDao.updateDisplayName(uri, sanitized)
+        }
     }
 
     suspend fun removeFromLibrary(uri: String) = withContext(ioDispatcher) {
@@ -192,7 +213,6 @@ class SafDocumentRepository @Inject constructor(
     }
 
     private fun allTempCacheDirs(): List<File> = listOf(
-        File(context.filesDir, "pdf_working_copies"),
         File(context.cacheDir, "pdf_working_copies"),
         File(context.cacheDir, "shared_pdfs"),
         File(context.cacheDir, "shared_scans"),

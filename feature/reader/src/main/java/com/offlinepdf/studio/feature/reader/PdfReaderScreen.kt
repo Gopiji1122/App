@@ -167,6 +167,8 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.offlinepdf.studio.core.common.Formatters
+import androidx.compose.runtime.produceState
+import com.offlinepdf.studio.core.pdf.PdfPageLink
 import com.offlinepdf.studio.core.pdf.PdfSearchBox
 import com.offlinepdf.studio.core.pdf.ReadingCanvasTheme
 import kotlinx.coroutines.delay
@@ -188,7 +190,8 @@ fun PdfReaderScreen(
     val editorState by editorViewModel.uiState.collectAsStateWithLifecycle()
     var isEditOverlayOpen by remember(uriString, initialEditOpen) { mutableStateOf(initialEditOpen) }
 
-    BackHandler(enabled = isEditOverlayOpen) {
+    BackHandler(enabled = isEditOverlayOpen || editorState.isSaving || editorState.isBusyTool) {
+        if (editorState.isSaving || editorState.isBusyTool) return@BackHandler
         editorViewModel.requestExit { isEditOverlayOpen = false }
     }
     val context = LocalContext.current
@@ -221,6 +224,17 @@ fun PdfReaderScreen(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showThumbnailsSheet by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
+    var pendingExternalLinkUrl by remember { mutableStateOf<String?>(null) }
+    var showSignedEditWarning by remember(uriString) { mutableStateOf(false) }
+    var signedWarningShownForDoc by remember(uriString) { mutableStateOf(false) }
+
+    LaunchedEffect(isEditOverlayOpen, state.detectedSignatureWidgets.size, editorState.detectedSignatureWidgets.size) {
+        val hasDigitalSig = state.detectedSignatureWidgets.isNotEmpty() || editorState.detectedSignatureWidgets.isNotEmpty()
+        if (isEditOverlayOpen && hasDigitalSig && !signedWarningShownForDoc) {
+            signedWarningShownForDoc = true
+            showSignedEditWarning = true
+        }
+    }
     var showInfoDialog by remember { mutableStateOf(false) }
     var passwordInput by remember { mutableStateOf("") }
 
@@ -591,6 +605,14 @@ fun PdfReaderScreen(
                                 detectedSigWidgets = state.detectedSignatureWidgets.filter { it.pageIndex == pageIndex },
                                 verifiedWidgets = state.verifiedSignatureWidgets.filter { it.pageIndex == pageIndex },
                                 onSignatureWidgetTapped = { viewModel.onSignatureWidgetTapped(it) },
+                                linksProvider = { viewModel.getPageLinks(pageIndex) },
+                                onLinkTapped = { link ->
+                                    if (link.uri.isNotBlank()) {
+                                        pendingExternalLinkUrl = link.uri
+                                    } else if (link.targetPageIndex in 0 until state.pageCount) {
+                                        scope.launch { listState.animateScrollToItem(link.targetPageIndex) }
+                                    }
+                                },
                                 draftRenderVersion = state.draftRenderVersion,
                                 isEditMode = isEditOverlayOpen,
                                 pageAnnotations = editorState.annotations.filter { it.pageIndex == pageIndex },
@@ -862,7 +884,8 @@ fun PdfReaderScreen(
                                         leadingIcon = { Icon(Icons.Outlined.Share, null) },
                                         onClick = {
                                             showOverflowMenu = false
-                                            scope.launch { sharePdfUri(context, uriString, state.documentTitle) }
+                                            val activeDraft = editorState.workingDraftPath?.takeIf { editorState.draftRevision > 0 }
+                                            scope.launch { sharePdfUri(context, activeDraft ?: uriString, state.documentTitle) }
                                         }
                                     )
                                     DropdownMenuItem(
@@ -1065,11 +1088,23 @@ fun PdfReaderScreen(
         }
 
         if (editorState.isSaving || editorState.isBusyTool) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.42f))
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = Color(0xE614161A),
-                shadowElevation = 8.dp,
-                modifier = Modifier.align(Alignment.Center)
+                shadowElevation = 8.dp
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1089,7 +1124,56 @@ fun PdfReaderScreen(
                     }
                 }
             }
+            }
         }
+    }
+
+    // TC-002: Digital Signature Invalidation Warning Dialog when entering Edit mode on a signed PDF
+    if (showSignedEditWarning) {
+        AlertDialog(
+            onDismissRequest = { showSignedEditWarning = false },
+            title = { Text("Digitally Signed PDF") },
+            text = {
+                Text("This PDF contains a cryptographic digital signature. Editing and saving this document will invalidate its digital signature. Continue editing a copy?")
+            },
+            confirmButton = {
+                TextButton(onClick = { showSignedEditWarning = false }) {
+                    Text("Continue Editing")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showSignedEditWarning = false
+                    isEditOverlayOpen = false
+                }) {
+                    Text("View Only")
+                }
+            }
+        )
+    }
+
+    // TC-018: External Hyperlink Confirmation Dialog in Reader mode
+    pendingExternalLinkUrl?.let { url ->
+        AlertDialog(
+            onDismissRequest = { pendingExternalLinkUrl = null },
+            title = { Text("Open External Link?") },
+            text = { Text(url, maxLines = 4, overflow = TextOverflow.Ellipsis) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingExternalLinkUrl = null
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }
+                }) {
+                    Text("Open")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingExternalLinkUrl = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     // In-Place Editor Dialogs & Bottom Sheets (reusing untouched editing engines)
@@ -1558,6 +1642,8 @@ private fun SmoothPdfPageItem(
     detectedSigWidgets: List<DetectedSignatureWidget> = emptyList(),
     verifiedWidgets: List<VerifiedSignatureWidgetPlacement> = emptyList(),
     onSignatureWidgetTapped: (DetectedSignatureWidget) -> Unit = {},
+    linksProvider: suspend () -> List<PdfPageLink> = { emptyList() },
+    onLinkTapped: (PdfPageLink) -> Unit = {},
     draftRenderVersion: Int = 0,
     isEditMode: Boolean = false,
     pageAnnotations: List<PdfEditAnnotation> = emptyList(),
@@ -2174,6 +2260,20 @@ private fun SmoothPdfPageItem(
                         else -> Unit
                     }
                 }
+            }
+
+            // Load & render clickable PDF hyperlink hotspots in Reader mode
+            val pageLinks by produceState<List<PdfPageLink>>(emptyList(), pageIndex, draftRenderVersion, isEditMode) {
+                value = if (!isEditMode) runCatching { linksProvider() }.getOrDefault(emptyList()) else emptyList()
+            }
+            if (!isEditMode) pageLinks.forEach { link ->
+                Box(
+                    modifier = Modifier
+                        .offset(x = pageWidthDp * link.leftNorm, y = pageHeightDp * link.topNorm)
+                        .width(pageWidthDp * (link.rightNorm - link.leftNorm).coerceAtLeast(0.04f))
+                        .height(pageHeightDp * (link.bottomNorm - link.topNorm).coerceAtLeast(0.03f))
+                        .clickable { onLinkTapped(link) }
+                )
             }
 
             // Transparent tap targets directly over each detected signature widget (Reader mode only)

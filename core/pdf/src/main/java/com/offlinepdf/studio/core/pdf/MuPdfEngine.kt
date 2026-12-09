@@ -344,6 +344,51 @@ class MuPdfDocumentHandle(
         }
     }
 
+    override fun getPageLinks(pageIndex: Int): List<PdfPageLink> = synchronized(lock) {
+        if (closed) return emptyList()
+        val page = runCatching { document.loadPage(pageIndex) }.getOrNull() ?: return emptyList()
+        try {
+            val bounds = page.bounds
+            val pageW = max(1f, bounds.x1 - bounds.x0)
+            val pageH = max(1f, bounds.y1 - bounds.y0)
+            val links = runCatching { page.links }.getOrNull() ?: return emptyList()
+            val out = mutableListOf<PdfPageLink>()
+            for (link in links) {
+                if (link == null) continue
+                val r = link.bounds ?: continue
+                val l = ((r.x0 - bounds.x0) / pageW).coerceIn(0f, 1f)
+                val t = ((r.y0 - bounds.y0) / pageH).coerceIn(0f, 1f)
+                val ri = ((r.x1 - bounds.x0) / pageW).coerceIn(0f, 1f)
+                val b = ((r.y1 - bounds.y0) / pageH).coerceIn(0f, 1f)
+                if (ri - l < 0.005f || b - t < 0.005f) continue
+                val rawUri = link.uri.orEmpty().trim()
+                val isExternal = rawUri.startsWith("http://", true) ||
+                    rawUri.startsWith("https://", true) ||
+                    rawUri.startsWith("mailto:", true) ||
+                    rawUri.startsWith("tel:", true)
+                val targetPage = if (!isExternal) {
+                    val loc = runCatching { document.resolveLink(link) }.getOrNull()
+                    if (loc != null) runCatching { document.pageNumberFromLocation(loc) }.getOrDefault(-1) else -1
+                } else -1
+                if (isExternal || targetPage >= 0) {
+                    out.add(
+                        PdfPageLink(
+                            leftNorm = l,
+                            topNorm = t,
+                            rightNorm = ri,
+                            bottomNorm = b,
+                            uri = if (isExternal) rawUri else "",
+                            targetPageIndex = targetPage
+                        )
+                    )
+                }
+            }
+            out
+        } finally {
+            page.destroy()
+        }
+    }
+
     private fun applyNightInversion(source: Bitmap): Bitmap {
         val paint = Paint().apply {
             colorFilter = ColorMatrixColorFilter(
@@ -357,10 +402,7 @@ class MuPdfDocumentHandle(
                 )
             )
         }
-        if (source.isMutable) {
-            Canvas(source).drawBitmap(source, 0f, 0f, paint)
-            return source
-        }
+
         val inverted = Bitmap.createBitmap(
             source.width,
             source.height,

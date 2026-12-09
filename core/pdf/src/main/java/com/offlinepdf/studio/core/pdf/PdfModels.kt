@@ -45,6 +45,15 @@ data class PdfOutlineEntry(
     val depth: Int
 )
 
+data class PdfPageLink(
+    val leftNorm: Float,
+    val topNorm: Float,
+    val rightNorm: Float,
+    val bottomNorm: Float,
+    val uri: String = "",
+    val targetPageIndex: Int = -1
+)
+
 
 
 enum class ReadingCanvasTheme {
@@ -84,6 +93,7 @@ interface PdfDocumentHandle : AutoCloseable {
     ): Bitmap
     fun searchPage(pageIndex: Int, query: String): PdfSearchHit?
     fun extractPageText(pageIndex: Int): String
+    fun getPageLinks(pageIndex: Int): List<PdfPageLink> = emptyList()
 }
 
 interface PdfEngine {

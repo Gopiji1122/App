@@ -107,7 +107,16 @@ class HomeViewModel @Inject constructor(
                 } else null
             }
             if (cachedBmp != null) {
-                thumbMap.update { it + (doc.uriString to cachedBmp) }
+                thumbMap.update { map ->
+                    val next = LinkedHashMap(map)
+                    next[doc.uriString] = cachedBmp
+                    while (next.size > 24) {
+                        val oldestKey = next.keys.firstOrNull() ?: break
+                        next.remove(oldestKey)
+                        requestedThumbs.remove(oldestKey)
+                    }
+                    next
+                }
                 return@launch
             }
             val file = runCatching { repository.materializeReadOnlyCopy(Uri.parse(doc.uriString)) }.getOrNull()
@@ -119,7 +128,16 @@ class HomeViewModel @Inject constructor(
                     FileOutputStream(cacheFile).use { out -> bmp.compress(Bitmap.CompressFormat.JPEG, 82, out) }
                 }
             }
-            thumbMap.update { it + (doc.uriString to bmp) }
+            thumbMap.update { map ->
+                val next = LinkedHashMap(map)
+                next[doc.uriString] = bmp
+                while (next.size > 24) {
+                    val oldestKey = next.keys.firstOrNull() ?: break
+                    next.remove(oldestKey)
+                    requestedThumbs.remove(oldestKey)
+                }
+                next
+            }
         }
     }
 
@@ -281,6 +299,7 @@ class HomeViewModel @Inject constructor(
     fun setCompareSync(sync: Boolean) = _compareState.update { it.copy(syncPages = sync) }
 
     fun loadComparePdf(isLeft: Boolean, uri: Uri) {
+        if (_compareState.value.isBusy) return
         viewModelScope.launch {
             _compareState.update { it.copy(isBusy = true, error = null) }
             val copied = withContext(Dispatchers.IO) {
@@ -332,6 +351,7 @@ class HomeViewModel @Inject constructor(
 
     fun stepComparePage(isLeft: Boolean?, delta: Int) {
         val st = _compareState.value
+        if (st.isBusy) return
         val nextA = if (isLeft == null || isLeft == true || st.syncPages) {
             (st.pdfAPageIndex + delta).coerceIn(0, (st.pdfAPages - 1).coerceAtLeast(0))
         } else st.pdfAPageIndex
