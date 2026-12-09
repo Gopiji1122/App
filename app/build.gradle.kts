@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 98
-        versionName = "12.9.9-adobe-text-submenus-ime"
+        versionCode = 99
+        versionName = "12.9.10-adobe-text-compile-fix"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

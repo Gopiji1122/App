@@ -985,7 +985,7 @@ private fun AdobeTextFormattingBar(
                 val hasStyle = annot.isBold || annot.isItalic || annot.isUnderline
                 OverlayMiniPill(
                     label = "B I U",
-                    selected = activeGroup == TextOptionGroup.STYLE || hasStyle
+                    active = activeGroup == TextOptionGroup.STYLE || hasStyle
                 ) {
                     onToggleGroup(TextOptionGroup.STYLE)
                 }
