@@ -2111,6 +2111,7 @@ private fun InteractiveCropCanvas(
     }
     val latestQuad by rememberUpdatedState(quad)
     var activeHandle by remember { mutableIntStateOf(-1) }
+    val cropAccent = AccentBlue
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val loaded = bmp
@@ -2126,8 +2127,6 @@ private fun InteractiveCropCanvas(
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize()
         )
-
-        val cropAccent = AccentBlue
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
