@@ -1692,22 +1692,48 @@ $sections
                         if (removeAutoDetected && pageObj != null) {
                             val xobjs = runCatching { pageObj.get("Resources")?.get("XObject") }.getOrNull()
                             if (xobjs != null && xobjs.isDictionary) {
-                                val xLen = xobjs.size()
-                                for (xi in 0 until xLen) {
-                                    val keyName = runCatching { xobjs.getKey(xi)?.asName() }.getOrNull().orEmpty()
-                                    val xObj = runCatching { xobjs.getVal(xi) }.getOrNull() ?: continue
+                                val keys = mutableListOf<String>()
+                                runCatching {
+                                    // MuPDF PDFObject implements Iterable<PDFObject> for dictionary keys
+                                    val iter = (xobjs as? Iterable<*>)?.iterator()
+                                    if (iter != null) {
+                                        while (iter.hasNext()) {
+                                            val kObj = iter.next() as? PDFObject ?: continue
+                                            val kName = runCatching { kObj.asName() }.getOrNull()
+                                            if (!kName.isNullOrBlank()) keys.add(kName)
+                                        }
+                                    }
+                                }
+                                for (rawKey in keys) {
+                                    val cleanKey = rawKey.removePrefix("/")
+                                    val xObj = runCatching { xobjs.get(cleanKey) }.getOrNull() ?: continue
                                     val xSub = runCatching { xObj.get("Subtype")?.asName() }.getOrNull().orEmpty()
                                     val ocName = runCatching { xObj.get("OC")?.get("Name")?.asString() }.getOrNull().orEmpty()
                                     val pieceInfo = runCatching { xObj.get("PieceInfo")?.toString() }.getOrNull().orEmpty()
 
-                                    val looksLikeWatermark = keyName.lowercase(Locale.US).contains("watermark") ||
+                                    val looksLikeWatermark = cleanKey.lowercase(Locale.US).contains("watermark") ||
                                         ocName.lowercase(Locale.US).contains("watermark") ||
                                         pieceInfo.contains("Watermark", ignoreCase = true)
 
                                     if (looksLikeWatermark && (xSub == "/Form" || xSub == "Form" || xSub == "/Image" || xSub == "Image")) {
                                         val cleared = runCatching {
-                                            xObj.writeStream(ByteArray(0))
-                                            true
+                                            val m = xObj.javaClass.methods.firstOrNull {
+                                                (it.name == "writeStream" || it.name == "writeRawStream") &&
+                                                    it.parameterTypes.size == 1 &&
+                                                    it.parameterTypes[0] == ByteArray::class.java
+                                            }
+                                            if (m != null) {
+                                                m.invoke(xObj, ByteArray(0))
+                                                true
+                                            } else {
+                                                val del = xobjs.javaClass.methods.firstOrNull {
+                                                    it.name == "delete" && it.parameterTypes.size == 1 && it.parameterTypes[0] == String::class.java
+                                                }
+                                                if (del != null) {
+                                                    del.invoke(xobjs, cleanKey)
+                                                    true
+                                                } else false
+                                            }
                                         }.getOrDefault(false)
                                         if (cleared) removedCount++
                                     }
