@@ -703,7 +703,8 @@ class ScannerViewModel @Inject constructor(
     }
 
     fun selectReviewTool(tool: ReviewTool) {
-        if (_uiState.value.activeTool != ReviewTool.NONE && _uiState.value.activeTool != tool) {
+        if (_uiState.value.isProcessing) return
+        if (_uiState.value.activeTool != ReviewTool.NONE) {
             commitActivePendingEdits {
                 switchToolState(tool)
             }

@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 124
-        versionName = "12.9.35-book-spine-auto-crop"
+        versionCode = 125
+        versionName = "12.9.36-crop-toggle-autosave"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")
