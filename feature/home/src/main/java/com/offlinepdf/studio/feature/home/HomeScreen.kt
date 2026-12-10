@@ -126,8 +126,7 @@ import com.offlinepdf.studio.core.pdf.BlankPageSize
 import com.offlinepdf.studio.core.pdf.BlankPageStyle
 import kotlinx.coroutines.launch
 
-private val AuraRed = Color(0xFFD92B2B)
-private val ActiveTabTint = Color(0xFF3A3549)
+private val PdfBadgeRed = Color(0xFFD92B2B)
 
 private enum class LibraryFilterTab { RECENT, STARRED }
 
@@ -230,7 +229,7 @@ fun HomeScreen(
         else baseList.filter { it.displayName.contains(searchQuery.trim(), ignoreCase = true) }
     }
 
-    val themeLabel = when (state.themeMode) {
+    val themeLabel = when (state.themeMode.uppercase()) {
         "LIGHT" -> "Theme: Light"
         "DARK" -> "Theme: Dark Slate"
         "SYSTEM" -> "Theme: System"
@@ -268,7 +267,7 @@ fun HomeScreen(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = AuraRed,
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(44.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -392,14 +391,14 @@ fun HomeScreen(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = Color(0xFF231942),
+                                color = MaterialTheme.colorScheme.primaryContainer,
                                 modifier = Modifier.size(36.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         Icons.Outlined.DarkMode,
                                         contentDescription = null,
-                                        tint = Color(0xFFA78BFA),
+                                        tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(19.dp)
                                     )
                                 }
@@ -495,7 +494,7 @@ fun HomeScreen(
                                                 color = MaterialTheme.colorScheme.onBackground,
                                                 fontSize = 14.sp
                                             ),
-                                            cursorBrush = SolidColor(AuraRed),
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                     }
@@ -660,7 +659,7 @@ fun HomeScreen(
                 FloatingActionButton(
                     onClick = { fabMenuExpanded = !fabMenuExpanded },
                     shape = CircleShape,
-                    containerColor = AuraRed,
+                    containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = Color.White
                 ) {
                     Icon(
@@ -741,7 +740,7 @@ fun HomeScreen(
                             onOpenEditor(draftUri, null)
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AuraRed)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                 ) {
                     Text("Create & Edit", maxLines = 1, softWrap = false)
                 }
@@ -840,7 +839,7 @@ private fun FilterTabPill(label: String, selected: Boolean, onClick: () -> Unit)
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(10.dp),
-        color = if (selected) ActiveTabTint else Color.Transparent,
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
         border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Text(
@@ -934,7 +933,7 @@ private fun AuraPdfDocumentCard(
                     )
                 } else {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, tint = AuraRed, modifier = Modifier.size(24.dp))
+                        Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, tint = PdfBadgeRed, modifier = Modifier.size(24.dp))
                     }
                 }
             }

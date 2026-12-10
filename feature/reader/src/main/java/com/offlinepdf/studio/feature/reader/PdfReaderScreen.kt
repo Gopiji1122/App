@@ -435,8 +435,8 @@ fun PdfReaderScreen(
         ReadingCanvasTheme.NIGHT_INVERTED -> Color(0xFF07080A)
     }
 
-    val headerBg = Color(0xF214161C)
-    val headerFg = Color(0xFFF3F4F6)
+    val headerBg = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+    val headerFg = MaterialTheme.colorScheme.onSurface
     val isCurrentBookmarked = state.bookmarkedPages.contains(state.currentPage)
 
     // Root full-screen Box: PDF viewport NEVER resizes when header hides/shows -> zero layout lag!
@@ -818,7 +818,7 @@ fun PdfReaderScreen(
                                 Icon(
                                     imageVector = if (isCurrentBookmarked) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
                                     contentDescription = "Bookmark page",
-                                    tint = if (isCurrentBookmarked) Color(0xFFC4B5FD) else headerFg,
+                                    tint = if (isCurrentBookmarked) MaterialTheme.colorScheme.primary else headerFg,
                                     modifier = Modifier.size(21.dp)
                                 )
                             }
@@ -930,7 +930,7 @@ fun PdfReaderScreen(
         if (state.isBusySignature) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = Color(0xE614161A),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
                 shadowElevation = 8.dp,
                 modifier = Modifier.align(Alignment.Center)
             ) {
@@ -1103,7 +1103,7 @@ fun PdfReaderScreen(
             ) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = Color(0xE614161A),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
                 shadowElevation = 8.dp
             ) {
                 Row(
@@ -1111,10 +1111,10 @@ fun PdfReaderScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.2.dp, color = Color(0xFF2B84F6))
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.2.dp, color = MaterialTheme.colorScheme.primary)
                     Text(
                         text = if (editorState.isSaving) "Saving PDF copy..." else editorState.busyMessage.ifBlank { "Updating draft..." },
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 13.sp
                     )
                     if (!editorState.isSaving && (editorState.busyMessage.contains("OCR", ignoreCase = true) || editorState.busyMessage.contains("scan", ignoreCase = true))) {
@@ -1412,7 +1412,7 @@ fun PdfReaderScreen(
     if (state.showSignatureVerifySheet) {
         DigitalSignatureVerifyBottomSheet(
             report = state.signatureReport,
-            containerColor = Color(0xFF14161A),
+            containerColor = MaterialTheme.colorScheme.surface,
             accentColor = Color(0xFF2563EB),
             onDismiss = { viewModel.closeSignatureVerifySheet() },
             onPrintVerified = { sig -> viewModel.printVerifiedPdfCopy(sig) },
@@ -2141,7 +2141,7 @@ private fun SmoothPdfPageItem(
                                         value = annot.text,
                                         onValueChange = { onInlineTextChange(annot.id, it) },
                                         textStyle = unifiedStyle,
-                                        cursorBrush = SolidColor(Color(0xFF2B84F6)),
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 2.dp, vertical = 1.dp)
@@ -2199,7 +2199,7 @@ private fun SmoothPdfPageItem(
                                         if (isSelected) {
                                             Modifier.border(
                                                 width = 1.25.dp,
-                                                color = Color(0xFF2B84F6),
+                                                color = MaterialTheme.colorScheme.primary,
                                                 shape = RoundedCornerShape(4.dp)
                                             )
                                         } else {
@@ -2242,7 +2242,7 @@ private fun SmoothPdfPageItem(
                                             .align(Alignment.BottomEnd)
                                             .size(22.dp)
                                             .clip(CircleShape)
-                                            .background(Color(0xFF2B84F6))
+                                            .background(MaterialTheme.colorScheme.primary)
                                             .border(2.dp, Color.White, CircleShape)
                                             .pointerInput(annot.id, pageWpx, pageHpx) {
                                                 detectDragGestures(

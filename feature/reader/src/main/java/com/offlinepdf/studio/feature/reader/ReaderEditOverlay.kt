@@ -157,10 +157,22 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val OverlayBarBg = Color(0xFF14161A)
-private val OverlayStripBg = Color(0xFF171A21)
-private val OverlayOptionsBg = Color(0xFF151821)
-private val OverlayAccent = Color(0xFF2B84F6)
+private val OverlayBarBg: Color
+    @Composable get() = MaterialTheme.colorScheme.surface
+private val OverlayStripBg: Color
+    @Composable get() = MaterialTheme.colorScheme.surfaceVariant
+private val OverlayOptionsBg: Color
+    @Composable get() = MaterialTheme.colorScheme.surface
+private val OverlayAccent: Color
+    @Composable get() = MaterialTheme.colorScheme.primary
+private val OverlayFg: Color
+    @Composable get() = MaterialTheme.colorScheme.onSurface
+private val OverlayMuted: Color
+    @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+private val OverlayDivider: Color
+    @Composable get() = MaterialTheme.colorScheme.outlineVariant
+private val OverlayChipBg: Color
+    @Composable get() = MaterialTheme.colorScheme.surfaceVariant
 
 @Composable
 internal fun ReaderEditTopBar(
@@ -203,7 +215,7 @@ internal fun ReaderEditTopBar(
             Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                 Text(
                     text = state.documentTitle,
-                    color = Color.White,
+                    color = OverlayFg,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -216,7 +228,7 @@ internal fun ReaderEditTopBar(
                 }
                 Text(
                     text = statusTag,
-                    color = if (state.hasUnsavedChanges || state.hasDraftEdits) Color(0xFF4ADE80) else Color(0xFF9CA3AF),
+                    color = if (state.hasUnsavedChanges || state.hasDraftEdits) Color(0xFF4ADE80) else OverlayMuted,
                     fontSize = 11.sp,
                     maxLines = 1
                 )
@@ -229,7 +241,7 @@ internal fun ReaderEditTopBar(
                 Icon(
                     Icons.AutoMirrored.Outlined.Undo,
                     contentDescription = "Undo",
-                    tint = if (state.canUndo) Color.White else Color(0xFF4B5563),
+                    tint = if (state.canUndo) OverlayFg else OverlayMuted.copy(alpha = 0.4f),
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -241,7 +253,7 @@ internal fun ReaderEditTopBar(
                 Icon(
                     Icons.AutoMirrored.Outlined.Redo,
                     contentDescription = "Redo",
-                    tint = if (state.canRedo) Color.White else Color(0xFF4B5563),
+                    tint = if (state.canRedo) OverlayFg else OverlayMuted.copy(alpha = 0.4f),
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -266,7 +278,7 @@ internal fun ReaderEditTopBar(
                     onClick = { showMoreMenu = true },
                     modifier = Modifier.size(40.dp)
                 ) {
-                    Icon(Icons.Outlined.MoreVert, contentDescription = "More options", tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Outlined.MoreVert, contentDescription = "More options", tint = OverlayFg, modifier = Modifier.size(20.dp))
                 }
                 DropdownMenu(
                     expanded = showMoreMenu,
@@ -418,8 +430,8 @@ internal fun ReaderEditBottomDock(
                     } else if (selObj is PdfEditAnnotation.ImageStamp) {
                         // Selected Image / Signature Layer: Clean Sub-Menu Bar (Edit Scan | Replace | Rotate/Fit | Opacity | More)
                         AnimatedVisibility(visible = activeImageGroup != ImageOptionGroup.NONE) {
-                            Column(modifier = Modifier.fillMaxWidth().background(Color(0xFF181A22))) {
-                                HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2B2F3B))
+                            Column(modifier = Modifier.fillMaxWidth().background(OverlayOptionsBg)) {
+                                HorizontalDivider(thickness = 0.5.dp, color = OverlayDivider)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -470,7 +482,7 @@ internal fun ReaderEditBottomDock(
                                 }
                             }
                         }
-                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2B2F3B))
+                        HorizontalDivider(thickness = 0.5.dp, color = OverlayDivider)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -510,8 +522,8 @@ internal fun ReaderEditBottomDock(
                             android.graphics.Color.parseColor("#FFEB3B")
                         )
                         AnimatedVisibility(visible = activeShapeGroup != ShapeOptionGroup.NONE) {
-                            Column(modifier = Modifier.fillMaxWidth().background(Color(0xFF181A22))) {
-                                HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2B2F3B))
+                            Column(modifier = Modifier.fillMaxWidth().background(OverlayOptionsBg)) {
+                                HorizontalDivider(thickness = 0.5.dp, color = OverlayDivider)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -556,7 +568,7 @@ internal fun ReaderEditBottomDock(
                                 }
                             }
                         }
-                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2B2F3B))
+                        HorizontalDivider(thickness = 0.5.dp, color = OverlayDivider)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -576,7 +588,7 @@ internal fun ReaderEditBottomDock(
                                     activeShapeGroup = if (activeShapeGroup == ShapeOptionGroup.COLOR) ShapeOptionGroup.NONE else ShapeOptionGroup.COLOR
                                 },
                                 shape = RoundedCornerShape(14.dp),
-                                color = if (activeShapeGroup == ShapeOptionGroup.COLOR) OverlayAccent else Color(0xFF262933)
+                                color = if (activeShapeGroup == ShapeOptionGroup.COLOR) OverlayAccent else OverlayChipBg
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -590,7 +602,7 @@ internal fun ReaderEditBottomDock(
                                             .background(Color(state.activeColorArgb))
                                             .border(1.dp, Color.White, CircleShape)
                                     )
-                                    Text("Color", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Text("Color", color = if (activeShapeGroup == ShapeOptionGroup.COLOR) Color.White else OverlayFg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 }
                             }
                         }
@@ -695,7 +707,7 @@ internal fun ReaderEditBottomDock(
                                     Surface(
                                         onClick = { viewModel.setStrokeWidth(w) },
                                         shape = RoundedCornerShape(12.dp),
-                                        color = if (sel) OverlayAccent else Color(0xFF282A32)
+                                        color = if (sel) OverlayAccent else OverlayChipBg
                                     ) {
                                         Text(lbl, color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                                     }
@@ -875,14 +887,14 @@ internal fun ReaderEditBottomDock(
                             Icon(
                                 imageVector = icon,
                                 contentDescription = label,
-                                tint = if (selected) OverlayAccent else Color(0xFF9CA3AF),
+                                tint = if (selected) OverlayAccent else OverlayMuted,
                                 modifier = Modifier.size(24.dp)
                             )
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = label,
-                            color = if (selected) Color.White else Color(0xFF9CA3AF),
+                            color = if (selected) OverlayAccent else OverlayMuted,
                             fontSize = 11.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
@@ -900,7 +912,7 @@ private fun OverlayToolChip(icon: ImageVector, label: String, selected: Boolean,
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
-        color = if (selected) OverlayAccent else Color(0xFF232733),
+        color = if (selected) OverlayAccent else OverlayChipBg,
         modifier = Modifier.size(64.dp)
     ) {
         Column(
@@ -908,11 +920,11 @@ private fun OverlayToolChip(icon: ImageVector, label: String, selected: Boolean,
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(24.dp))
+            Icon(icon, contentDescription = label, tint = if (selected) Color.White else OverlayFg, modifier = Modifier.size(24.dp))
             Spacer(Modifier.height(4.dp))
             Text(
                 text = label,
-                color = if (selected) Color.White else Color(0xFFD1D5DB),
+                color = if (selected) Color.White else OverlayFg,
                 fontSize = 11.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
@@ -1140,7 +1152,7 @@ private fun OverlayMiniPill(label: String, active: Boolean, isDanger: Boolean = 
     ) {
         Text(
             text = label,
-            color = if (isDanger) Color(0xFFFF8A80) else Color.White,
+            color = if (isDanger) MaterialTheme.colorScheme.error else if (active) Color.White else OverlayFg,
             fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
@@ -1484,7 +1496,7 @@ internal fun ReaderEditOverlayDialogs(
                 }
                 Text(
                     text = "Tip: After placing, tap the signature to Move, Resize, or tap 'All Pages' to stamp every page.",
-                    color = Color(0xFF9CA3AF),
+                    color = OverlayMuted,
                     fontSize = 11.5.sp
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1513,7 +1525,7 @@ internal fun ReaderEditOverlayDialogs(
             ) {
                 Text("Objects (${state.annotations.size})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 if (state.annotations.isEmpty()) {
-                    Text("No objects added yet.", color = Color(0xFF9CA3AF), fontSize = 13.sp)
+                    Text("No objects added yet.", color = OverlayMuted, fontSize = 13.sp)
                 } else {
                     state.annotations.forEach { annot ->
                         Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFF20222A), modifier = Modifier.fillMaxWidth()) {
@@ -1523,7 +1535,7 @@ internal fun ReaderEditOverlayDialogs(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(annot::class.simpleName ?: "Object", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                    Text("Page ${annot.pageIndex + 1}", color = Color(0xFF9CA3AF), fontSize = 11.sp)
+                                    Text("Page ${annot.pageIndex + 1}", color = OverlayMuted, fontSize = 11.sp)
                                 }
                                 IconButton(onClick = { viewModel.deleteAnnotationById(annot.id) }) {
                                     Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = Color(0xFFFF8A80))
@@ -1617,7 +1629,7 @@ internal fun ReaderEditOverlayDialogs(
                 }
 
                 // Page Scope
-                Text("Apply to Pages", color = Color(0xFFD1D5DB), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("Apply to Pages", color = OverlayFg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = scopeMode == 0, onClick = { scopeMode = 0 }, label = { Text("All Pages") })
                     FilterChip(selected = scopeMode == 1, onClick = { scopeMode = 1 }, label = { Text("Current") })
@@ -1794,7 +1806,7 @@ internal fun ReaderEditOverlayDialogs(
             ) {
                 Text("Interactive Form Fields", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 if (state.acroFormFields.isEmpty()) {
-                    Text("No native AcroForm fields found on this page.", color = Color(0xFF9CA3AF), fontSize = 13.sp)
+                    Text("No native AcroForm fields found on this page.", color = OverlayMuted, fontSize = 13.sp)
                 } else {
                     Text("${state.acroFormFields.size} field(s) detected on current page", color = Color(0xFF93C5FD), fontSize = 12.sp)
                     state.acroFormFields.forEach { field ->
@@ -2427,7 +2439,7 @@ private fun OrganizePagesStudioDialog(
 
             // Bottom Action Bar for Selected Page (Always visible alongside the page thumbnails!)
             if (selectedThumb != null) {
-                HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2B2F3B))
+                HorizontalDivider(thickness = 0.5.dp, color = OverlayDivider)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2567,7 +2579,7 @@ private fun AddPageSubMenuSheet(
                 }
             }
 
-            HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2B2F3B))
+            HorizontalDivider(thickness = 0.5.dp, color = OverlayDivider)
 
             // 2. Page Style / Template
             Text("Page Style", color = Color(0xFF94A3B8), fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -2624,7 +2636,7 @@ private fun AddPageSubMenuSheet(
                 Text("Add $pageCount ${selectedStyle.label} Page(s) at #${insertAtIndex + 1}")
             }
 
-            HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2B2F3B))
+            HorizontalDivider(thickness = 0.5.dp, color = OverlayDivider)
 
             // 5. Add From External Source (PDF or Photo at chosen position!)
             Text("Or Insert Existing Content at #${insertAtIndex + 1}", color = Color(0xFF94A3B8), fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -2663,7 +2675,7 @@ private fun MergeQueueTrayBar(
             .fillMaxWidth()
             .background(Color(0xFF161922))
     ) {
-        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2B2F3B))
+        HorizontalDivider(thickness = 0.5.dp, color = OverlayDivider)
         Row(
             modifier = Modifier
                 .fillMaxWidth()

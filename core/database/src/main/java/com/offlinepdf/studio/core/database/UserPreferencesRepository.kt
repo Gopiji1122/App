@@ -20,6 +20,7 @@ private val Context.userPreferencesDataStore: DataStore<Preferences> by preferen
 
 data class UserPreferences(
     val themeMode: String = "AMOLED",
+    val accentColor: String = "COBALT",
     val languageTag: String = "en",
     val defaultPageMode: String = "CONTINUOUS_VERTICAL",
     val nightReadingMode: Boolean = false,
@@ -32,7 +33,7 @@ data class UserPreferences(
     val scannerBatchMode: Boolean = false,
     val scannerDefaultFilter: String = "AUTO_COLOR",
     val scannerDefaultExportFormat: String = "PDF",
-    val scannerDefaultPdfQuality: Int = 88,
+    val scannerDefaultPdfQuality: Int = 100,
     val scannerOcrLanguage: String = "eng+hin",
     val scannerDetectionSensitivity: String = "NORMAL" // LOW, NORMAL, HIGH
 )
@@ -43,6 +44,7 @@ class UserPreferencesRepository @Inject constructor(
 ) {
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val ACCENT_COLOR = stringPreferencesKey("accent_color")
         val LANGUAGE_TAG = stringPreferencesKey("language_tag")
         val DEFAULT_PAGE_MODE = stringPreferencesKey("default_page_mode")
         val NIGHT_READING_MODE = booleanPreferencesKey("night_reading_mode")
@@ -63,6 +65,7 @@ class UserPreferencesRepository @Inject constructor(
     val preferences: Flow<UserPreferences> = context.userPreferencesDataStore.data.map { prefs ->
         UserPreferences(
             themeMode = prefs[Keys.THEME_MODE] ?: "AMOLED",
+            accentColor = prefs[Keys.ACCENT_COLOR] ?: "COBALT",
             languageTag = prefs[Keys.LANGUAGE_TAG] ?: "en",
             defaultPageMode = prefs[Keys.DEFAULT_PAGE_MODE] ?: "CONTINUOUS_VERTICAL",
             nightReadingMode = prefs[Keys.NIGHT_READING_MODE] ?: false,
@@ -74,13 +77,14 @@ class UserPreferencesRepository @Inject constructor(
             scannerBatchMode = prefs[Keys.SCANNER_BATCH_MODE] ?: false,
             scannerDefaultFilter = prefs[Keys.SCANNER_DEFAULT_FILTER] ?: "AUTO_COLOR",
             scannerDefaultExportFormat = prefs[Keys.SCANNER_DEFAULT_EXPORT] ?: "PDF",
-            scannerDefaultPdfQuality = prefs[Keys.SCANNER_DEFAULT_QUALITY] ?: 88,
+            scannerDefaultPdfQuality = prefs[Keys.SCANNER_DEFAULT_QUALITY] ?: 100,
             scannerOcrLanguage = prefs[Keys.SCANNER_OCR_LANG] ?: "eng+hin",
             scannerDetectionSensitivity = prefs[Keys.SCANNER_SENSITIVITY] ?: "NORMAL"
         )
     }
 
     suspend fun setThemeMode(mode: String) { context.userPreferencesDataStore.edit { it[Keys.THEME_MODE] = mode } }
+    suspend fun setAccentColor(accent: String) { context.userPreferencesDataStore.edit { it[Keys.ACCENT_COLOR] = accent } }
     suspend fun setLanguageTag(tag: String) { context.userPreferencesDataStore.edit { it[Keys.LANGUAGE_TAG] = tag } }
     suspend fun setDefaultPageMode(mode: String) { context.userPreferencesDataStore.edit { it[Keys.DEFAULT_PAGE_MODE] = mode } }
     suspend fun setNightReadingMode(enabled: Boolean) { context.userPreferencesDataStore.edit { it[Keys.NIGHT_READING_MODE] = enabled } }

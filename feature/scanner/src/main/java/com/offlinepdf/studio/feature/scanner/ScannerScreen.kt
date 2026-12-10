@@ -118,6 +118,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -181,9 +183,18 @@ import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private val AccentBlue = Color(0xFF2B84F6)
-private val StageCharcoal = Color(0xFF232325)
-private val SurfaceDark = Color(0xFF121214)
+private val AccentBlue: Color
+    @Composable get() = MaterialTheme.colorScheme.primary
+private val StageCharcoal: Color
+    @Composable get() = MaterialTheme.colorScheme.surfaceVariant
+private val SurfaceDark: Color
+    @Composable get() = MaterialTheme.colorScheme.surface
+private val ScannerBg: Color
+    @Composable get() = MaterialTheme.colorScheme.background
+private val ScannerFg: Color
+    @Composable get() = MaterialTheme.colorScheme.onSurface
+private val ScannerMuted: Color
+    @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -353,7 +364,7 @@ fun ScannerScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp, color = AccentBlue)
-                        Text(state.processingMessage ?: "Processing...", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                        Text(state.processingMessage ?: "Processing...", color = ScannerFg, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -470,8 +481,8 @@ fun ScannerScreen(
         AlertDialog(
             onDismissRequest = { viewModel.dismissIdCardLayoutDialog() },
             containerColor = SurfaceDark,
-            titleContentColor = Color.White,
-            textContentColor = Color.White,
+            titleContentColor = ScannerFg,
+            textContentColor = ScannerFg,
             icon = {
                 Icon(
                     imageVector = Icons.Outlined.Badge,
@@ -487,7 +498,7 @@ fun ScannerScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "Choose how Front & Back of the ID card should be saved:",
-                        color = Color(0xFFB8B8C0),
+                        color = ScannerMuted,
                         fontSize = 13.sp
                     )
                     IdCardLayoutMode.entries.forEach { layout ->
@@ -495,7 +506,7 @@ fun ScannerScreen(
                         Surface(
                             onClick = { viewModel.selectIdCardLayout(layout) },
                             shape = RoundedCornerShape(12.dp),
-                            color = if (selected) AccentBlue.copy(alpha = 0.18f) else Color(0xFF1C1C20),
+                            color = if (selected) AccentBlue.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
                             border = BorderStroke(
                                 width = if (selected) 1.5.dp else 1.dp,
                                 color = if (selected) AccentBlue else Color.White.copy(alpha = 0.12f)
@@ -518,13 +529,13 @@ fun ScannerScreen(
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         text = layout.label,
-                                        color = Color.White,
+                                        color = ScannerFg,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 14.sp
                                     )
                                     Text(
                                         text = layout.subtitle,
-                                        color = Color(0xFFB8B8C0),
+                                        color = ScannerMuted,
                                         fontSize = 12.sp
                                     )
                                 }
@@ -545,7 +556,7 @@ fun ScannerScreen(
         ModalBottomSheet(
             onDismissRequest = { viewModel.openExportSheet(false) },
             containerColor = SurfaceDark,
-            contentColor = Color.White
+            contentColor = ScannerFg
         ) {
             val opts = state.exportOptions
             Column(
@@ -573,12 +584,66 @@ fun ScannerScreen(
                         label = { Text(if (state.pages.size > 1) "PNG (ZIP)" else "PNG") }
                     )
                 }
-                Text("Compression Quality: ${opts.jpegQuality}%", fontSize = 12.sp, color = Color.LightGray)
-                Slider(
-                    value = opts.jpegQuality.toFloat(),
-                    onValueChange = { viewModel.updateExportOptions(opts.copy(jpegQuality = it.roundToInt())) },
-                    valueRange = 60f..96f
-                )
+                if (opts.format != ExportFormat.PNG) {
+                    val reduceFileSize = opts.jpegQuality < 100
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Reduce File Size",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = ScannerFg
+                            )
+                            Text(
+                                text = if (reduceFileSize) {
+                                    "Compressed (${opts.jpegQuality}%) · Lighter file"
+                                } else {
+                                    "Off · Best original quality (100%)"
+                                },
+                                fontSize = 12.sp,
+                                color = ScannerMuted
+                            )
+                        }
+                        Switch(
+                            checked = reduceFileSize,
+                            onCheckedChange = { enabled ->
+                                viewModel.updateExportOptions(
+                                    opts.copy(jpegQuality = if (enabled) 80 else 100)
+                                )
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = AccentBlue
+                            )
+                        )
+                    }
+                    AnimatedVisibility(visible = reduceFileSize) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Slider(
+                                value = opts.jpegQuality.coerceIn(50, 92).toFloat(),
+                                onValueChange = { viewModel.updateExportOptions(opts.copy(jpegQuality = it.roundToInt())) },
+                                valueRange = 50f..92f
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Smaller file (50%)", fontSize = 11.sp, color = ScannerMuted)
+                                Text("Higher quality (92%)", fontSize = 11.sp, color = ScannerMuted)
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Lossless PNG · Best original quality",
+                        fontSize = 12.sp,
+                        color = ScannerMuted
+                    )
+                }
                 Button(
                     onClick = { launchExport(opts.format) },
                     modifier = Modifier.fillMaxWidth(),
@@ -745,7 +810,7 @@ private fun LiveCameraScannerView(
 
                 val capture = ImageCapture.Builder()
                     .setCaptureMode(captureMode)
-                    .setJpegQuality(if (isPhotoMode) 100 else 95)
+                    .setJpegQuality(100)
                     .setTargetRotation(rotation)
                     .build()
 
@@ -925,6 +990,7 @@ private fun LiveCameraScannerView(
             )
 
             // Mode-specific framing guides + Live Neural 4-Corner overlay (for auto-crop, disabled in Photo mode)
+            val canvasAccent = AccentBlue
             Canvas(modifier = Modifier.fillMaxSize()) {
                 when (state.capturePreset) {
                     CapturePresetMode.BOOK -> {
@@ -934,7 +1000,7 @@ private fun LiveCameraScannerView(
                         val frameW = size.width - padX * 2f
                         val frameH = size.height - padY * 2f
                         drawRoundRect(
-                            color = AccentBlue.copy(alpha = 0.85f),
+                            color = canvasAccent.copy(alpha = 0.85f),
                             topLeft = Offset(padX, padY),
                             size = Size(frameW, frameH),
                             cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
@@ -942,7 +1008,7 @@ private fun LiveCameraScannerView(
                         )
                         // Horizontal dashed center spine line (matches phone rotated horizontally for 2-page spread)
                         drawLine(
-                            color = AccentBlue.copy(alpha = 0.95f),
+                            color = canvasAccent.copy(alpha = 0.95f),
                             start = Offset(padX, size.height / 2f),
                             end = Offset(size.width - padX, size.height / 2f),
                             strokeWidth = 2.5.dp.toPx(),
@@ -955,7 +1021,7 @@ private fun LiveCameraScannerView(
                         val left = (size.width - cardW) / 2f
                         val top = (size.height - cardH) / 2f
                         drawRoundRect(
-                            color = AccentBlue.copy(alpha = 0.9f),
+                            color = canvasAccent.copy(alpha = 0.9f),
                             topLeft = Offset(left, top),
                             size = Size(cardW, cardH),
                             cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
@@ -976,12 +1042,12 @@ private fun LiveCameraScannerView(
                         val path = Path().apply {
                             moveTo(tl.x, tl.y); lineTo(tr.x, tr.y); lineTo(br.x, br.y); lineTo(bl.x, bl.y); close()
                         }
-                        drawPath(path, AccentBlue.copy(alpha = 0.14f))
-                        drawPath(path, AccentBlue, style = Stroke(width = 3.dp.toPx(), join = StrokeJoin.Round))
+                        drawPath(path, canvasAccent.copy(alpha = 0.14f))
+                        drawPath(path, canvasAccent, style = Stroke(width = 3.dp.toPx(), join = StrokeJoin.Round))
 
                         listOf(tl, tr, br, bl).forEach { pt ->
                             drawCircle(Color.White, radius = 10.dp.toPx(), center = pt)
-                            drawCircle(AccentBlue, radius = 7.5.dp.toPx(), center = pt)
+                            drawCircle(canvasAccent, radius = 7.5.dp.toPx(), center = pt)
                         }
                     }
                 }
@@ -1128,7 +1194,7 @@ private fun ReviewAndEditScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(ScannerBg)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -1139,7 +1205,7 @@ private fun ReviewAndEditScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             IconButton(onClick = onRequestExit) {
-                Icon(Icons.Outlined.Home, contentDescription = "Home", tint = Color.White, modifier = Modifier.size(26.dp))
+                Icon(Icons.Outlined.Home, contentDescription = "Home", tint = ScannerFg, modifier = Modifier.size(26.dp))
             }
 
             Column(
@@ -1148,15 +1214,16 @@ private fun ReviewAndEditScreen(
             ) {
                 Text(
                     text = state.documentTitle,
-                    color = Color.White,
+                    color = ScannerFg,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val titleUnderlineColor = ScannerMuted.copy(alpha = 0.55f)
                 Canvas(modifier = Modifier.fillMaxWidth(0.75f).height(2.dp).padding(top = 1.dp)) {
                     drawLine(
-                        color = Color.White.copy(alpha = 0.55f),
+                        color = titleUnderlineColor,
                         start = Offset(0f, 0f),
                         end = Offset(size.width, 0f),
                         strokeWidth = 1.5.dp.toPx(),
@@ -1301,7 +1368,7 @@ private fun ReviewAndEditScreen(
                             Icon(
                                 Icons.Outlined.LibraryAdd,
                                 contentDescription = "Insert Page",
-                                tint = Color.White,
+                                tint = ScannerFg,
                                 modifier = Modifier.padding(9.dp).size(19.dp)
                             )
                         }
@@ -1325,7 +1392,7 @@ private fun ReviewAndEditScreen(
                                 Icon(
                                     imageVector = if (state.filmstripExpanded) Icons.Outlined.KeyboardArrowDown else Icons.Outlined.KeyboardArrowUp,
                                     contentDescription = "Toggle Thumbnails",
-                                    tint = Color.White,
+                                    tint = ScannerFg,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -1356,7 +1423,7 @@ private fun ReviewAndEditScreen(
             exit = shrinkVertically() + fadeOut()
         ) {
             LazyRow(
-                modifier = Modifier.fillMaxWidth().background(Color.Black).padding(vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().background(ScannerBg).padding(vertical = 10.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1404,7 +1471,7 @@ private fun ReviewAndEditScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color.Black)
+                        .background(ScannerBg)
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 10.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -1430,7 +1497,7 @@ private fun ReviewAndEditScreen(
 
                 // Bottom Action Row: Camera+ | Share | Save PDF | ^
                 Row(
-                    modifier = Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 18.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth().background(ScannerBg).padding(horizontal = 18.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -1438,18 +1505,18 @@ private fun ReviewAndEditScreen(
                         onClick = { viewModel.openCameraToAddPage() },
                         shape = CircleShape,
                         color = Color.Transparent,
-                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.75f))
+                        border = BorderStroke(1.5.dp, ScannerFg.copy(alpha = 0.65f))
                     ) {
-                        Icon(Icons.Outlined.AddAPhoto, contentDescription = "Add Page", tint = Color.White, modifier = Modifier.padding(10.dp).size(22.dp))
+                        Icon(Icons.Outlined.AddAPhoto, contentDescription = "Add Page", tint = ScannerFg, modifier = Modifier.padding(10.dp).size(22.dp))
                     }
 
                     Surface(
                         onClick = onSharePdf,
                         shape = CircleShape,
                         color = Color.Transparent,
-                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.75f))
+                        border = BorderStroke(1.5.dp, ScannerFg.copy(alpha = 0.65f))
                     ) {
-                        Icon(Icons.Outlined.Share, contentDescription = "Share", tint = Color.White, modifier = Modifier.padding(10.dp).size(22.dp))
+                        Icon(Icons.Outlined.Share, contentDescription = "Share", tint = ScannerFg, modifier = Modifier.padding(10.dp).size(22.dp))
                     }
 
                     Spacer(Modifier.weight(1f))
@@ -1488,7 +1555,7 @@ private fun ReviewAndEditScreen(
         ModalBottomSheet(
             onDismissRequest = { viewModel.selectReviewTool(ReviewTool.NONE) },
             containerColor = SurfaceDark,
-            contentColor = Color.White
+            contentColor = ScannerFg
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).navigationBarsPadding()
@@ -1510,7 +1577,7 @@ private fun ReviewAndEditScreen(
                     itemsIndexed(state.pages, key = { _, p -> p.id }) { idx, page ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = Color(0xFF1D1D22),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                             border = BorderStroke(1.dp, if (idx == state.activePageIndex) AccentBlue else Color.White.copy(alpha = 0.12f))
                         ) {
                             Column(modifier = Modifier.padding(8.dp)) {
@@ -1568,7 +1635,7 @@ private fun ToolStripItem(icon: ImageVector, label: String, active: Boolean, onC
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = label, tint = if (active) Color.White else ScannerFg, modifier = Modifier.size(22.dp))
             Text(label, color = if (active) Color.White else Color(0xFFD0D0D8), fontSize = 11.sp, maxLines = 1)
         }
     }
@@ -1580,7 +1647,7 @@ private fun ToolStripItem(icon: ImageVector, label: String, active: Boolean, onC
 @Composable
 private fun RotateToolPanel(state: ScannerUiState, viewModel: ScannerViewModel) {
     Column(
-        modifier = Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().background(ScannerBg).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
@@ -1589,11 +1656,11 @@ private fun RotateToolPanel(state: ScannerUiState, viewModel: ScannerViewModel) 
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             IconButton(onClick = { viewModel.rotateActivePage90(clockwise = false) }) {
-                Icon(Icons.Outlined.RotateLeft, contentDescription = "Rotate Left 90", tint = Color.White)
+                Icon(Icons.Outlined.RotateLeft, contentDescription = "Rotate Left 90", tint = ScannerFg)
             }
             Text(String.format("%+.1f°", state.pendingRotation90.toFloat() + state.pendingFineRotation), color = AccentBlue, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             IconButton(onClick = { viewModel.rotateActivePage90(clockwise = true) }) {
-                Icon(Icons.Outlined.RotateRight, contentDescription = "Rotate Right 90", tint = Color.White)
+                Icon(Icons.Outlined.RotateRight, contentDescription = "Rotate Right 90", tint = ScannerFg)
             }
         }
         CurvedRotationDial(
@@ -1606,10 +1673,10 @@ private fun RotateToolPanel(state: ScannerUiState, viewModel: ScannerViewModel) 
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(onClick = { viewModel.cancelActiveTool() }) {
-                Text("Cancel", color = Color.LightGray, maxLines = 1, softWrap = false)
+                Text("Cancel", color = ScannerMuted, maxLines = 1, softWrap = false)
             }
             TextButton(onClick = { viewModel.resetPendingRotation() }) {
-                Text("Reset 0°", color = Color.White, maxLines = 1, softWrap = false)
+                Text("Reset 0°", color = ScannerFg, maxLines = 1, softWrap = false)
             }
             Button(
                 onClick = { viewModel.applyFineRotation() },
@@ -1625,6 +1692,7 @@ private fun RotateToolPanel(state: ScannerUiState, viewModel: ScannerViewModel) 
 @Composable
 private fun CurvedRotationDial(degrees: Float, onDegreesChange: (Float) -> Unit) {
     val latestDeg by rememberUpdatedState(degrees)
+    val dialAccent = AccentBlue
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
@@ -1656,7 +1724,7 @@ private fun CurvedRotationDial(degrees: Float, onDegreesChange: (Float) -> Unit)
             )
         }
         drawLine(
-            color = AccentBlue,
+            color = dialAccent,
             start = Offset(cx, baseY + 4.dp.toPx()),
             end = Offset(cx, baseY - 22.dp.toPx()),
             strokeWidth = 2.5.dp.toPx(),
@@ -1681,7 +1749,7 @@ private fun FiltersToolPanel(state: ScannerUiState, viewModel: ScannerViewModel)
         ScanFilterMode.SOFT_COLOR
     )
     Column(
-        modifier = Modifier.fillMaxWidth().background(Color.Black).padding(vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().background(ScannerBg).padding(vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
@@ -1703,7 +1771,7 @@ private fun FiltersToolPanel(state: ScannerUiState, viewModel: ScannerViewModel)
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(onClick = { viewModel.cancelActiveTool() }) {
-                Text("Cancel", color = Color.LightGray, maxLines = 1, softWrap = false)
+                Text("Cancel", color = ScannerMuted, maxLines = 1, softWrap = false)
             }
             TextButton(onClick = { viewModel.applyFilterToAllPages(current) }) {
                 Text("Apply All", color = AccentBlue, maxLines = 1, softWrap = false)
@@ -1727,7 +1795,7 @@ private fun AdjustToolPanel(state: ScannerUiState, viewModel: ScannerViewModel) 
     var strength by remember(pageId, adj) { mutableFloatStateOf(adj.filterStrength) }
 
     Column(
-        modifier = Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().background(ScannerBg).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
@@ -1743,18 +1811,18 @@ private fun AdjustToolPanel(state: ScannerUiState, viewModel: ScannerViewModel) 
                     Icon(Icons.AutoMirrored.Outlined.Redo, contentDescription = "Redo", tint = if (state.canRedo) Color.White else Color.Gray)
                 }
                 TextButton(onClick = { viewModel.resetActivePageEdits() }, contentPadding = PaddingValues(horizontal = 10.dp)) {
-                    Text("Reset", color = Color.White, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                    Text("Reset", color = ScannerFg, fontSize = 13.sp, maxLines = 1, softWrap = false)
                 }
             }
             OutlinedButton(
                 onClick = { viewModel.toggleCompareOriginal(!state.compareOriginal) },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
             ) {
-                Icon(Icons.Outlined.Compare, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Icon(Icons.Outlined.Compare, contentDescription = null, tint = ScannerFg, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(
                     if (state.compareOriginal) "Original" else "Compare",
-                    color = Color.White,
+                    color = ScannerFg,
                     fontSize = 12.sp,
                     maxLines = 1,
                     softWrap = false
@@ -1785,7 +1853,7 @@ private fun AdjustToolPanel(state: ScannerUiState, viewModel: ScannerViewModel) 
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(onClick = { viewModel.cancelActiveTool() }) {
-                Text("Cancel", color = Color.LightGray, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                Text("Cancel", color = ScannerMuted, fontSize = 13.sp, maxLines = 1, softWrap = false)
             }
             Button(
                 onClick = { viewModel.commitActiveTool() },
@@ -1807,7 +1875,7 @@ private fun CompactSliderRow(
     onFinished: () -> Unit
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Text(label, color = Color.LightGray, fontSize = 12.sp, modifier = Modifier.width(74.dp))
+        Text(label, color = ScannerMuted, fontSize = 12.sp, modifier = Modifier.width(74.dp))
         Slider(
             value = value,
             onValueChange = onChange,
@@ -1833,7 +1901,7 @@ private fun CleanupToolPanel(state: ScannerUiState, viewModel: ScannerViewModel)
         android.graphics.Color.parseColor("#FDD835")
     )
     Column(
-        modifier = Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().background(ScannerBg).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
@@ -1869,7 +1937,7 @@ private fun CleanupToolPanel(state: ScannerUiState, viewModel: ScannerViewModel)
                     Icon(
                         Icons.Outlined.Colorize,
                         contentDescription = "Pick from page",
-                        tint = Color.White,
+                        tint = ScannerFg,
                         modifier = Modifier.padding(6.dp).size(18.dp)
                     )
                 }
@@ -1888,7 +1956,7 @@ private fun CleanupToolPanel(state: ScannerUiState, viewModel: ScannerViewModel)
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Brush", color = Color.LightGray, fontSize = 12.sp, modifier = Modifier.width(48.dp))
+            Text("Brush", color = ScannerMuted, fontSize = 12.sp, modifier = Modifier.width(48.dp))
             Slider(
                 value = state.cleanupBrushRadiusNorm,
                 onValueChange = viewModel::setCleanupBrushRadius,
@@ -1903,7 +1971,7 @@ private fun CleanupToolPanel(state: ScannerUiState, viewModel: ScannerViewModel)
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(onClick = { viewModel.cancelActiveTool() }) {
-                Text("Cancel", color = Color.LightGray, maxLines = 1, softWrap = false)
+                Text("Cancel", color = ScannerMuted, maxLines = 1, softWrap = false)
             }
             TextButton(
                 onClick = { viewModel.undoLiveCleanup() },
@@ -1932,7 +2000,7 @@ private fun MarkupToolPanel(state: ScannerUiState, viewModel: ScannerViewModel) 
         android.graphics.Color.BLACK
     )
     Column(
-        modifier = Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().background(ScannerBg).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
@@ -1964,7 +2032,7 @@ private fun MarkupToolPanel(state: ScannerUiState, viewModel: ScannerViewModel) 
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(onClick = { viewModel.cancelActiveTool() }) {
-                Text("Cancel", color = Color.LightGray, maxLines = 1, softWrap = false)
+                Text("Cancel", color = ScannerMuted, maxLines = 1, softWrap = false)
             }
             TextButton(onClick = { viewModel.undoMarkupStroke() }, enabled = state.pendingMarkupStrokes.isNotEmpty()) {
                 Text("Undo", color = Color.White, maxLines = 1, softWrap = false)
@@ -1984,7 +2052,7 @@ private fun MarkupToolPanel(state: ScannerUiState, viewModel: ScannerViewModel) 
 private fun ResizeToolPanel(state: ScannerUiState, viewModel: ScannerViewModel) {
     val opts = state.exportOptions
     Column(
-        modifier = Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().background(ScannerBg).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
@@ -2014,7 +2082,7 @@ private fun ResizeToolPanel(state: ScannerUiState, viewModel: ScannerViewModel) 
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(onClick = { viewModel.cancelActiveTool() }) {
-                Text("Cancel", color = Color.LightGray, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                Text("Cancel", color = ScannerMuted, fontSize = 13.sp, maxLines = 1, softWrap = false)
             }
             TextButton(onClick = { viewModel.applyResize(opts.pageSize, opts.orientation, applyToAll = true) }) {
                 Text("Apply All", color = AccentBlue, fontSize = 13.sp, maxLines = 1, softWrap = false)
@@ -2047,7 +2115,7 @@ private fun InteractiveCropCanvas(
     BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val loaded = bmp
         if (loaded == null) {
-            CircularProgressIndicator(color = AccentBlue)
+            CircularProgressIndicator(color = cropAccent)
             return@BoxWithConstraints
         }
         val imgRect = computeFitRect(loaded.width.toFloat(), loaded.height.toFloat(), constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
@@ -2059,6 +2127,7 @@ private fun InteractiveCropCanvas(
             modifier = Modifier.fillMaxSize()
         )
 
+        val cropAccent = AccentBlue
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -2115,13 +2184,13 @@ private fun InteractiveCropCanvas(
             val bl = Offset(imgRect.left + quad.bottomLeft.x * imgRect.width, imgRect.top + quad.bottomLeft.y * imgRect.height)
 
             val path = Path().apply { moveTo(tl.x, tl.y); lineTo(tr.x, tr.y); lineTo(br.x, br.y); lineTo(bl.x, bl.y); close() }
-            drawPath(path, AccentBlue, style = Stroke(2.5.dp.toPx()))
+            drawPath(path, cropAccent, style = Stroke(2.5.dp.toPx()))
 
             // See-through circular corner rings (so you see the exact paper corner inside!)
             listOf(tl, tr, br, bl).forEachIndexed { i, pt ->
                 val r = if (activeHandle == i) 15.dp.toPx() else 12.dp.toPx()
-                drawCircle(AccentBlue.copy(alpha = 0.22f), radius = r, center = pt)
-                drawCircle(AccentBlue, radius = r, center = pt, style = Stroke(2.8.dp.toPx()))
+                drawCircle(cropAccent.copy(alpha = 0.22f), radius = r, center = pt)
+                drawCircle(cropAccent, radius = r, center = pt, style = Stroke(2.8.dp.toPx()))
             }
 
             // Rectangular midpoint handles
@@ -2132,10 +2201,10 @@ private fun InteractiveCropCanvas(
             val pillLong = 24.dp.toPx()
             val pillShort = 7.dp.toPx()
             listOf(topMid, botMid).forEach { pt ->
-                drawRoundRect(AccentBlue, Offset(pt.x - pillLong / 2f, pt.y - pillShort / 2f), Size(pillLong, pillShort), CornerRadius(3.dp.toPx()))
+                drawRoundRect(cropAccent, Offset(pt.x - pillLong / 2f, pt.y - pillShort / 2f), Size(pillLong, pillShort), CornerRadius(3.dp.toPx()))
             }
             listOf(leftMid, rightMid).forEach { pt ->
-                drawRoundRect(AccentBlue, Offset(pt.x - pillShort / 2f, pt.y - pillLong / 2f), Size(pillShort, pillLong), CornerRadius(3.dp.toPx()))
+                drawRoundRect(cropAccent, Offset(pt.x - pillShort / 2f, pt.y - pillLong / 2f), Size(pillShort, pillLong), CornerRadius(3.dp.toPx()))
             }
 
             // Live Corner Magnifier Loupe
@@ -2156,10 +2225,10 @@ private fun InteractiveCropCanvas(
                     dstOffset = IntOffset(loupeX, loupeY),
                     dstSize = IntSize(loupeSize, loupeSize)
                 )
-                drawRect(AccentBlue, topLeft = Offset(loupeX.toFloat(), loupeY.toFloat()), size = Size(loupeSize.toFloat(), loupeSize.toFloat()), style = Stroke(2.dp.toPx()))
+                drawRect(cropAccent, topLeft = Offset(loupeX.toFloat(), loupeY.toFloat()), size = Size(loupeSize.toFloat(), loupeSize.toFloat()), style = Stroke(2.dp.toPx()))
                 val lc = Offset(loupeX + loupeSize / 2f, loupeY + loupeSize / 2f)
-                drawLine(AccentBlue, Offset(lc.x - 14f, lc.y), Offset(lc.x + 14f, lc.y), 2f)
-                drawLine(AccentBlue, Offset(lc.x, lc.y - 14f), Offset(lc.x, lc.y + 14f), 2f)
+                drawLine(cropAccent, Offset(lc.x - 14f, lc.y), Offset(lc.x + 14f, lc.y), 2f)
+                drawLine(cropAccent, Offset(lc.x, lc.y - 14f), Offset(lc.x, lc.y + 14f), 2f)
             }
         }
     }
@@ -2195,6 +2264,7 @@ private fun InteractiveLiveCleanupCanvas(
             modifier = Modifier.fillMaxSize()
         )
 
+        val cleanupAccent = AccentBlue
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -2234,7 +2304,7 @@ private fun InteractiveLiveCleanupCanvas(
             if (livePoints.isNotEmpty()) {
                 val baseDim = min(imgRect.width, imgRect.height)
                 val strokeW = (brushRadiusNorm * 2f * baseDim).coerceAtLeast(10f)
-                val color = if (currentMode == CleanupBrushMode.SURROUNDING_COLOR) AccentBlue.copy(alpha = 0.45f) else Color(customColorArgb)
+                val color = if (currentMode == CleanupBrushMode.SURROUNDING_COLOR) cleanupAccent.copy(alpha = 0.45f) else Color(customColorArgb)
                 if (livePoints.size == 1) {
                     val p = livePoints.first()
                     drawCircle(color, radius = strokeW / 2f, center = Offset(imgRect.left + p.x * imgRect.width, imgRect.top + p.y * imgRect.height))
@@ -2364,19 +2434,88 @@ private fun PagePreviewImage(
     modifier: Modifier = Modifier
 ) {
     val bmp by produceState<Bitmap?>(initialValue = null, path, revision) {
-        value = withContext(Dispatchers.IO) { decodeForUi(path, 1600) }
+        value = withContext(Dispatchers.IO) { decodeForUi(path, 2400) }
     }
+    var zoomScale by remember(path) { mutableFloatStateOf(1f) }
+    var panOffset by remember(path) { mutableStateOf(Offset.Zero) }
+
     val loadedBmp = bmp
     if (loadedBmp != null) {
-        Image(
-            bitmap = loadedBmp.asImageBitmap(),
-            contentDescription = "Scanned Page",
-            contentScale = ContentScale.Fit,
-            colorFilter = colorFilter,
-            modifier = modifier.graphicsLayer {
-                rotationZ = liveRotationDeg
+        BoxWithConstraints(
+            modifier = modifier.clipToBounds(),
+            contentAlignment = Alignment.Center
+        ) {
+            val containerW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+            val containerH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
+            Image(
+                bitmap = loadedBmp.asImageBitmap(),
+                contentDescription = "Scanned Page",
+                contentScale = ContentScale.Fit,
+                colorFilter = colorFilter,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(path) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (zoomScale > 1.05f) {
+                                    zoomScale = 1f
+                                    panOffset = Offset.Zero
+                                } else {
+                                    zoomScale = 2.5f
+                                    panOffset = Offset.Zero
+                                }
+                            }
+                        )
+                    }
+                    .pointerInput(path, containerW, containerH) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (zoomScale * zoom).coerceIn(1f, 5f)
+                            if (nextScale <= 1.01f) {
+                                zoomScale = 1f
+                                panOffset = Offset.Zero
+                            } else {
+                                val maxX = (containerW * (nextScale - 1f)) / 2f
+                                val maxY = (containerH * (nextScale - 1f)) / 2f
+                                zoomScale = nextScale
+                                panOffset = Offset(
+                                    x = (panOffset.x + pan.x).coerceIn(-maxX, maxX),
+                                    y = (panOffset.y + pan.y).coerceIn(-maxY, maxY)
+                                )
+                            }
+                        }
+                    }
+                    .graphicsLayer {
+                        scaleX = zoomScale
+                        scaleY = zoomScale
+                        translationX = panOffset.x
+                        translationY = panOffset.y
+                        rotationZ = liveRotationDeg
+                    }
+            )
+
+            if (zoomScale > 1.05f) {
+                Surface(
+                    onClick = {
+                        zoomScale = 1f
+                        panOffset = Offset.Zero
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.Black.copy(alpha = 0.68f),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 8.dp)
+                ) {
+                    Text(
+                        text = String.format(java.util.Locale.US, "%.1fx · Tap to reset", zoomScale),
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
             }
-        )
+        }
     } else {
         CircularProgressIndicator(color = AccentBlue, modifier = Modifier.size(28.dp))
     }

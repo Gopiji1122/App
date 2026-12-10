@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.offlinepdf.studio.core.database.UserPreferences
 import com.offlinepdf.studio.core.database.UserPreferencesRepository
+import com.offlinepdf.studio.core.designsystem.theme.AppAccentColor
 import com.offlinepdf.studio.core.designsystem.theme.OfflinePdfStudioTheme
 import com.offlinepdf.studio.core.designsystem.theme.ThemeMode
 import com.offlinepdf.studio.navigation.StudioNavHost
@@ -42,7 +43,8 @@ class MainActivity : AppCompatActivity() {
                 "SYSTEM" -> ThemeMode.SYSTEM
                 else -> ThemeMode.AMOLED
             }
-            OfflinePdfStudioTheme(themeMode = themeMode) {
+            val accentColor = AppAccentColor.fromKey(prefs.accentColor)
+            OfflinePdfStudioTheme(themeMode = themeMode, accentColor = accentColor) {
                 StudioNavHost(
                     initialDocumentUri = externalPdfUri,
                     onExitExternalViewer = { finish() }

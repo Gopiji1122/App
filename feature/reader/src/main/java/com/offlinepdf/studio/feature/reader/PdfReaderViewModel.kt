@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.offlinepdf.studio.core.common.IoDispatcher
 import com.offlinepdf.studio.core.database.BookmarkEntity
 import com.offlinepdf.studio.core.database.DocumentDao
+import com.offlinepdf.studio.core.database.UserPreferencesRepository
 import com.offlinepdf.studio.core.ocr.OcrResultCache
 import com.offlinepdf.studio.core.ocr.OcrWordBox
 import com.offlinepdf.studio.core.ocr.TesseractOcrEngine
@@ -90,6 +91,7 @@ class PdfReaderViewModel @Inject constructor(
     private val pdfEngine: PdfEngine,
     private val storageRepository: SafDocumentRepository,
     private val documentDao: DocumentDao,
+    private val prefsRepository: UserPreferencesRepository,
     private val signatureVerifier: PdfSignatureVerifier,
     private val ocrEngine: TesseractOcrEngine,
     private val ocrResultCache: OcrResultCache,
@@ -118,6 +120,21 @@ class PdfReaderViewModel @Inject constructor(
     private val aspectRatioCache = ConcurrentHashMap<Int, Float>()
     private val ocrWordIndex = ConcurrentHashMap<Int, List<OcrWordBox>>()
     private var ocrStartedForCurrentDoc: Boolean = false
+
+    init {
+        viewModelScope.launch {
+            prefsRepository.preferences.collect { prefs ->
+                val syncedCanvas = when {
+                    prefs.nightReadingMode -> ReadingCanvasTheme.NIGHT_INVERTED
+                    prefs.themeMode.equals("LIGHT", ignoreCase = true) -> ReadingCanvasTheme.LIGHT
+                    else -> ReadingCanvasTheme.DARK_CANVAS
+                }
+                _uiState.update { st ->
+                    if (st.canvasTheme == syncedCanvas) st else st.copy(canvasTheme = syncedCanvas)
+                }
+            }
+        }
+    }
 
     fun openUri(uriString: String) {
         if (activeUriString == uriString && activeHandle != null) return

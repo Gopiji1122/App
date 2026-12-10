@@ -106,7 +106,8 @@ class ScanExportEngine @Inject constructor(
         format: Bitmap.CompressFormat,
         quality: Int
     ): ScanExportResult {
-        val bmp = processor.decodeDownsampledBitmap(page.enhancedImagePath, maxSide = 2600)
+        val maxSide = if (quality >= 95) 4096 else 2400
+        val bmp = processor.decodeDownsampledBitmap(page.enhancedImagePath, maxSide = maxSide)
             ?: return ScanExportResult.Failure(1, "Page #1 could not be decoded. Originals preserved.")
         return try {
             val wrote = context.contentResolver.openOutputStream(destinationUri)?.use { out ->
@@ -137,7 +138,8 @@ class ScanExportEngine @Inject constructor(
                 pages.forEachIndexed { idx, item ->
                     val pageNum = idx + 1
                     onProgress(pageNum, pages.size)
-                    val bmp = processor.decodeDownsampledBitmap(item.enhancedImagePath, maxSide = 2400)
+                    val maxSide = if (quality >= 95) 4096 else 2200
+                    val bmp = processor.decodeDownsampledBitmap(item.enhancedImagePath, maxSide = maxSide)
                         ?: return ScanExportResult.Failure(
                             pageNum,
                             "Export aborted: Page #$pageNum could not be read. All originals preserved."
@@ -176,14 +178,19 @@ class ScanExportEngine @Inject constructor(
             pages.forEachIndexed { index, item ->
                 val pageNum = index + 1
                 onProgress(pageNum, pages.size)
-                val exportMaxSide = if (options.jpegQuality >= 92) 3200 else 2400
+                val exportMaxSide = when {
+                    options.jpegQuality >= 95 -> 4096
+                    options.jpegQuality >= 85 -> 2400
+                    options.jpegQuality >= 70 -> 1800
+                    else -> 1400
+                }
                 val rawBmp = processor.decodeDownsampledBitmap(item.enhancedImagePath, maxSide = exportMaxSide)
                     ?: return ScanExportResult.Failure(
                         pageNum,
                         "Export aborted: Page #$pageNum is missing or unreadable. All originals preserved."
                     )
 
-                val compressedBmp = if (options.jpegQuality >= 92) rawBmp else recompressIfNeeded(rawBmp, options.jpegQuality)
+                val compressedBmp = if (options.jpegQuality >= 95) rawBmp else recompressIfNeeded(rawBmp, options.jpegQuality)
                 if (compressedBmp !== rawBmp) rawBmp.recycle()
 
                 try {

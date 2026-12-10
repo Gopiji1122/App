@@ -268,9 +268,10 @@ class HomeViewModel @Inject constructor(
     }
 
     fun cycleThemeMode() {
-        val next = when (uiState.value.themeMode) {
+        val next = when (uiState.value.themeMode.uppercase()) {
             "AMOLED" -> "DARK"
             "DARK" -> "LIGHT"
+            "LIGHT" -> "SYSTEM"
             else -> "AMOLED"
         }
         viewModelScope.launch {

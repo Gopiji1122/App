@@ -151,7 +151,7 @@ data class ExportOptions(
     val pageSize: ExportPageSize = ExportPageSize.A4,
     val orientation: ExportOrientation = ExportOrientation.AUTO,
     val margin: ExportMargin = ExportMargin.NONE,
-    val jpegQuality: Int = 88
+    val jpegQuality: Int = 100
 )
 
 data class ScannedPageItem(

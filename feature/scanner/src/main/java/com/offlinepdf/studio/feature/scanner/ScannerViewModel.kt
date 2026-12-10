@@ -193,7 +193,7 @@ class ScannerViewModel @Inject constructor(
                     qualityMode = ScanQualityMode.HD,
                     exportOptions = it.exportOptions.copy(
                         pageSize = ExportPageSize.A4,
-                        jpegQuality = prefs.scannerDefaultPdfQuality.coerceIn(70, 98)
+                        jpegQuality = 100
                     )
                 )
             }

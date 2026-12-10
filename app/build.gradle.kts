@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 117
-        versionName = "12.9.28-qa-hardening"
+        versionCode = 120
+        versionName = "12.9.31-scanner-zoom-max-quality"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")

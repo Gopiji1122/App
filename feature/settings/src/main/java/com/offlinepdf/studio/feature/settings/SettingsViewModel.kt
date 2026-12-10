@@ -53,6 +53,14 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { prefsRepository.setThemeMode(mode.uppercase()) }
     }
 
+    fun setAccentColor(accentKey: String) {
+        viewModelScope.launch { prefsRepository.setAccentColor(accentKey.uppercase()) }
+    }
+
+    fun setNightReadingMode(enabled: Boolean) {
+        viewModelScope.launch { prefsRepository.setNightReadingMode(enabled) }
+    }
+
     fun setLanguage(tag: String) {
         viewModelScope.launch {
             prefsRepository.setLanguageTag(tag)
