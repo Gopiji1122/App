@@ -14,8 +14,8 @@ android {
         applicationId = "com.offlinepdf.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 123
-        versionName = "12.9.34-link-watermark-remover"
+        versionCode = 124
+        versionName = "12.9.35-book-spine-auto-crop"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "hi")
