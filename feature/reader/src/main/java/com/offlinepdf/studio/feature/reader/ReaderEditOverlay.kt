@@ -4384,7 +4384,7 @@ private fun LinkRemoverSubMenuSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = OverlaySheetBg
+        containerColor = OverlayBarBg
     ) {
         Column(
             modifier = Modifier
@@ -4453,7 +4453,7 @@ private fun WatermarkRemoverSubMenuSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = OverlaySheetBg
+        containerColor = OverlayBarBg
     ) {
         Column(
             modifier = Modifier
