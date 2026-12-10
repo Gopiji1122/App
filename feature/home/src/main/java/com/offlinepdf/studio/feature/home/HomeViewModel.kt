@@ -324,7 +324,7 @@ class HomeViewModel @Inject constructor(
                 _compareState.update { it.copy(isBusy = false, error = "Selected PDF has 0 pages or is encrypted.") }
                 return@launch
             }
-            val bmp = toolsEngine.renderSinglePagePreview(file.absolutePath, 0, maxWidthPx = 720)
+            val bmp = toolsEngine.renderSinglePagePreview(file.absolutePath, 0, maxWidthPx = 1400)
             _compareState.update { st ->
                 if (isLeft) {
                     st.copy(
@@ -364,12 +364,12 @@ class HomeViewModel @Inject constructor(
             _compareState.update { it.copy(isBusy = true) }
             val bmpA = st.pdfAPath?.let {
                 if (nextA != st.pdfAPageIndex || st.pdfABitmap == null) {
-                    toolsEngine.renderSinglePagePreview(it, nextA, maxWidthPx = 720)
+                    toolsEngine.renderSinglePagePreview(it, nextA, maxWidthPx = 1400)
                 } else st.pdfABitmap
             }
             val bmpB = st.pdfBPath?.let {
                 if (nextB != st.pdfBPageIndex || st.pdfBBitmap == null) {
-                    toolsEngine.renderSinglePagePreview(it, nextB, maxWidthPx = 720)
+                    toolsEngine.renderSinglePagePreview(it, nextB, maxWidthPx = 1400)
                 } else st.pdfBBitmap
             }
             _compareState.update {

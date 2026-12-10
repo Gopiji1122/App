@@ -72,7 +72,9 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.LayersClear
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.NoteAdd
@@ -838,6 +840,8 @@ internal fun ReaderEditBottomDock(
                         OverlayToolChip(Icons.Outlined.TextFields, "OCR & Text", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.openTextAndOcrSheet(autoRunOcr = false) }
                         OverlayToolChip(Icons.Outlined.Description, "Convert", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.showConvertSheet(true) }
                         OverlayToolChip(Icons.Outlined.Compress, "Compress", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.showCompressDialog(true) }
+                        OverlayToolChip(Icons.Outlined.LinkOff, "Remove Links", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.showLinkRemoverDialog(true) }
+                        OverlayToolChip(Icons.Outlined.LayersClear, "No Watermark", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.showWatermarkRemoverDialog(true) }
                         OverlayToolChip(Icons.Outlined.Print, "Print", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.requestPrintCurrentPdf() }
                         OverlayToolChip(Icons.Outlined.Save, "Share", false) { showShapePicker = false; viewModel.clearActiveTool(); viewModel.prepareShareCurrentPdf() }
                     }
@@ -1715,6 +1719,30 @@ internal fun ReaderEditOverlayDialogs(
             onDismiss = { viewModel.showCompressDialog(false) },
             onSelectPreset = { preset -> viewModel.applyCompressInPlace(preset) },
             onCompressToTargetKb = { kb -> viewModel.applyTargetSizeCompressInPlace(kb) }
+        )
+    }
+
+    // 9A. Link Remover Sub-Menu Sheet
+    if (state.showLinkRemoverDialog) {
+        LinkRemoverSubMenuSheet(
+            currentPageOneBased = state.currentPage + 1,
+            totalPages = state.pageCount,
+            onDismiss = { viewModel.showLinkRemoverDialog(false) },
+            onApply = { externalOnly, keyword, currentPageOnly ->
+                viewModel.applyRemoveLinksInPlace(externalOnly, keyword, currentPageOnly)
+            }
+        )
+    }
+
+    // 9A2. Watermark Remover Sub-Menu Sheet
+    if (state.showWatermarkRemoverDialog) {
+        WatermarkRemoverSubMenuSheet(
+            currentPageOneBased = state.currentPage + 1,
+            totalPages = state.pageCount,
+            onDismiss = { viewModel.showWatermarkRemoverDialog(false) },
+            onApply = { textFilter, autoDetect, currentPageOnly ->
+                viewModel.applyRemoveWatermarksInPlace(textFilter, autoDetect, currentPageOnly)
+            }
         )
     }
 
@@ -4337,6 +4365,153 @@ private fun InsertLinkSubMenuSheet(
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB))
                 ) { Text("Insert Link") }
             }
+        }
+    }
+}
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LinkRemoverSubMenuSheet(
+    currentPageOneBased: Int,
+    totalPages: Int,
+    onDismiss: () -> Unit,
+    onApply: (externalOnly: Boolean, keywordFilter: String, currentPageOnly: Boolean) -> Unit
+) {
+    var externalOnly by remember { mutableStateOf(false) }
+    var currentPageOnly by remember { mutableStateOf(false) }
+    var keyword by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = OverlaySheetBg
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Link Remover", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Text(
+                "Strip clickable links from this PDF offline. Undo is supported anytime.",
+                color = Color(0xFF94A3B8),
+                fontSize = 12.sp
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverlayMiniPill("All Pages ($totalPages)", !currentPageOnly) { currentPageOnly = false }
+                OverlayMiniPill("Current Page (#$currentPageOneBased)", currentPageOnly) { currentPageOnly = true }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverlayMiniPill("All Links", !externalOnly) { externalOnly = false }
+                OverlayMiniPill("External URLs Only", externalOnly) { externalOnly = true }
+            }
+
+            OutlinedTextField(
+                value = keyword,
+                onValueChange = { keyword = it },
+                singleLine = true,
+                label = { Text("Optional domain/keyword filter (e.g. t.me, youtube)") },
+                placeholder = { Text("Leave blank to remove all matching links") },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                    Text("Cancel", color = Color.White)
+                }
+                Button(
+                    onClick = { onApply(externalOnly, keyword, currentPageOnly) },
+                    modifier = Modifier.weight(1.4f),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                ) {
+                    Text("Remove Links", fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WatermarkRemoverSubMenuSheet(
+    currentPageOneBased: Int,
+    totalPages: Int,
+    onDismiss: () -> Unit,
+    onApply: (watermarkText: String, removeAutoDetected: Boolean, currentPageOnly: Boolean) -> Unit
+) {
+    var removeAutoDetected by remember { mutableStateOf(true) }
+    var currentPageOnly by remember { mutableStateOf(false) }
+    var watermarkText by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = OverlaySheetBg
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Watermark Remover", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Text(
+                "Removes PDF watermark layers, watermark stamps, and optionally any embedded watermark text without black boxes.",
+                color = Color(0xFF94A3B8),
+                fontSize = 12.sp
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverlayMiniPill("All Pages ($totalPages)", !currentPageOnly) { currentPageOnly = false }
+                OverlayMiniPill("Current Page (#$currentPageOneBased)", currentPageOnly) { currentPageOnly = true }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text("Auto-detect Watermark Layers & Stamps", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text("Strips Adobe, Word, Canva & app watermark annotations", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                }
+                Switch(checked = removeAutoDetected, onCheckedChange = { removeAutoDetected = it })
+            }
+
+            OutlinedTextField(
+                value = watermarkText,
+                onValueChange = { watermarkText = it },
+                singleLine = true,
+                label = { Text("Optional embedded watermark text to remove") },
+                placeholder = { Text("e.g. CONFIDENTIAL, DRAFT, CamScanner, t.me/...") },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                    Text("Cancel", color = Color.White)
+                }
+                Button(
+                    onClick = { onApply(watermarkText, removeAutoDetected, currentPageOnly) },
+                    enabled = removeAutoDetected || watermarkText.isNotBlank(),
+                    modifier = Modifier.weight(1.4f),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                ) {
+                    Text("Remove Watermark", fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
         }
     }
 }

@@ -252,7 +252,7 @@ class PdfReaderViewModel @Inject constructor(
         withContext(ioDispatcher) {
             val limit = minOf(pageCount, 200)
             for (i in 0 until limit) {
-                val ratio = runCatching { handle.getPageSize(i).aspectRatio.coerceIn(0.4f, 2.2f) }
+                val ratio = runCatching { handle.getPageSize(i).aspectRatio.coerceIn(0.05f, 20f) }
                     .getOrDefault(0.707f)
                 aspectRatioCache[i] = ratio
             }
@@ -272,7 +272,7 @@ class PdfReaderViewModel @Inject constructor(
         aspectRatioCache[pageIndex]?.let { return it }
         val handle = activeHandle ?: return 0.707f
         return withContext(ioDispatcher) {
-            val ratio = runCatching { handle.getPageSize(pageIndex).aspectRatio.coerceIn(0.4f, 2.2f) }
+            val ratio = runCatching { handle.getPageSize(pageIndex).aspectRatio.coerceIn(0.05f, 20f) }
                 .getOrDefault(0.707f)
             aspectRatioCache[pageIndex] = ratio
             ratio

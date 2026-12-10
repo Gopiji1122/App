@@ -156,6 +156,8 @@ data class PdfEditorUiState(
     val showMergeTray: Boolean = false,
     val organizerThumbs: List<EditorPageThumb> = emptyList(),
     val showWatermarkDialog: Boolean = false,
+    val showLinkRemoverDialog: Boolean = false,
+    val showWatermarkRemoverDialog: Boolean = false,
     val showPageNumbersDialog: Boolean = false,
     val showCompressDialog: Boolean = false,
     val showSplitDialog: Boolean = false,
@@ -1987,6 +1989,100 @@ fun selectTool(tool: PdfAnnotationTool) {
 
     // ---- In-Place Watermark / Page Numbers / Compress Dialogs ----
     fun showWatermarkDialog(show: Boolean) = _uiState.update { it.copy(showWatermarkDialog = show) }
+    fun showLinkRemoverDialog(show: Boolean) = _uiState.update { it.copy(showLinkRemoverDialog = show) }
+    fun showWatermarkRemoverDialog(show: Boolean) = _uiState.update { it.copy(showWatermarkRemoverDialog = show) }
+
+    fun applyRemoveLinksInPlace(externalOnly: Boolean, keywordFilter: String, currentPageOnly: Boolean) {
+        if (_uiState.value.isBusyTool || _uiState.value.isSaving) return
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusyTool = true,
+                    busyMessage = "Removing links from PDF...",
+                    showLinkRemoverDialog = false
+                )
+            }
+            flushPendingAnnotationsIntoDraft()
+            val backupFile = File(context.cacheDir, "undo_links_${System.currentTimeMillis()}.pdf")
+            withContext(ioDispatcher) { runCatching { draft.copyTo(backupFile, overwrite = true) } }
+            val tmp = File(context.cacheDir, "nolinks_${System.currentTimeMillis()}.pdf")
+            val pageFilter = if (currentPageOnly) _uiState.value.currentPage else null
+            val res = toolsEngine.removeLinksFromPdf(
+                sourcePath = draft.absolutePath,
+                outputPath = tmp.absolutePath,
+                externalOnly = externalOnly,
+                keywordFilter = keywordFilter,
+                pageIndexFilter = pageFilter,
+                password = activePassword
+            )
+            val removed = res.getOrNull() ?: 0
+            if (res.isSuccess && tmp.exists() && removed > 0) {
+                pushUndoSnapshot(EditorUndoSnapshot(_uiState.value.annotations, backupFile.absolutePath))
+                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                reloadWorkingDraftAndSyncRecent(
+                    _uiState.value.currentPage,
+                    "Removed $removed link(s) from PDF"
+                )
+            } else {
+                runCatching { tmp.delete() }
+                runCatching { backupFile.delete() }
+                _uiState.update {
+                    it.copy(
+                        isBusyTool = false,
+                        statusMessage = if (res.isSuccess) "No matching links found in this PDF." else null,
+                        errorMessage = if (res.isFailure) (res.exceptionOrNull()?.localizedMessage ?: "Link removal failed.") else null
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyRemoveWatermarksInPlace(watermarkText: String, removeAutoDetected: Boolean, currentPageOnly: Boolean) {
+        if (_uiState.value.isBusyTool || _uiState.value.isSaving) return
+        val draft = workingDraftFile ?: return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusyTool = true,
+                    busyMessage = "Removing watermarks from PDF...",
+                    showWatermarkRemoverDialog = false
+                )
+            }
+            flushPendingAnnotationsIntoDraft()
+            val backupFile = File(context.cacheDir, "undo_nowm_${System.currentTimeMillis()}.pdf")
+            withContext(ioDispatcher) { runCatching { draft.copyTo(backupFile, overwrite = true) } }
+            val tmp = File(context.cacheDir, "nowm_${System.currentTimeMillis()}.pdf")
+            val pageFilter = if (currentPageOnly) _uiState.value.currentPage else null
+            val res = toolsEngine.removeWatermarksFromPdf(
+                sourcePath = draft.absolutePath,
+                outputPath = tmp.absolutePath,
+                watermarkTextFilter = watermarkText,
+                removeAutoDetected = removeAutoDetected,
+                pageIndexFilter = pageFilter,
+                password = activePassword
+            )
+            val removed = res.getOrNull() ?: 0
+            if (res.isSuccess && tmp.exists() && removed > 0) {
+                pushUndoSnapshot(EditorUndoSnapshot(_uiState.value.annotations, backupFile.absolutePath))
+                withContext(ioDispatcher) { tmp.copyTo(draft, overwrite = true); tmp.delete() }
+                reloadWorkingDraftAndSyncRecent(
+                    _uiState.value.currentPage,
+                    "Removed $removed watermark item(s)"
+                )
+            } else {
+                runCatching { tmp.delete() }
+                runCatching { backupFile.delete() }
+                _uiState.update {
+                    it.copy(
+                        isBusyTool = false,
+                        statusMessage = if (res.isSuccess) "No matching watermarks detected. Try entering the watermark text." else null,
+                        errorMessage = if (res.isFailure) (res.exceptionOrNull()?.localizedMessage ?: "Watermark removal failed.") else null
+                    )
+                }
+            }
+        }
+    }
     fun showPageNumbersDialog(show: Boolean) = _uiState.update { it.copy(showPageNumbersDialog = show) }
     fun showCompressDialog(show: Boolean) = _uiState.update {
         it.copy(

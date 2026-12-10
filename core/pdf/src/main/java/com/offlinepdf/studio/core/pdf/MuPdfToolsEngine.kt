@@ -11,7 +11,9 @@ import com.artifex.mupdf.fitz.Matrix
 import com.artifex.mupdf.fitz.Image
 import com.artifex.mupdf.fitz.PDFAnnotation
 import com.artifex.mupdf.fitz.PDFDocument
+import com.artifex.mupdf.fitz.PDFObject
 import com.artifex.mupdf.fitz.PDFPage
+import com.artifex.mupdf.fitz.Quad
 import com.artifex.mupdf.fitz.Rect as FitzRect
 import com.artifex.mupdf.fitz.android.AndroidDrawDevice
 import com.offlinepdf.studio.core.common.IoDispatcher
@@ -1556,6 +1558,209 @@ $sections
                     outputSizeBytes = outFile.length(),
                     inputSizeBytes = File(sourcePath).length()
                 )
+            } finally {
+                src.destroy()
+            }
+        }
+    }
+
+    /**
+     * Link Remover: removes clickable Link annotations (/Subtype /Link) from all pages or a single page.
+     * Supports filtering by external URLs only and/or matching a domain/keyword (e.g. "t.me", "youtube").
+     * Returns the total number of removed links.
+     */
+    suspend fun removeLinksFromPdf(
+        sourcePath: String,
+        outputPath: String,
+        externalOnly: Boolean = false,
+        keywordFilter: String = "",
+        pageIndexFilter: Int? = null,
+        password: String? = null
+    ): Result<Int> = withContext(ioDispatcher) {
+        runCatching {
+            val kw = keywordFilter.trim().lowercase(Locale.US)
+            val src = openWritablePdf(sourcePath, password)
+            var removedCount = 0
+            try {
+                val total = src.countPages()
+                val indices = if (pageIndexFilter != null && pageIndexFilter in 0 until total) {
+                    listOf(pageIndexFilter)
+                } else {
+                    (0 until total).toList()
+                }
+                for (i in indices) {
+                    coroutineContext.ensureActive()
+                    val page = src.loadPage(i)
+                    try {
+                        val pdfPage = page as? PDFPage ?: continue
+                        val pageObj = runCatching {
+                            pdfPage.javaClass.getMethod("getObject").invoke(pdfPage) as? PDFObject
+                        }.getOrNull()
+                        val annotsArr = pageObj?.get("Annots")
+                        if (annotsArr != null && annotsArr.isArray) {
+                            val size = annotsArr.size()
+                            for (idx in size - 1 downTo 0) {
+                                val annotObj = runCatching { annotsArr.get(idx) }.getOrNull() ?: continue
+                                val subtype = runCatching { annotObj.get("Subtype")?.asName() }.getOrNull()
+                                if (subtype != "/Link" && subtype != "Link") continue
+
+                                val actionObj = runCatching { annotObj.get("A") }.getOrNull()
+                                val uriStr = runCatching { actionObj?.get("URI")?.asString() }.getOrNull().orEmpty()
+                                val isExternal = uriStr.isNotBlank() ||
+                                    runCatching { actionObj?.get("S")?.asName() }.getOrNull().let { it == "/URI" || it == "URI" }
+
+                                if (externalOnly && !isExternal) continue
+                                if (kw.isNotBlank() && !uriStr.lowercase(Locale.US).contains(kw)) continue
+
+                                runCatching { annotsArr.delete(idx) }
+                                removedCount++
+                            }
+                        }
+                    } finally {
+                        page.destroy()
+                    }
+                }
+                src.save(outputPath, "garbage=3,deflate")
+                removedCount
+            } finally {
+                src.destroy()
+            }
+        }
+    }
+
+    /**
+     * Watermark Remover:
+     * 1) Strips /Subtype /Watermark annotations, Watermark-tagged Stamp/FreeText annotations (Aura/Adobe/Foxit/WPS).
+     * 2) Clears Adobe/Word/Canva Form XObject watermark layers (/PieceInfo ADBE_CompoundType Watermark, /OC Watermark, /Watermark* XObjects).
+     * 3) Optionally strips embedded/baked text watermarks matching [watermarkTextFilter] using MuPDF redaction without black boxes.
+     * Returns total watermark elements removed.
+     */
+    suspend fun removeWatermarksFromPdf(
+        sourcePath: String,
+        outputPath: String,
+        watermarkTextFilter: String = "",
+        removeAutoDetected: Boolean = true,
+        pageIndexFilter: Int? = null,
+        password: String? = null
+    ): Result<Int> = withContext(ioDispatcher) {
+        runCatching {
+            val textQuery = watermarkTextFilter.trim()
+            val textQueryLower = textQuery.lowercase(Locale.US)
+            val src = openWritablePdf(sourcePath, password)
+            var removedCount = 0
+            try {
+                val total = src.countPages()
+                val indices = if (pageIndexFilter != null && pageIndexFilter in 0 until total) {
+                    listOf(pageIndexFilter)
+                } else {
+                    (0 until total).toList()
+                }
+                for (i in indices) {
+                    coroutineContext.ensureActive()
+                    val page = src.loadPage(i)
+                    try {
+                        val pdfPage = page as? PDFPage ?: continue
+                        val pageObj = runCatching {
+                            pdfPage.javaClass.getMethod("getObject").invoke(pdfPage) as? PDFObject
+                        }.getOrNull()
+
+                        // 1. Remove annotation-based watermarks (/Watermark, Stamp/FreeText tagged Watermark or matching text)
+                        val annotsArr = pageObj?.get("Annots")
+                        if (annotsArr != null && annotsArr.isArray) {
+                            val size = annotsArr.size()
+                            for (idx in size - 1 downTo 0) {
+                                val annotObj = runCatching { annotsArr.get(idx) }.getOrNull() ?: continue
+                                val subtype = runCatching { annotObj.get("Subtype")?.asName() }.getOrNull().orEmpty()
+                                val author = runCatching { annotObj.get("T")?.asString() }.getOrNull().orEmpty().lowercase(Locale.US)
+                                val subj = runCatching { annotObj.get("Subj")?.asString() }.getOrNull().orEmpty().lowercase(Locale.US)
+                                val contents = runCatching { annotObj.get("Contents")?.asString() }.getOrNull().orEmpty().lowercase(Locale.US)
+                                val nm = runCatching { annotObj.get("NM")?.asString() }.getOrNull().orEmpty().lowercase(Locale.US)
+
+                                val isExplicitWatermark = subtype == "/Watermark" || subtype == "Watermark" ||
+                                    author.contains("watermark") || subj.contains("watermark") || nm.contains("watermark")
+                                val matchesText = textQueryLower.isNotBlank() &&
+                                    (contents.contains(textQueryLower) || subj.contains(textQueryLower) || author.contains(textQueryLower))
+
+                                if ((removeAutoDetected && isExplicitWatermark) || matchesText) {
+                                    runCatching { annotsArr.delete(idx) }
+                                    removedCount++
+                                }
+                            }
+                        }
+
+                        // 2. Clear Form XObject watermark layers (Adobe Acrobat / MS Word / Canva / LibreOffice)
+                        if (removeAutoDetected && pageObj != null) {
+                            val xobjs = runCatching { pageObj.get("Resources")?.get("XObject") }.getOrNull()
+                            if (xobjs != null && xobjs.isDictionary) {
+                                val xLen = xobjs.size()
+                                for (xi in 0 until xLen) {
+                                    val keyName = runCatching { xobjs.getKey(xi)?.asName() }.getOrNull().orEmpty()
+                                    val xObj = runCatching { xobjs.getVal(xi) }.getOrNull() ?: continue
+                                    val xSub = runCatching { xObj.get("Subtype")?.asName() }.getOrNull().orEmpty()
+                                    val ocName = runCatching { xObj.get("OC")?.get("Name")?.asString() }.getOrNull().orEmpty()
+                                    val pieceInfo = runCatching { xObj.get("PieceInfo")?.toString() }.getOrNull().orEmpty()
+
+                                    val looksLikeWatermark = keyName.lowercase(Locale.US).contains("watermark") ||
+                                        ocName.lowercase(Locale.US).contains("watermark") ||
+                                        pieceInfo.contains("Watermark", ignoreCase = true)
+
+                                    if (looksLikeWatermark && (xSub == "/Form" || xSub == "Form" || xSub == "/Image" || xSub == "Image")) {
+                                        val cleared = runCatching {
+                                            xObj.writeStream(ByteArray(0))
+                                            true
+                                        }.getOrDefault(false)
+                                        if (cleared) removedCount++
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3. Remove baked/embedded text watermark via clean MuPDF redaction (no black box)
+                        if (textQuery.isNotBlank()) {
+                            val rawSearch: Any? = runCatching { page.search(textQuery) }.getOrNull()
+                            val quads = mutableListOf<Quad>()
+                            fun collect(obj: Any?) {
+                                when (obj) {
+                                    is Quad -> quads.add(obj)
+                                    is Array<*> -> obj.forEach { collect(it) }
+                                }
+                            }
+                            collect(rawSearch)
+                            if (quads.isNotEmpty()) {
+                                quads.forEach { q ->
+                                    val minX = minOf(q.ul_x, q.ur_x, q.ll_x, q.lr_x)
+                                    val maxX = maxOf(q.ul_x, q.ur_x, q.ll_x, q.lr_x)
+                                    val minY = minOf(q.ul_y, q.ur_y, q.ll_y, q.lr_y)
+                                    val maxY = maxOf(q.ul_y, q.ur_y, q.ll_y, q.lr_y)
+                                    val ra = pdfPage.createAnnotation(PDFAnnotation.TYPE_REDACT)
+                                    try {
+                                        ra.setRect(FitzRect(minX, minY, maxX, maxY))
+                                        ra.update()
+                                    } finally {
+                                        ra.destroy()
+                                    }
+                                }
+                                val appliedClean = runCatching {
+                                    val m = pdfPage.javaClass.getMethod(
+                                        "applyRedactions",
+                                        Boolean::class.javaPrimitiveType,
+                                        Int::class.javaPrimitiveType
+                                    )
+                                    m.invoke(pdfPage, false, 2)
+                                    true
+                                }.getOrDefault(false)
+                                if (!appliedClean) {
+                                    runCatching { pdfPage.applyRedactions() }
+                                }
+                                removedCount += quads.size
+                            }
+                        }
+                    } finally {
+                        page.destroy()
+                    }
+                }
+                src.save(outputPath, "garbage=3,deflate")
+                removedCount
             } finally {
                 src.destroy()
             }

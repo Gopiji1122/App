@@ -189,6 +189,7 @@ fun PdfReaderScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val editorState by editorViewModel.uiState.collectAsStateWithLifecycle()
     var isEditOverlayOpen by remember(uriString, initialEditOpen) { mutableStateOf(initialEditOpen) }
+    var initialActionDispatched by remember(uriString, initialAction) { mutableStateOf(false) }
 
     BackHandler(enabled = isEditOverlayOpen || editorState.isSaving || editorState.isBusyTool) {
         if (editorState.isSaving || editorState.isBusyTool) return@BackHandler
@@ -207,7 +208,7 @@ fun PdfReaderScreen(
     )
 
     LaunchedEffect(isEditOverlayOpen) {
-        if (isEditOverlayOpen) {
+        if (isEditOverlayOpen && (initialAction.isNullOrBlank() || initialActionDispatched)) {
             editorViewModel.resetEditMenuSelection()
         }
     }
@@ -405,8 +406,75 @@ fun PdfReaderScreen(
         viewModel.openUri(uriString)
         if (initialEditOpen) {
             editorViewModel.openDocumentIfNeeded(uriString, 0, viewModel.getActivePassword())
-            if (initialAction == "VERIFY_SIGNATURE") {
+        }
+    }
+
+    // Direct-open the exact Editor tool/sheet requested from Home Screen once the Editor draft is ready
+    LaunchedEffect(initialAction, editorState.workingDraftPath, editorState.pageCount, state.pageCount) {
+        val action = initialAction
+        if (!initialEditOpen || action.isNullOrBlank() || initialActionDispatched) return@LaunchedEffect
+        if (action == "VERIFY_SIGNATURE") {
+            if (state.pageCount > 0 || editorState.pageCount > 0) {
+                initialActionDispatched = true
+                editorViewModel.selectCategory(EditorCategory.PROTECT)
                 viewModel.openSignatureVerifySheet()
+            }
+            return@LaunchedEffect
+        }
+        if (editorState.workingDraftPath == null || editorState.pageCount <= 0) return@LaunchedEffect
+        initialActionDispatched = true
+        when (action) {
+            "ORGANIZE" -> {
+                editorViewModel.selectCategory(EditorCategory.PAGES)
+                editorViewModel.openPagesOrganizer()
+            }
+            "MERGE" -> {
+                editorViewModel.selectCategory(EditorCategory.PAGES)
+                mergePdfLauncher.launch(arrayOf("application/pdf"))
+            }
+            "SPLIT" -> {
+                editorViewModel.selectCategory(EditorCategory.PAGES)
+                editorViewModel.showSplitDialog(true)
+            }
+            "PAGE_NUMBERS" -> {
+                editorViewModel.selectCategory(EditorCategory.PAGES)
+                editorViewModel.showPageNumbersDialog(true)
+            }
+            "PDF_TO_IMAGES", "PDF_TO_TEXT" -> {
+                editorViewModel.selectCategory(EditorCategory.TOOLS)
+                editorViewModel.showConvertSheet(true)
+            }
+            "COMPRESS" -> {
+                editorViewModel.selectCategory(EditorCategory.TOOLS)
+                editorViewModel.showCompressDialog(true)
+            }
+            "REMOVE_LINKS" -> {
+                editorViewModel.selectCategory(EditorCategory.TOOLS)
+                editorViewModel.showLinkRemoverDialog(true)
+            }
+            "REMOVE_WATERMARK" -> {
+                editorViewModel.selectCategory(EditorCategory.TOOLS)
+                editorViewModel.showWatermarkRemoverDialog(true)
+            }
+            "PROTECT" -> {
+                editorViewModel.selectCategory(EditorCategory.PROTECT)
+                editorViewModel.showProtectDialog(true)
+            }
+            "UNLOCK" -> {
+                editorViewModel.selectCategory(EditorCategory.PROTECT)
+                editorViewModel.showUnlockDialog(true)
+            }
+            "WATERMARK" -> {
+                editorViewModel.selectCategory(EditorCategory.INSERT)
+                editorViewModel.showWatermarkDialog(true)
+            }
+            "METADATA" -> {
+                editorViewModel.selectCategory(EditorCategory.PROTECT)
+                editorViewModel.openMetadataDialog()
+            }
+            "OCR_PDF" -> {
+                editorViewModel.selectCategory(EditorCategory.TOOLS)
+                editorViewModel.openTextAndOcrSheet(autoRunOcr = false)
             }
         }
     }
@@ -1694,7 +1762,7 @@ private fun SmoothPdfPageItem(
     var liveDragEnd by remember { mutableStateOf<PdfNormPoint?>(null) }
     var liveInkPoints by remember { mutableStateOf<List<PdfNormPoint>>(emptyList()) }
 
-    LaunchedEffect(pageIndex) {
+    LaunchedEffect(pageIndex, draftRenderVersion) {
         aspectRatio = aspectRatioProvider()
     }
 
@@ -1727,21 +1795,27 @@ private fun SmoothPdfPageItem(
         }
     }
 
+    val displayBmp = zoomedTile ?: bitmap
+    val effectiveAspectRatio = if (displayBmp != null && !displayBmp.isRecycled && displayBmp.height > 0) {
+        (displayBmp.width.toFloat() / displayBmp.height.toFloat()).coerceIn(0.05f, 20f)
+    } else {
+        aspectRatio.coerceIn(0.05f, 20f)
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(aspectRatio)
+            .aspectRatio(effectiveAspectRatio)
             .background(if (canvasTheme == ReadingCanvasTheme.NIGHT_INVERTED) Color(0xFF14161A) else Color.White)
     ) {
         val pageWidthDp = maxWidth
         val pageHeightDp = maxHeight
-        val displayBmp = zoomedTile ?: bitmap
         if (displayBmp != null && !displayBmp.isRecycled) {
             val imageBmp = remember(displayBmp) { displayBmp.asImageBitmap() }
             Image(
                 bitmap = imageBmp,
                 contentDescription = "Page ${pageIndex + 1}",
-                contentScale = ContentScale.FillBounds,
+                contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()
             )
             if (highlightBoxes.isNotEmpty() || detectedSigWidgets.isNotEmpty() || verifiedWidgets.isNotEmpty() || pageAnnotations.isNotEmpty() || liveDragStart != null || liveInkPoints.isNotEmpty()) {
